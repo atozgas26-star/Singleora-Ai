@@ -80,7 +80,7 @@ Workflow name: **`SIGNALORA AI Android Build`**
 - `workflow_dispatch` (manual trigger from the Actions tab)
 
 ### Pipeline Stages
-1. **Environment Setup:** JDK 17 (Temurin), Gradle caching (`gradle/actions/setup-gradle@v4`), and Android SDK (`android-actions/setup-android@v3`).
+1. **Environment Setup:** JDK 17 (Temurin), Gradle caching (`gradle/actions/setup-gradle@v4`), and Android SDK (`android-actions/setup-android@v4` with `platform-tools`, `platforms;android-36.1`, and `build-tools;36.0.0`).
 2. **CI Preparation:** Decodes `GOOGLE_SERVICES_JSON_BASE64` into `app/google-services.json` if configured (falling back cleanly to Gradle passthrough mode if unset), and generates an ephemeral `debug.keystore` matching `debugConfig` since `debug.keystore` is excluded from Git.
 3. **Build Debug APK:** Runs `./gradlew assembleDebug`.
 4. **Upload Artifact:** Uploads `app/build/outputs/apk/debug/*.apk` as **`SIGNALORA-AI-Debug-APK`**.
