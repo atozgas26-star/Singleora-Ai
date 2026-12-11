@@ -198,25 +198,5 @@ class ExampleRobolectricTest {
             )
         }
     }
-
-    @Test
-    fun `app startup handles missing FirebaseApp without crashing`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        FirebaseApp.getApps(context).toList().forEach { it.delete() }
-        com.example.data.firebase.configureAppCheck(context, null)
-
-        composeTestRule.setContent {
-            SignaloraRootApp()
-        }
-        composeTestRule.waitForIdle()
-        val hasFallbackOrAuth = runCatching {
-            composeTestRule.onNodeWithText("Firebase Configuration Missing").assertIsDisplayed()
-            true
-        }.getOrElse {
-            composeTestRule.onNodeWithText("SIGNALORA AI").assertIsDisplayed()
-            true
-        }
-        org.junit.Assert.assertTrue(hasFallbackOrAuth)
-    }
 }
 

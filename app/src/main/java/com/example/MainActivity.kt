@@ -1,9 +1,13 @@
 package com.example
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -17,21 +21,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Radar
-import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material.icons.outlined.Bolt
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Analytics
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -39,9 +44,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -51,10 +53,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -73,12 +79,16 @@ import com.example.data.firebase.SignaloraRepository
 import com.example.data.firebase.configureAppCheck
 import com.example.data.local.PreferencesRepository
 import com.example.data.market.HybridIndianMarketDataProvider
+import com.example.notifications.AndroidSignalNotificationDispatcher
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOut
 import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.AiAssistantAndStudioScreen
 import com.example.ui.screens.HomeDashboardScreen
+import com.example.ui.screens.OrdersScreen
+import com.example.ui.screens.PortfolioScreen
 import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.ResearchScreen
 import com.example.ui.screens.ScannerAndDerivativesScreen
 import com.example.ui.screens.SignalsAndChartScreen
 import com.example.ui.screens.WatchlistAndAlertsScreen
@@ -93,11 +103,14 @@ import com.google.firebase.firestore.FirebaseFirestore
 
 object SignaloraRoutes {
     const val HOME = "home"
+    const val WATCHLIST = "watchlist"
+    const val PORTFOLIO = "portfolio"
+    const val ORDERS = "orders"
+    const val RESEARCH = "research"
     const val SIGNALS = "signals"
     const val SIGNALS_HISTORY = "signals_history"
     const val SCANNER = "scanner"
     const val DERIVATIVES = "derivatives"
-    const val WATCHLIST = "watchlist"
     const val ALERTS = "alerts"
     const val PROFILE = "profile"
     const val AI_ASSISTANT = "ai_assistant"
@@ -105,19 +118,19 @@ object SignaloraRoutes {
     const val ADMIN_PANEL = "admin_panel"
 }
 
-private data class MainNavTab(
+data class MainNavTab(
     val route: String,
     val label: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 )
 
-private val MAIN_TABS = listOf(
+val SIGNALORA_MAIN_TABS = listOf(
     MainNavTab(SignaloraRoutes.HOME, "Home", Icons.Filled.Home, Icons.Outlined.Home),
-    MainNavTab(SignaloraRoutes.SIGNALS, "Signals", Icons.Filled.Bolt, Icons.Outlined.Bolt),
-    MainNavTab(SignaloraRoutes.SCANNER, "Scanner", Icons.Filled.Radar, Icons.Outlined.Radar),
     MainNavTab(SignaloraRoutes.WATCHLIST, "Watchlist", Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder),
-    MainNavTab(SignaloraRoutes.PROFILE, "Profile", Icons.Filled.Person, Icons.Outlined.Person)
+    MainNavTab(SignaloraRoutes.PORTFOLIO, "Portfolio", Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
+    MainNavTab(SignaloraRoutes.ORDERS, "Orders", Icons.AutoMirrored.Filled.ReceiptLong, Icons.AutoMirrored.Outlined.ReceiptLong),
+    MainNavTab(SignaloraRoutes.RESEARCH, "Research", Icons.Filled.Analytics, Icons.Outlined.Analytics)
 )
 
 class MainActivity : ComponentActivity() {
@@ -125,7 +138,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        // STEP 1: Mandatory App Check configuration BEFORE setContent or ViewModels
+        // Mandatory App Check configuration BEFORE setContent or ViewModels
         configureAppCheck(this, intent)
 
         setContent {
@@ -144,7 +157,7 @@ fun SignaloraRootApp() {
     }
 
     if (!isFirebaseInitialized) {
-        SignaloraTheme(themeMode = AppThemeMode.DARK) {
+        SignaloraTheme(themeMode = AppThemeMode.LIGHT) {
             FirebaseConfigMissingScreen()
         }
         return
@@ -183,7 +196,8 @@ fun SignaloraRootApp() {
                             repository = SignaloraRepository(db),
                             marketDataProvider = HybridIndianMarketDataProvider(),
                             aiRepository = SignaloraAiRepository(),
-                            prefsRepository = PreferencesRepository(app.applicationContext)
+                            prefsRepository = PreferencesRepository(app.applicationContext),
+                            notificationDispatcher = AndroidSignalNotificationDispatcher(app.applicationContext)
                         )
                     }
                 }
@@ -192,6 +206,44 @@ fun SignaloraRootApp() {
             SignaloraTheme(themeMode = localPrefs.themeMode) {
                 SignaloraMainShell(viewModel = viewModel)
             }
+        }
+    }
+}
+
+@Composable
+fun SignaloraBottomBar(
+    currentRoute: String?,
+    onSelectRoute: (String) -> Unit
+) {
+    NavigationBar(
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp
+    ) {
+        SIGNALORA_MAIN_TABS.forEach { tab ->
+            val selected = currentRoute == tab.route
+            NavigationBarItem(
+                selected = selected,
+                onClick = { onSelectRoute(tab.route) },
+                icon = {
+                    Icon(
+                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                        contentDescription = tab.label
+                    )
+                },
+                label = {
+                    Text(
+                        text = tab.label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                ),
+                modifier = Modifier.testTag("nav_${tab.route}")
+            )
         }
     }
 }
@@ -206,6 +258,21 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    LaunchedEffect(Unit) {
+        AndroidSignalNotificationDispatcher.ensureChannelsCreated(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !AndroidSignalNotificationDispatcher.hasNotificationPermission(context)
+        ) {
+            runCatching {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     LaunchedEffect(feedback) {
         feedback?.let { msg ->
@@ -222,6 +289,10 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
         }
     }
 
+    val activeMainRoute = SIGNALORA_MAIN_TABS.firstOrNull { tab ->
+        currentDestination?.hierarchy?.any { it.route == tab.route } == true
+    }?.route
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
@@ -230,23 +301,10 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
                 if (!useRail) {
-                    NavigationBar {
-                        MAIN_TABS.forEach { tab ->
-                            val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateTopTab(tab.route) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
-                                    )
-                                },
-                                label = { Text(tab.label) },
-                                modifier = Modifier.testTag("nav_${tab.route}")
-                            )
-                        }
-                    }
+                    SignaloraBottomBar(
+                        currentRoute = activeMainRoute,
+                        onSelectRoute = ::navigateTopTab
+                    )
                 }
             }
         ) { innerPadding ->
@@ -257,8 +315,8 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
             ) {
                 if (useRail) {
                     NavigationRail {
-                        MAIN_TABS.forEach { tab ->
-                            val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
+                        SIGNALORA_MAIN_TABS.forEach { tab ->
+                            val selected = activeMainRoute == tab.route
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { navigateTopTab(tab.route) },
@@ -268,7 +326,7 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                                         contentDescription = tab.label
                                     )
                                 },
-                                label = { Text(tab.label) },
+                                label = { Text(tab.label, maxLines = 1) },
                                 modifier = Modifier.testTag("rail_${tab.route}")
                             )
                         }
@@ -285,14 +343,60 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                             viewModel = viewModel,
                             onOpenSymbol = { sym ->
                                 viewModel.loadInstrumentDetail(sym)
-                                navigateTopTab(SignaloraRoutes.SIGNALS)
+                                navController.navigate(SignaloraRoutes.SIGNALS)
                             },
                             onNavigateOptions = { navController.navigate(SignaloraRoutes.DERIVATIVES) },
+                            onNavigateOptionsFor = { underlying ->
+                                viewModel.loadDerivatives(underlying)
+                                navController.navigate(SignaloraRoutes.DERIVATIVES)
+                            },
+                            onNavigateSearch = { navController.navigate(SignaloraRoutes.SCANNER) },
+                            onNavigateProfile = { navController.navigate(SignaloraRoutes.PROFILE) },
+                            onNavigateResearch = { navigateTopTab(SignaloraRoutes.RESEARCH) },
+                            onNavigateWatchlist = { navigateTopTab(SignaloraRoutes.WATCHLIST) },
                             onNavigateAiAssistant = { navController.navigate(SignaloraRoutes.AI_ASSISTANT) },
                             onNavigateVisualStudio = { navController.navigate(SignaloraRoutes.VISUAL_STUDIO) },
                             onNavigateHistory = { navController.navigate(SignaloraRoutes.SIGNALS_HISTORY) },
                             onNavigateAlerts = { navController.navigate(SignaloraRoutes.ALERTS) },
-                            onNavigateScanner = { navigateTopTab(SignaloraRoutes.SCANNER) }
+                            onNavigateScanner = { navController.navigate(SignaloraRoutes.SCANNER) }
+                        )
+                    }
+                    composable(SignaloraRoutes.WATCHLIST) {
+                        WatchlistAndAlertsScreen(
+                            viewModel = viewModel,
+                            initialTab = 0,
+                            onOpenSymbol = { sym ->
+                                viewModel.loadInstrumentDetail(sym)
+                                navController.navigate(SignaloraRoutes.SIGNALS)
+                            }
+                        )
+                    }
+                    composable(SignaloraRoutes.PORTFOLIO) {
+                        PortfolioScreen(
+                            viewModel = viewModel,
+                            onOpenSymbol = { sym ->
+                                viewModel.loadInstrumentDetail(sym)
+                                navController.navigate(SignaloraRoutes.SIGNALS)
+                            }
+                        )
+                    }
+                    composable(SignaloraRoutes.ORDERS) {
+                        OrdersScreen(
+                            viewModel = viewModel,
+                            onOpenSymbol = { sym ->
+                                viewModel.loadInstrumentDetail(sym)
+                                navController.navigate(SignaloraRoutes.SIGNALS)
+                            }
+                        )
+                    }
+                    composable(SignaloraRoutes.RESEARCH) {
+                        ResearchScreen(
+                            viewModel = viewModel,
+                            onOpenSymbol = { sym ->
+                                viewModel.loadInstrumentDetail(sym)
+                                navController.navigate(SignaloraRoutes.SIGNALS)
+                            },
+                            onOpenOptionChain = { navController.navigate(SignaloraRoutes.DERIVATIVES) }
                         )
                     }
                     composable(SignaloraRoutes.SIGNALS) {
@@ -307,7 +411,7 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                             initialTab = 0,
                             onOpenSymbol = { sym ->
                                 viewModel.loadInstrumentDetail(sym)
-                                navigateTopTab(SignaloraRoutes.SIGNALS)
+                                navController.navigate(SignaloraRoutes.SIGNALS)
                             }
                         )
                     }
@@ -317,17 +421,7 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                             initialTab = 1,
                             onOpenSymbol = { sym ->
                                 viewModel.loadInstrumentDetail(sym)
-                                navigateTopTab(SignaloraRoutes.SIGNALS)
-                            }
-                        )
-                    }
-                    composable(SignaloraRoutes.WATCHLIST) {
-                        WatchlistAndAlertsScreen(
-                            viewModel = viewModel,
-                            initialTab = 0,
-                            onOpenSymbol = { sym ->
-                                viewModel.loadInstrumentDetail(sym)
-                                navigateTopTab(SignaloraRoutes.SIGNALS)
+                                navController.navigate(SignaloraRoutes.SIGNALS)
                             }
                         )
                     }
@@ -337,7 +431,7 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                             initialTab = 1,
                             onOpenSymbol = { sym ->
                                 viewModel.loadInstrumentDetail(sym)
-                                navigateTopTab(SignaloraRoutes.SIGNALS)
+                                navController.navigate(SignaloraRoutes.SIGNALS)
                             }
                         )
                     }
@@ -407,4 +501,3 @@ fun FirebaseConfigMissingScreen() {
         }
     }
 }
-
