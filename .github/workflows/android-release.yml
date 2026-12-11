@@ -1,0 +1,305 @@
+name: SIGNALORA AI Android Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+        type: string
+      create_tag:
+        description: 'Create Git tag if not already present (for manual dispatch)'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Create GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag & check for duplicates
+        id: release_meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="${{ inputs.tag }}"
+          fi
+
+          if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$'; then
+            echo "::error::Invalid release tag '$TAG'. Expected format like v1.0.0."
+            exit 1
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::GitHub Release '$TAG' already exists. Refusing to overwrite existing release."
+            exit 1
+          fi
+
+          VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
+          APP_ID=$(grep -E 'applicationId\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          IS_PRIVATE=$(gh api "repos/${{ github.repository }}" --jq '.private' || echo "unknown")
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME:-1.0.0}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE:-1}" >> "$GITHUB_OUTPUT"
+          echo "app_id=${APP_ID:-com.aistudio.signalora.xkqmpz}" >> "$GITHUB_OUTPUT"
+          echo "is_private=$IS_PRIVATE" >> "$GITHUB_OUTPUT"
+
+          if [ "$IS_PRIVATE" != "true" ]; then
+            echo "::warning::Repository '${{ github.repository }}' is not private (private=$IS_PRIVATE). Keep repository private for Initial Private Testing Release."
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Set up Gradle & Cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          packages: 'platform-tools platforms;android-36.1 build-tools;36.0.0'
+
+      - name: Prepare CI Firebase config, .env & debug keystore
+        id: prepare_ci
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          MARKET_DATA_API_KEY: ${{ secrets.MARKET_DATA_API_KEY }}
+          MARKET_DATA_API_SECRET: ${{ secrets.MARKET_DATA_API_SECRET }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 --decode > app/google-services.json
+            python3 -m json.tool app/google-services.json > /dev/null
+            echo "decoded_google_services=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "decoded_google_services=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::GOOGLE_SERVICES_JSON_BASE64 secret not configured. Running with googleServices.missing.passthrough=true."
+          fi
+
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          else
+            touch .env
+          fi
+          if [ -n "$MARKET_DATA_API_KEY" ]; then
+            printf "\nMARKET_DATA_API_KEY=%s\n" "$MARKET_DATA_API_KEY" >> .env
+          fi
+          if [ -n "$MARKET_DATA_API_SECRET" ]; then
+            printf "\nMARKET_DATA_API_SECRET=%s\n" "$MARKET_DATA_API_SECRET" >> .env
+          fi
+
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "created_debug_keystore=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "created_debug_keystore=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run unit & Robolectric tests
+        id: unit_tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Build Debug APK
+        id: debug_build
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Check signing secrets & build Signed Release APK and AAB
+        id: release_build
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+        run: |
+          TAG="${{ steps.release_meta.outputs.tag }}"
+          mkdir -p release-assets
+
+          missing=""
+          [ -z "$SIGNING_KEYSTORE_BASE64" ] && missing="$missing SIGNING_KEYSTORE_BASE64"
+          [ -z "$STORE_PASSWORD" ] && missing="$missing STORE_PASSWORD"
+          [ -z "$KEY_PASSWORD" ] && missing="$missing KEY_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && missing="$missing KEY_ALIAS"
+
+          if [ -n "$missing" ]; then
+            cp app/build/outputs/apk/debug/app-debug.apk "release-assets/SIGNALORA-AI-${TAG}.apk"
+            echo "apk_type=debug_fallback" >> "$GITHUB_OUTPUT"
+            echo "signed_status=Unsigned Debug APK (Signed release skipped — missing secrets:$missing)" >> "$GITHUB_OUTPUT"
+            echo "aab_status=Skipped (missing signing secrets:$missing)" >> "$GITHUB_OUTPUT"
+            echo "has_aab=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Release signing secrets missing ($missing). Built Debug APK and skipped signed Release APK/AAB."
+            exit 0
+          fi
+
+          printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+          if [ "$KEY_ALIAS" != "upload" ]; then
+            keytool -changealias \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass "$STORE_PASSWORD" \
+              -keypass "$KEY_PASSWORD" \
+              -alias "$KEY_ALIAS" \
+              -destalias "upload"
+          fi
+
+          ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
+
+          cp app/build/outputs/apk/release/app-release.apk "release-assets/SIGNALORA-AI-${TAG}.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "release-assets/SIGNALORA-AI-${TAG}.aab"
+          echo "apk_type=signed_release" >> "$GITHUB_OUTPUT"
+          echo "signed_status=Signed Release APK" >> "$GITHUB_OUTPUT"
+          echo "aab_status=Built (SIGNALORA-AI-${TAG}.aab)" >> "$GITHUB_OUTPUT"
+          echo "has_aab=true" >> "$GITHUB_OUTPUT"
+          echo "::notice::Built signed Release APK and Release AAB for ${TAG}."
+
+      - name: Clean up temporary secrets & keystores
+        if: always()
+        run: |
+          rm -f "${{ github.workspace }}/my-upload-key.jks" .env
+          if [ "${{ steps.prepare_ci.outputs.created_debug_keystore }}" = "true" ]; then
+            rm -f debug.keystore
+          fi
+          if [ "${{ steps.prepare_ci.outputs.decoded_google_services }}" = "true" ]; then
+            rm -f app/google-services.json
+          fi
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SIGNALORA-AI-${{ steps.release_meta.outputs.tag }}-Artifacts
+          path: |
+            release-assets/SIGNALORA-AI-*.apk
+            release-assets/SIGNALORA-AI-*.aab
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Unit Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SIGNALORA-AI-${{ steps.release_meta.outputs.tag }}-Test-Reports
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Create Git Tag (manual dispatch if missing)
+        if: github.ref_type != 'tag' && inputs.create_tag
+        run: |
+          TAG="${{ steps.release_meta.outputs.tag }}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::notice::Tag ${TAG} already exists; keeping existing tag without overwriting."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" -m "SIGNALORA AI ${TAG} – Initial Release"
+            git push origin "$TAG"
+          fi
+
+      - name: Create GitHub Release (Private Pre-release)
+        id: gh_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.release_meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release ${TAG} already exists. Refusing to overwrite."
+            exit 1
+          fi
+
+          cat <<EOF > /tmp/release-notes.md
+          **Release Type:** Initial Private Testing Release
+          **App Version:** \`${{ steps.release_meta.outputs.version_name }}\` (versionCode \`${{ steps.release_meta.outputs.version_code }}\`)
+          **Application ID:** \`${{ steps.release_meta.outputs.app_id }}\`
+          **APK Artifact Status:** ${{ steps.release_build.outputs.signed_status }}
+          **AAB Status:** ${{ steps.release_build.outputs.aab_status }}
+
+          SIGNALORA AI is an AI-powered Indian market analysis and automatic trading signal application.
+
+          ### Features
+          - Automatic Indian stock market scanning.
+          - NIFTY and BANK NIFTY analysis.
+          - Supported index options CE/PE analysis.
+          - Automatic BUY, SELL and EXIT alerts.
+          - Entry, stop-loss and target calculations.
+          - AI technical analysis.
+          - Capital protection controls.
+          - Signal history and performance tracking.
+          - Indian Standard Time market clock.
+
+          ### IMPORTANT
+          This application generates signals only. It does not automatically execute broker orders or trades.
+
+          This is an initial private testing release. Live data and features depend on successful authorized provider integration.
+          EOF
+
+          ASSETS=("release-assets/SIGNALORA-AI-${TAG}.apk")
+          if [ "${{ steps.release_build.outputs.has_aab }}" = "true" ]; then
+            ASSETS+=("release-assets/SIGNALORA-AI-${TAG}.aab")
+          fi
+
+          gh release create "$TAG" "${ASSETS[@]}" \
+            --title "SIGNALORA AI ${TAG} – Initial Release" \
+            --notes-file /tmp/release-notes.md \
+            --prerelease \
+            --latest=false
+
+          RELEASE_URL=$(gh release view "$TAG" --json url --jq '.url')
+          APK_URL=$(gh release view "$TAG" --json assets --jq ".assets[] | select(.name == \"SIGNALORA-AI-${TAG}.apk\") | .url")
+          echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
+          echo "apk_url=$APK_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Release Summary
+        if: always()
+        run: |
+          TAG="${{ steps.release_meta.outputs.tag }}"
+          {
+            echo "## SIGNALORA AI Release Summary (${TAG})"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Repository | \`${{ github.repository }}\` (private=\`${{ steps.release_meta.outputs.is_private }}\`) |"
+            echo "| Release Tag | \`${TAG}\` |"
+            echo "| Version | \`${{ steps.release_meta.outputs.version_name }}\` (code \`${{ steps.release_meta.outputs.version_code }}\`) |"
+            echo "| Unit Tests | \`${{ steps.unit_tests.outcome }}\` |"
+            echo "| Debug APK Build | \`${{ steps.debug_build.outcome }}\` |"
+            echo "| APK Filename | \`SIGNALORA-AI-${TAG}.apk\` |"
+            echo "| Signed / Unsigned Status | ${{ steps.release_build.outputs.signed_status }} |"
+            echo "| AAB Status | ${{ steps.release_build.outputs.aab_status }} |"
+            echo "| Release URL | ${{ steps.gh_release.outputs.release_url }} |"
+            echo "| APK Download URL | ${{ steps.gh_release.outputs.apk_url }} |"
+          } >> "$GITHUB_STEP_SUMMARY"

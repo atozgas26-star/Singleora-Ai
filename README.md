@@ -70,42 +70,56 @@ This repository is pre-configured so secrets, keystores, `.env`, and `app/google
 
 ---
 
-## GitHub Actions CI/CD (`.github/workflows/android-build.yml`)
+## GitHub Actions Workflows
 
+### 1. CI Debug Build (`.github/workflows/android-build.yml`)
 Workflow name: **`SIGNALORA AI Android Build`**
+- **Triggers:** `push` / `pull_request` on `main`, and `workflow_dispatch`.
+- **Stages:** JDK 17 setup, Gradle caching, Android SDK (`android-36.1`, `build-tools;36.0.0`), Debug APK build (`./gradlew assembleDebug`), and artifact upload (`SIGNALORA-AI-Debug-APK`).
 
-### Triggers
-- `push` to `main`
-- `pull_request` to `main`
-- `workflow_dispatch` (manual trigger from the Actions tab)
-
-### Pipeline Stages
-1. **Environment Setup:** JDK 17 (Temurin), Gradle caching (`gradle/actions/setup-gradle@v4`), and Android SDK (`android-actions/setup-android@v4` with `platform-tools`, `platforms;android-36.1`, and `build-tools;36.0.0`).
-2. **CI Preparation:** Decodes `GOOGLE_SERVICES_JSON_BASE64` into `app/google-services.json` if configured (falling back cleanly to Gradle passthrough mode if unset), and generates an ephemeral `debug.keystore` matching `debugConfig` since `debug.keystore` is excluded from Git.
-3. **Build Debug APK:** Runs `./gradlew assembleDebug`.
-4. **Upload Artifact:** Uploads `app/build/outputs/apk/debug/*.apk` as **`SIGNALORA-AI-Debug-APK`**.
+### 2. GitHub Release Pipeline (`.github/workflows/android-release.yml`)
+Workflow name: **`SIGNALORA AI Android Release`**
+- **Triggers:** Version tags (`v*`, e.g., `v1.0.0`) or `workflow_dispatch` (creates tag & prerelease without overwriting existing tags/releases).
+- **Stages:** Runs `:app:testDebugUnitTest`, builds Debug APK, conditionally builds Signed Release APK & AAB when signing secrets are present (or gracefully skips signed release with clear reporting), uploads artifacts, and creates a **Private Pre-release** (`--prerelease`) attaching **`SIGNALORA-AI-<tag>.apk`** (signed release APK when configured, otherwise clearly labeled as an unsigned debug fallback).
 
 ---
 
-## GitHub Actions Secrets (Optional for Debug CI)
+## GitHub Actions Secrets
 
 Configure in **GitHub Repository -> Settings -> Secrets and variables -> Actions**:
 
 | Secret Name | Purpose | Description |
 | --- | --- | --- |
 | `GOOGLE_SERVICES_JSON_BASE64` | Firebase config in CI | Base64-encoded contents of `app/google-services.json` |
+| `SIGNING_KEYSTORE_BASE64` | Signed Release APK/AAB | Base64-encoded release `.jks` / `.keystore` file |
+| `STORE_PASSWORD` | Signed Release APK/AAB | Keystore store password |
+| `KEY_PASSWORD` | Signed Release APK/AAB | Key password for the upload key |
+| `KEY_ALIAS` | Signed Release APK/AAB | Key alias inside the keystore |
+| `MARKET_DATA_API_KEY` | Optional Provider | Licensed market-data provider API key |
+| `MARKET_DATA_API_SECRET` | Optional Provider | Licensed market-data provider API secret |
 
-### Encoding `google-services.json` to Base64
+### Encoding Secrets to Base64
 
 **Linux:**
 ```bash
 base64 -w 0 app/google-services.json
+base64 -w 0 my-upload-key.jks
 ```
 
 **macOS:**
 ```bash
 base64 -i app/google-services.json | tr -d '\n'
+base64 -i my-upload-key.jks | tr -d '\n'
 ```
+
+### Creating Release `v1.0.0`
+1. Push your commits to your private **`SIGNALORA-AI`** GitHub repository (`main` branch).
+2. Add the GitHub Secrets above (keep the repository **Private**).
+3. Either run **Actions -> SIGNALORA AI Android Release -> Run workflow** (`tag = v1.0.0`), or push tag `v1.0.0`:
+   ```bash
+   git tag -a v1.0.0 -m "SIGNALORA AI v1.0.0 – Initial Release"
+   git push origin v1.0.0
+   ```
 
 ---
 

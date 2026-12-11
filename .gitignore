@@ -22,6 +22,7 @@ captures/
 .android-preview/
 .build-outputs/
 dist/
+release-assets/
 *-debug.log
 *.apk
 *.aab
