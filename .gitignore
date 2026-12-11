@@ -1,20 +1,57 @@
+# IDE & OS files
 *.iml
-.gradle
-.kotlin
-/local.properties
+.DS_Store
+.idea/
 /.idea/caches
 /.idea/libraries
 /.idea/modules.xml
 /.idea/workspace.xml
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
-.DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
-local.properties
-.env
-debug.keystore
+
+# Gradle & Build outputs
+.gradle/
+.kotlin/
+build/
+/build/
+app/build/
+captures/
+/captures/
+.externalNativeBuild/
+.cxx/
 .android-preview/
+.build-outputs/
+dist/
 *-debug.log
+*.apk
+*.aab
+*.ap_
+
+# Keep Gradle Wrapper intact
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
+
+# Local configuration & Secrets (NEVER commit)
+local.properties
+/local.properties
+.env
+.env.*
+!.env.example
+
+# Keystores & Signing credentials (NEVER commit)
+*.jks
+*.keystore
+*.p12
+*.pem
+*.mobileprovision
+debug.keystore
+debug.keystore.base64
+my-upload-key.jks
+
+# Firebase & Google Services credentials (managed via GitHub Secret GOOGLE_SERVICES_JSON_BASE64)
+google-services.json
+app/google-services.json
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+.firebase/
