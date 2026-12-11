@@ -1,0 +1,345 @@
+package com.example.domain.analysis
+
+import com.example.domain.model.OhlcCandle
+import com.example.domain.model.TechnicalIndicators
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/**
+ * Deterministic technical analysis engine.
+ * All indicators are mathematically computed from verified OHLCV candle series.
+ */
+object TechnicalIndicatorEngine {
+
+    fun calculateSma(values: List<Double>, period: Int): Double {
+        if (values.isEmpty()) return 0.0
+        val slice = values.takeLast(min(period, values.size))
+        return slice.average()
+    }
+
+    fun calculateEmaSeries(values: List<Double>, period: Int): List<Double> {
+        if (values.isEmpty()) return emptyList()
+        if (period <= 1) return values
+        val k = 2.0 / (period + 1.0)
+        val result = MutableList(values.size) { 0.0 }
+        val seedCount = min(period, values.size)
+        var ema = values.take(seedCount).average()
+        for (i in 0 until seedCount) {
+            result[i] = ema
+        }
+        for (i in seedCount until values.size) {
+            ema = (values[i] - ema) * k + ema
+            result[i] = ema
+        }
+        return result
+    }
+
+    fun calculateEma(values: List<Double>, period: Int): Double {
+        return calculateEmaSeries(values, period).lastOrNull() ?: 0.0
+    }
+
+    fun calculateRsi(closes: List<Double>, period: Int = 14): Double {
+        if (closes.size <= period) {
+            if (closes.size < 2) return 50.0
+            var gains = 0.0
+            var losses = 0.0
+            for (i in 1 until closes.size) {
+                val diff = closes[i] - closes[i - 1]
+                if (diff > 0) gains += diff else losses -= diff
+            }
+            if (losses == 0.0) return if (gains > 0.0) 100.0 else 50.0
+            val rs = gains / losses
+            return 100.0 - (100.0 / (1.0 + rs))
+        }
+        var avgGain = 0.0
+        var avgLoss = 0.0
+        for (i in 1..period) {
+            val change = closes[i] - closes[i - 1]
+            if (change > 0) avgGain += change else avgLoss -= change
+        }
+        avgGain /= period
+        avgLoss /= period
+        for (i in (period + 1) until closes.size) {
+            val change = closes[i] - closes[i - 1]
+            val gain = if (change > 0) change else 0.0
+            val loss = if (change < 0) -change else 0.0
+            avgGain = ((avgGain * (period - 1)) + gain) / period
+            avgLoss = ((avgLoss * (period - 1)) + loss) / period
+        }
+        if (avgLoss == 0.0) return if (avgGain > 0.0) 100.0 else 50.0
+        val rs = avgGain / avgLoss
+        return (100.0 - (100.0 / (1.0 + rs))).coerceIn(0.0, 100.0)
+    }
+
+    data class MacdResult(val line: Double, val signal: Double, val histogram: Double)
+
+    fun calculateMacd(closes: List<Double>, fast: Int = 12, slow: Int = 26, signalPeriod: Int = 9): MacdResult {
+        if (closes.size < 2) return MacdResult(0.0, 0.0, 0.0)
+        val emaFast = calculateEmaSeries(closes, fast)
+        val emaSlow = calculateEmaSeries(closes, slow)
+        val macdLineSeries = emaFast.indices.map { i -> emaFast[i] - emaSlow[i] }
+        val signalSeries = calculateEmaSeries(macdLineSeries, signalPeriod)
+        val line = macdLineSeries.last()
+        val sig = signalSeries.last()
+        return MacdResult(line, sig, line - sig)
+    }
+
+    fun calculateVwap(candles: List<OhlcCandle>): Double {
+        if (candles.isEmpty()) return 0.0
+        var cumTpVol = 0.0
+        var cumVol = 0.0
+        val recent = candles.takeLast(min(60, candles.size))
+        for (c in recent) {
+            val tp = (c.high + c.low + c.close) / 3.0
+            val vol = max(1L, c.volume).toDouble()
+            cumTpVol += tp * vol
+            cumVol += vol
+        }
+        return if (cumVol > 0.0) cumTpVol / cumVol else recent.last().close
+    }
+
+    fun calculateAtr(candles: List<OhlcCandle>, period: Int = 14): Double {
+        if (candles.isEmpty()) return 0.0
+        if (candles.size == 1) return candles[0].high - candles[0].low
+        val trs = mutableListOf<Double>()
+        for (i in 1 until candles.size) {
+            val curr = candles[i]
+            val prevClose = candles[i - 1].close
+            val tr = maxOf(
+                curr.high - curr.low,
+                abs(curr.high - prevClose),
+                abs(curr.low - prevClose)
+            )
+            trs.add(tr)
+        }
+        if (trs.size <= period) return trs.average()
+        var atr = trs.take(period).average()
+        for (i in period until trs.size) {
+            atr = ((atr * (period - 1)) + trs[i]) / period
+        }
+        return atr
+    }
+
+    data class BollingerResult(val upper: Double, val middle: Double, val lower: Double)
+
+    fun calculateBollingerBands(closes: List<Double>, period: Int = 20, stdMult: Double = 2.0): BollingerResult {
+        if (closes.isEmpty()) return BollingerResult(0.0, 0.0, 0.0)
+        val window = closes.takeLast(min(period, closes.size))
+        val mean = window.average()
+        val variance = window.sumOf { (it - mean) * (it - mean) } / window.size
+        val std = sqrt(variance)
+        return BollingerResult(
+            upper = mean + stdMult * std,
+            middle = mean,
+            lower = mean - stdMult * std
+        )
+    }
+
+    data class SupertrendResult(val value: Double, val bullish: Boolean)
+
+    fun calculateSupertrend(candles: List<OhlcCandle>, period: Int = 10, multiplier: Double = 3.0): SupertrendResult {
+        if (candles.isEmpty()) return SupertrendResult(0.0, true)
+        if (candles.size < 3) {
+            val c = candles.last()
+            return SupertrendResult(c.low, c.close >= c.open)
+        }
+        // Single-pass O(N) True Range & Wilder ATR series
+        val atrSeries = DoubleArray(candles.size)
+        atrSeries[0] = candles[0].high - candles[0].low
+        var trSum = 0.0
+        for (i in 1 until candles.size) {
+            val curr = candles[i]
+            val prevClose = candles[i - 1].close
+            val tr = maxOf(
+                curr.high - curr.low,
+                abs(curr.high - prevClose),
+                abs(curr.low - prevClose)
+            )
+            if (i <= period) {
+                trSum += tr
+                atrSeries[i] = trSum / i
+            } else {
+                atrSeries[i] = ((atrSeries[i - 1] * (period - 1)) + tr) / period
+            }
+        }
+
+        var finalUpper = 0.0
+        var finalLower = 0.0
+        var isBullish = true
+        for (i in 1 until candles.size) {
+            val atr = atrSeries[i]
+            val hl2 = (candles[i].high + candles[i].low) / 2.0
+            val basicUpper = hl2 + multiplier * atr
+            val basicLower = hl2 - multiplier * atr
+            val prevClose = candles[i - 1].close
+            if (i == 1) {
+                finalUpper = basicUpper
+                finalLower = basicLower
+            } else {
+                finalUpper = if (basicUpper < finalUpper || prevClose > finalUpper) basicUpper else finalUpper
+                finalLower = if (basicLower > finalLower || prevClose < finalLower) basicLower else finalLower
+            }
+            val close = candles[i].close
+            isBullish = if (isBullish) {
+                close >= finalLower
+            } else {
+                close > finalUpper
+            }
+        }
+        return SupertrendResult(if (isBullish) finalLower else finalUpper, isBullish)
+    }
+
+    data class AdxResult(val adx: Double, val plusDi: Double, val minusDi: Double)
+
+    fun calculateAdx(candles: List<OhlcCandle>, period: Int = 14): AdxResult {
+        if (candles.size < period + 2) return AdxResult(20.0, 20.0, 20.0)
+        val plusDm = mutableListOf<Double>()
+        val minusDm = mutableListOf<Double>()
+        val trList = mutableListOf<Double>()
+        for (i in 1 until candles.size) {
+            val upMove = candles[i].high - candles[i - 1].high
+            val downMove = candles[i - 1].low - candles[i].low
+            plusDm.add(if (upMove > downMove && upMove > 0) upMove else 0.0)
+            minusDm.add(if (downMove > upMove && downMove > 0) downMove else 0.0)
+            trList.add(
+                maxOf(
+                    candles[i].high - candles[i].low,
+                    abs(candles[i].high - candles[i - 1].close),
+                    abs(candles[i].low - candles[i - 1].close)
+                )
+            )
+        }
+        var smoothTr = trList.take(period).sum()
+        var smoothPlus = plusDm.take(period).sum()
+        var smoothMinus = minusDm.take(period).sum()
+        val dxList = mutableListOf<Double>()
+        var lastPlusDi = 0.0
+        var lastMinusDi = 0.0
+        for (i in period until trList.size) {
+            smoothTr = smoothTr - (smoothTr / period) + trList[i]
+            smoothPlus = smoothPlus - (smoothPlus / period) + plusDm[i]
+            smoothMinus = smoothMinus - (smoothMinus / period) + minusDm[i]
+            if (smoothTr > 0) {
+                lastPlusDi = 100.0 * (smoothPlus / smoothTr)
+                lastMinusDi = 100.0 * (smoothMinus / smoothTr)
+                val sumDi = lastPlusDi + lastMinusDi
+                if (sumDi > 0) {
+                    dxList.add(100.0 * abs(lastPlusDi - lastMinusDi) / sumDi)
+                }
+            }
+        }
+        val adx = if (dxList.isEmpty()) 20.0 else dxList.takeLast(period).average()
+        return AdxResult(adx.coerceIn(0.0, 100.0), lastPlusDi, lastMinusDi)
+    }
+
+    fun detectCandlestickPatterns(candles: List<OhlcCandle>): List<String> {
+        if (candles.size < 2) return emptyList()
+        val patterns = mutableListOf<String>()
+        val curr = candles.last()
+        val prev = candles[candles.size - 2]
+        val body = abs(curr.close - curr.open)
+        val range = max(0.0001, curr.high - curr.low)
+        val upperWick = curr.high - max(curr.open, curr.close)
+        val lowerWick = min(curr.open, curr.close) - curr.low
+
+        if (body / range < 0.12) {
+            patterns.add("Doji (Indecision)")
+        }
+        if (lowerWick > body * 2.0 && upperWick < body * 0.6 && curr.close >= curr.open) {
+            patterns.add("Bullish Hammer")
+        }
+        if (upperWick > body * 2.0 && lowerWick < body * 0.6 && curr.close <= curr.open) {
+            patterns.add("Shooting Star")
+        }
+        val prevBull = prev.close > prev.open
+        val prevBear = prev.close < prev.open
+        val currBull = curr.close > curr.open
+        val currBear = curr.close < curr.open
+        if (prevBear && currBull && curr.open <= prev.close && curr.close >= prev.open) {
+            patterns.add("Bullish Engulfing")
+        }
+        if (prevBull && currBear && curr.open >= prev.close && curr.close <= prev.open) {
+            patterns.add("Bearish Engulfing")
+        }
+        return patterns
+    }
+
+    fun analyzeAll(candles: List<OhlcCandle>): TechnicalIndicators {
+        require(candles.isNotEmpty()) { "Candles required for technical analysis" }
+        val closes = candles.map { it.close }
+        val last = candles.last()
+        val rsi = calculateRsi(closes, 14)
+        val macd = calculateMacd(closes)
+        val ema9 = calculateEma(closes, 9)
+        val ema20 = calculateEma(closes, 20)
+        val ema50 = calculateEma(closes, 50)
+        val ema200 = calculateEma(closes, 200)
+        val sma20 = calculateSma(closes, 20)
+        val sma50 = calculateSma(closes, 50)
+        val vwap = calculateVwap(candles)
+        val supertrend = calculateSupertrend(candles)
+        val bb = calculateBollingerBands(closes)
+        val atr = calculateAtr(candles, 14)
+        val adx = calculateAdx(candles, 14)
+
+        val lookback = candles.takeLast(min(30, candles.size))
+        val swingHigh = lookback.maxOf { it.high }
+        val swingLow = lookback.minOf { it.low }
+        val pivot = (last.high + last.low + last.close) / 3.0
+        val r1 = 2.0 * pivot - last.low
+        val s1 = 2.0 * pivot - last.high
+        val r2 = pivot + (last.high - last.low)
+        val s2 = pivot - (last.high - last.low)
+
+        val fibDiff = swingHigh - swingLow
+        val fib382 = swingHigh - 0.382 * fibDiff
+        val fib500 = swingHigh - 0.500 * fibDiff
+        val fib618 = swingHigh - 0.618 * fibDiff
+
+        val avgVol = candles.takeLast(min(20, candles.size)).map { max(1L, it.volume).toDouble() }.average()
+        val volRatio = if (avgVol > 0) max(1L, last.volume).toDouble() / avgVol else 1.0
+        val patterns = detectCandlestickPatterns(candles)
+
+        val trend = when {
+            last.close > ema20 && ema9 > ema20 && supertrend.bullish -> "Bullish Uptrend"
+            last.close < ema20 && ema9 < ema20 && !supertrend.bullish -> "Bearish Downtrend"
+            else -> "Sideways / Consolidation"
+        }
+
+        return TechnicalIndicators(
+            rsi14 = rsi,
+            macdLine = macd.line,
+            macdSignal = macd.signal,
+            macdHistogram = macd.histogram,
+            ema9 = ema9,
+            ema20 = ema20,
+            ema50 = ema50,
+            ema200 = ema200,
+            sma20 = sma20,
+            sma50 = sma50,
+            vwap = vwap,
+            supertrendValue = supertrend.value,
+            supertrendBullish = supertrend.bullish,
+            bollingerUpper = bb.upper,
+            bollingerMiddle = bb.middle,
+            bollingerLower = bb.lower,
+            atr14 = atr,
+            adx14 = adx.adx,
+            plusDi = adx.plusDi,
+            minusDi = adx.minusDi,
+            support1 = s1,
+            support2 = s2,
+            resistance1 = r1,
+            resistance2 = r2,
+            pivot = pivot,
+            fib382 = fib382,
+            fib500 = fib500,
+            fib618 = fib618,
+            volumeRatio = volRatio,
+            candlestickPatterns = patterns,
+            trendSummary = trend
+        )
+    }
+}

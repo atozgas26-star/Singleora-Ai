@@ -1,0 +1,398 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything not explicitly matched
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isSignedIn() &&
+        'email_verified' in request.auth.token &&
+        'email' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'atozgas26@gmail.com';
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'SUPER_ADMIN' &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'ACTIVE'
+      );
+    }
+
+    function isAdmin() {
+      return isSuperAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'ACTIVE'
+      );
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.role in ['FREE_USER', 'PREMIUM_USER', 'ADMIN', 'SUPER_ADMIN'] &&
+        data.subscriptionTier in ['FREE', 'MONTHLY', 'YEARLY', 'PREMIUM'] &&
+        data.subscriptionStatus in ['INACTIVE', 'ACTIVE', 'EXPIRED', 'CANCELLED'] &&
+        data.sebiRiskAcknowledged is bool &&
+        data.notificationsEnabled is bool &&
+        data.preferredTheme in ['SYSTEM', 'DARK', 'LIGHT'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWatchlist(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 50 &&
+        data.symbols is list && data.symbols.size() <= 30 &&
+        (data.symbols.size() == 0 || (data.symbols[0] is string && data.symbols[0].size() <= 40)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSignalRecord(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 40 &&
+        data.stockName is string && data.stockName.size() >= 1 && data.stockName.size() <= 100 &&
+        data.exchange in ['NSE', 'BSE'] &&
+        data.segment is string && data.segment.size() >= 1 && data.segment.size() <= 40 &&
+        data.signalType in ['STRONG_BUY', 'BUY', 'HOLD', 'SELL', 'STRONG_SELL'] &&
+        data.entryLow is number && data.entryLow > 0 &&
+        data.entryHigh is number && data.entryHigh >= data.entryLow &&
+        data.stopLoss is number && data.stopLoss >= 0 &&
+        data.target1 is number && data.target1 > 0 &&
+        data.target2 is number && data.target2 > 0 &&
+        data.target3 is number && data.target3 > 0 &&
+        data.riskReward is number && data.riskReward >= 0 &&
+        data.confidenceScore is int && data.confidenceScore >= 0 && data.confidenceScore <= 100 &&
+        data.timeframe is string && data.timeframe.size() >= 1 && data.timeframe.size() <= 20 &&
+        data.status in ['ACTIVE', 'TARGET_1_HIT', 'TARGET_2_HIT', 'TARGET_3_HIT', 'TARGET_ACHIEVED', 'STOP_LOSS_HIT', 'EXIT_ALERT', 'EXPIRED', 'INVALIDATED', 'CANCELLED'] &&
+        data.trackingMode in ['LIVE_SIGNAL', 'PAPER_TRACKED', 'BACKTESTED'] &&
+        data.generatedAtIst is string && data.generatedAtIst.size() <= 60 &&
+        data.expiresAtIst is string && data.expiresAtIst.size() <= 60 &&
+        data.marketDataTimestampIst is string && data.marketDataTimestampIst.size() <= 60 &&
+        data.dataFreshness is string && data.dataFreshness.size() <= 40 &&
+        data.technicalExplanation is string && data.technicalExplanation.size() >= 1 && data.technicalExplanation.size() <= 2000 &&
+        (!('aiInterpretation' in data) || (data.aiInterpretation is string && data.aiInterpretation.size() <= 4000)) &&
+        (!('signalKind' in data) || (data.signalKind in ['NEW_ENTRY', 'EXIT_ALERT'])) &&
+        (!('optionType' in data) || (data.optionType in ['NONE', 'CE', 'PE'])) &&
+        (!('strikePrice' in data) || (data.strikePrice is number && data.strikePrice >= 0)) &&
+        (!('expiryDateIst' in data) || (data.expiryDateIst is string && data.expiryDateIst.size() <= 60)) &&
+        (!('outcomePrice' in data) || (data.outcomePrice is number && data.outcomePrice >= 0)) &&
+        (!('outcomeTimestampIst' in data) || (data.outcomeTimestampIst is string && data.outcomeTimestampIst.size() <= 60)) &&
+        (!('exitReason' in data) || (data.exitReason is string && data.exitReason.size() <= 500)) &&
+        data.riskDisclosure is string && data.riskDisclosure.size() >= 1 && data.riskDisclosure.size() <= 600 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPublishedSignal(data) {
+      return data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        data.publishedFlag is bool &&
+        data.requiredTier in ['FREE', 'MONTHLY', 'YEARLY', 'PREMIUM'] &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 40 &&
+        data.stockName is string && data.stockName.size() >= 1 && data.stockName.size() <= 100 &&
+        data.exchange in ['NSE', 'BSE'] &&
+        data.segment is string && data.segment.size() >= 1 && data.segment.size() <= 40 &&
+        data.signalType in ['STRONG_BUY', 'BUY', 'HOLD', 'SELL', 'STRONG_SELL'] &&
+        data.entryLow is number && data.entryLow > 0 &&
+        data.entryHigh is number && data.entryHigh >= data.entryLow &&
+        data.stopLoss is number && data.stopLoss >= 0 &&
+        data.target1 is number && data.target1 > 0 &&
+        data.target2 is number && data.target2 > 0 &&
+        data.target3 is number && data.target3 > 0 &&
+        data.riskReward is number && data.riskReward >= 0 &&
+        data.confidenceScore is int && data.confidenceScore >= 0 && data.confidenceScore <= 100 &&
+        data.timeframe is string && data.timeframe.size() >= 1 && data.timeframe.size() <= 20 &&
+        data.status in ['ACTIVE', 'TARGET_1_HIT', 'TARGET_2_HIT', 'TARGET_3_HIT', 'TARGET_ACHIEVED', 'STOP_LOSS_HIT', 'EXIT_ALERT', 'EXPIRED', 'INVALIDATED', 'CANCELLED'] &&
+        data.generatedAtIst is string && data.generatedAtIst.size() <= 60 &&
+        data.expiresAtIst is string && data.expiresAtIst.size() <= 60 &&
+        data.marketDataTimestampIst is string && data.marketDataTimestampIst.size() <= 60 &&
+        data.dataFreshness is string && data.dataFreshness.size() <= 40 &&
+        data.technicalExplanation is string && data.technicalExplanation.size() >= 1 && data.technicalExplanation.size() <= 2000 &&
+        (!('signalKind' in data) || (data.signalKind in ['NEW_ENTRY', 'EXIT_ALERT'])) &&
+        (!('optionType' in data) || (data.optionType in ['NONE', 'CE', 'PE'])) &&
+        (!('strikePrice' in data) || (data.strikePrice is number && data.strikePrice >= 0)) &&
+        (!('expiryDateIst' in data) || (data.expiryDateIst is string && data.expiryDateIst.size() <= 60)) &&
+        data.riskDisclosure is string && data.riskDisclosure.size() >= 1 && data.riskDisclosure.size() <= 600 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAlert(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 40 &&
+        data.exchange in ['NSE', 'BSE'] &&
+        data.alertType is string && data.alertType.size() >= 1 && data.alertType.size() <= 40 &&
+        data.targetPrice is number && data.targetPrice >= 0 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
+        data.readFlag is bool &&
+        data.triggeredAtIst is string && data.triggeredAtIst.size() <= 60 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSubscriptionOrder(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.planId in ['FREE', 'MONTHLY', 'YEARLY', 'PREMIUM'] &&
+        data.status in ['PENDING_VERIFICATION', 'ACTIVE', 'CANCELLED', 'EXPIRED', 'REFUNDED'] &&
+        data.purchaseToken is string && data.purchaseToken.size() >= 1 && data.purchaseToken.size() <= 512 &&
+        data.amountInr is int && data.amountInr >= 0 && data.amountInr <= 500000 &&
+        data.verifiedByServer is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAdminDoc(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.role in ['ADMIN', 'SUPER_ADMIN'] &&
+        data.status in ['ACTIVE', 'DISABLED'] &&
+        data.permissions is list && data.permissions.size() <= 20 &&
+        (data.permissions.size() == 0 || (data.permissions[0] is string && data.permissions[0].size() <= 60)) &&
+        data.assignedByUid is string && data.assignedByUid.size() >= 1 && data.assignedByUid.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSystemConfig(data) {
+      return data.configType is string && data.configType.size() >= 1 && data.configType.size() <= 40 &&
+        data.providerMode in ['PUBLIC_DELAYED_FEED', 'LICENSED_PROXY', 'OFFLINE_REFERENCE'] &&
+        data.providerBaseUrl is string && data.providerBaseUrl.size() <= 300 &&
+        data.refreshIntervalSec is int && data.refreshIntervalSec >= 5 && data.refreshIntervalSec <= 3600 &&
+        data.minConfidenceThreshold is int && data.minConfidenceThreshold >= 40 && data.minConfidenceThreshold <= 95 &&
+        data.minRiskReward is number && data.minRiskReward >= 1.0 && data.minRiskReward <= 10.0 &&
+        data.monthlyPriceInr is int && data.monthlyPriceInr >= 0 && data.monthlyPriceInr <= 100000 &&
+        data.yearlyPriceInr is int && data.yearlyPriceInr >= 0 && data.yearlyPriceInr <= 500000 &&
+        data.premiumPriceInr is int && data.premiumPriceInr >= 0 && data.premiumPriceInr <= 500000 &&
+        data.sebiApprovalActive is bool &&
+        data.currencySessionHours is string && data.currencySessionHours.size() <= 60 &&
+        data.commoditySessionHours is string && data.commoditySessionHours.size() <= 60 &&
+        (!('signalEnginePaused' in data) || data.signalEnginePaused is bool) &&
+        (!('autoScanEnabled' in data) || data.autoScanEnabled is bool) &&
+        (!('indexOptionsAutoEnabled' in data) || data.indexOptionsAutoEnabled is bool) &&
+        (!('minOptionVolume' in data) || (data.minOptionVolume is int && data.minOptionVolume >= 0)) &&
+        (!('minOptionOi' in data) || (data.minOptionOi is int && data.minOptionOi >= 0)) &&
+        (!('maxBidAskSpreadPct' in data) || (data.maxBidAskSpreadPct is number && data.maxBidAskSpreadPct > 0)) &&
+        (!('preferredMoneyness' in data) || (data.preferredMoneyness in ['ATM', 'ITM', 'OTM'])) &&
+        (!('defaultSignalExpiryMin' in data) || (data.defaultSignalExpiryMin is int && data.defaultSignalExpiryMin >= 5)) &&
+        (!('singleBestSignalOnly' in data) || data.singleBestSignalOnly is bool) &&
+        (!('maxRiskPerTradePct' in data) || (data.maxRiskPerTradePct is number && data.maxRiskPerTradePct > 0 && data.maxRiskPerTradePct <= 10.0)) &&
+        (!('legalComplianceVerified' in data) || data.legalComplianceVerified is bool) &&
+        (!('noTradeOnStaleData' in data) || data.noTradeOnStaleData is bool) &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAuditLog(data) {
+      return data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+        data.actorEmail is string && data.actorEmail.size() <= 200 &&
+        data.category in ['AUTH', 'SIGNAL', 'SUBSCRIPTION', 'ADMIN', 'SYSTEM'] &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 100 &&
+        data.targetPath is string && data.targetPath.size() <= 200 &&
+        data.details is string && data.details.size() <= 1000 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // --- COLLECTION RULES ---
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isBootstrappedSuperAdmin());
+
+      allow create: if isSignedIn() && isValidId(userId) && isOwner(userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'displayName', 'email', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming()) &&
+        (
+          (isBootstrappedSuperAdmin() && incoming().role in ['FREE_USER', 'SUPER_ADMIN']) ||
+          (incoming().role == 'FREE_USER' && incoming().subscriptionTier == 'FREE' && incoming().subscriptionStatus == 'INACTIVE')
+        );
+
+      allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt && (
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'updatedAt'])) ||
+          (isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().subscriptionTier == existing().subscriptionTier &&
+            incoming().subscriptionStatus == existing().subscriptionStatus &&
+            incoming().email == existing().email &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+
+      // Watchlists subcollection
+      match /watchlists/{watchlistId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(watchlistId);
+        allow list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(watchlistId) &&
+          incoming().userId == userId &&
+          incoming().keys().hasAll(['userId', 'name', 'symbols', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'symbols', 'createdAt', 'updatedAt']) &&
+          isValidWatchlist(incoming());
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(watchlistId) &&
+          isValidWatchlist(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'symbols', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(watchlistId);
+      }
+
+      // Immutable user signal history & tracking records
+      match /signal_records/{recordId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(recordId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(recordId) &&
+          incoming().userId == userId &&
+          incoming().status == 'ACTIVE' &&
+          incoming().keys().hasAll(['userId', 'symbol', 'stockName', 'exchange', 'segment', 'signalType', 'entryLow', 'entryHigh', 'stopLoss', 'target1', 'target2', 'target3', 'riskReward', 'confidenceScore', 'timeframe', 'status', 'trackingMode', 'generatedAtIst', 'expiresAtIst', 'marketDataTimestampIst', 'dataFreshness', 'technicalExplanation', 'riskDisclosure', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'symbol', 'stockName', 'exchange', 'segment', 'signalType', 'signalKind', 'optionType', 'strikePrice', 'expiryDateIst', 'entryLow', 'entryHigh', 'stopLoss', 'target1', 'target2', 'target3', 'riskReward', 'confidenceScore', 'timeframe', 'status', 'trackingMode', 'generatedAtIst', 'expiresAtIst', 'marketDataTimestampIst', 'dataFreshness', 'technicalExplanation', 'aiInterpretation', 'riskDisclosure', 'outcomePrice', 'outcomeTimestampIst', 'exitReason', 'createdAt', 'updatedAt']) &&
+          isValidSignalRecord(incoming());
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(recordId) &&
+          isValidSignalRecord(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt && (
+            isSuperAdmin() || (
+              isOwner(userId) &&
+              !(existing().status in ['TARGET_3_HIT', 'TARGET_ACHIEVED', 'STOP_LOSS_HIT', 'EXIT_ALERT', 'EXPIRED', 'INVALIDATED', 'CANCELLED']) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'aiInterpretation', 'outcomePrice', 'outcomeTimestampIst', 'exitReason', 'updatedAt'])
+            )
+          );
+        // Never delete losing/completed signals except by Super Admin audit intervention
+        allow delete: if isValidId(userId) && isValidId(recordId) && isSuperAdmin();
+      }
+
+      // User Alerts & Notifications
+      match /alerts/{alertId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(alertId);
+        allow list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(alertId) &&
+          incoming().userId == userId &&
+          incoming().keys().hasAll(['userId', 'symbol', 'exchange', 'alertType', 'targetPrice', 'message', 'readFlag', 'triggeredAtIst', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'symbol', 'exchange', 'alertType', 'targetPrice', 'message', 'readFlag', 'triggeredAtIst', 'createdAt', 'updatedAt']) &&
+          isValidAlert(incoming());
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(alertId) &&
+          isValidAlert(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['readFlag', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(alertId);
+      }
+
+      // Subscriptions & Billing Verification Orders
+      match /subscriptions/{subId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(subId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(subId) &&
+          incoming().userId == userId &&
+          incoming().status == 'PENDING_VERIFICATION' &&
+          incoming().verifiedByServer == false &&
+          incoming().keys().hasAll(['userId', 'planId', 'status', 'purchaseToken', 'amountInr', 'verifiedByServer', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'planId', 'status', 'purchaseToken', 'amountInr', 'verifiedByServer', 'createdAt', 'updatedAt']) &&
+          isValidSubscriptionOrder(incoming());
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(subId) &&
+          isValidSubscriptionOrder(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt && (
+            (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'verifiedByServer', 'updatedAt'])) ||
+            (isOwner(userId) && incoming().status == 'CANCELLED' && incoming().verifiedByServer == existing().verifiedByServer && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+        allow delete: if false;
+      }
+    }
+
+    // Admin-published curated signals
+    match /published_signals/{signalId} {
+      allow get: if isSignedIn() && isValidId(signalId) && (existing().publishedFlag == true || isAdmin());
+      allow list: if isSignedIn() && resource.data.publishedFlag == true;
+      allow create: if isSignedIn() && isValidId(signalId) && isAdmin() &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().keys().hasAll(['authorUid', 'publishedFlag', 'requiredTier', 'symbol', 'stockName', 'exchange', 'segment', 'signalType', 'entryLow', 'entryHigh', 'stopLoss', 'target1', 'target2', 'target3', 'riskReward', 'confidenceScore', 'timeframe', 'status', 'generatedAtIst', 'expiresAtIst', 'marketDataTimestampIst', 'dataFreshness', 'technicalExplanation', 'riskDisclosure', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['authorUid', 'publishedFlag', 'requiredTier', 'symbol', 'stockName', 'exchange', 'segment', 'signalType', 'signalKind', 'optionType', 'strikePrice', 'expiryDateIst', 'entryLow', 'entryHigh', 'stopLoss', 'target1', 'target2', 'target3', 'riskReward', 'confidenceScore', 'timeframe', 'status', 'generatedAtIst', 'expiresAtIst', 'marketDataTimestampIst', 'dataFreshness', 'technicalExplanation', 'riskDisclosure', 'createdAt', 'updatedAt']) &&
+        isValidPublishedSignal(incoming());
+      allow update: if isSignedIn() && isValidId(signalId) && isAdmin() &&
+        isValidPublishedSignal(incoming()) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['publishedFlag', 'status', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(signalId) && isSuperAdmin();
+    }
+
+    // Server-verified Admin RBAC assignments
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isBootstrappedSuperAdmin();
+      allow create: if isSignedIn() && isValidId(adminUid) && isSuperAdmin() &&
+        incoming().uid == adminUid &&
+        incoming().keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'permissions', 'assignedByUid', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'email', 'displayName', 'role', 'status', 'permissions', 'assignedByUid', 'createdAt', 'updatedAt']) &&
+        isValidAdminDoc(incoming());
+      allow update: if isSignedIn() && isValidId(adminUid) && isSuperAdmin() &&
+        isValidAdminDoc(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'status', 'permissions', 'assignedByUid', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(adminUid) && isSuperAdmin();
+    }
+
+    // Global Super Admin configuration (no private API keys stored here)
+    match /system_config/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if isSignedIn() && resource.data.configType != '';
+      allow create: if isSignedIn() && isValidId(configId) && isSuperAdmin() &&
+        incoming().keys().hasAll(['configType', 'providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'currencySessionHours', 'commoditySessionHours', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['configType', 'providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'legalComplianceVerified', 'singleBestSignalOnly', 'maxRiskPerTradePct', 'noTradeOnStaleData', 'currencySessionHours', 'commoditySessionHours', 'signalEnginePaused', 'autoScanEnabled', 'indexOptionsAutoEnabled', 'minOptionVolume', 'minOptionOi', 'maxBidAskSpreadPct', 'preferredMoneyness', 'defaultSignalExpiryMin', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        isValidSystemConfig(incoming());
+      allow update: if isSignedIn() && isValidId(configId) && isSuperAdmin() &&
+        isValidSystemConfig(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'legalComplianceVerified', 'singleBestSignalOnly', 'maxRiskPerTradePct', 'noTradeOnStaleData', 'currencySessionHours', 'commoditySessionHours', 'signalEnginePaused', 'autoScanEnabled', 'indexOptionsAutoEnabled', 'minOptionVolume', 'minOptionOi', 'maxBidAskSpreadPct', 'preferredMoneyness', 'defaultSignalExpiryMin', 'updatedByUid', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Immutable Security & Activity Audit Logs
+    match /audit_logs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && isSuperAdmin();
+      allow list: if isBootstrappedSuperAdmin() && resource.data.category != '';
+      allow create: if isSignedIn() && isValidId(logId) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().keys().hasAll(['actorUid', 'actorEmail', 'category', 'action', 'targetPath', 'details', 'createdAt']) &&
+        incoming().keys().hasOnly(['actorUid', 'actorEmail', 'category', 'action', 'targetPath', 'details', 'createdAt']) &&
+        isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+  }
+}

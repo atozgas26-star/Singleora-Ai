@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Signalora AI</string>
+    <string name="brand_tagline">Smart Signals. Smarter Trading.</string>
+    <string name="signals_only_badge">SIGNALS ONLY • NO AUTO EXECUTION</string>
+    <string name="ist_timezone_label">IST (Asia/Kolkata • UTC+05:30)</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="risk_disclosure_short">Market investments and F&amp;O derivatives involve market risk. Signals are for informational analysis only with zero guaranteed profits and no automatic broker order execution.</string>
+</resources>

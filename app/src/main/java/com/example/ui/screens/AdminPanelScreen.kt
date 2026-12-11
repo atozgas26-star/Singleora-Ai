@@ -1,0 +1,351 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.market.IndianMarketCatalog
+import com.example.domain.model.MarketSegment
+import com.example.domain.model.StrikeMoneyness
+import com.example.domain.model.UserRole
+import com.example.ui.theme.LocalSignaloraColors
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SignaloraMonoSmall
+import com.example.ui.viewmodel.SignaloraViewModel
+
+@Composable
+fun AdminPanelScreen(
+    viewModel: SignaloraViewModel,
+    onBack: () -> Unit
+) {
+    val telemetry by viewModel.providerTelemetry.collectAsStateWithLifecycle()
+    val systemConfig by viewModel.systemConfig.collectAsStateWithLifecycle()
+    val admins by viewModel.adminsList.collectAsStateWithLifecycle()
+    val users by viewModel.allUsersList.collectAsStateWithLifecycle()
+    val auditLogs by viewModel.auditLogsList.collectAsStateWithLifecycle()
+    val ext = LocalSignaloraColors.current
+
+    var tab by remember { mutableIntStateOf(0) }
+
+    var providerMode by remember(systemConfig) { mutableStateOf(systemConfig.providerMode) }
+    var proxyUrl by remember(systemConfig) { mutableStateOf(systemConfig.providerBaseUrl) }
+    var minConf by remember(systemConfig) { mutableStateOf(systemConfig.minConfidenceThreshold.toString()) }
+    var minRr by remember(systemConfig) { mutableStateOf(systemConfig.minRiskReward.toString()) }
+    var refreshSec by remember(systemConfig) { mutableStateOf(systemConfig.refreshIntervalSec.toString()) }
+    var autoScan by remember(systemConfig) { mutableStateOf(systemConfig.autoScanEnabled) }
+    var optionsAuto by remember(systemConfig) { mutableStateOf(systemConfig.indexOptionsAutoEnabled) }
+    var minVol by remember(systemConfig) { mutableStateOf(systemConfig.minOptionVolume.toString()) }
+    var minOi by remember(systemConfig) { mutableStateOf(systemConfig.minOptionOi.toString()) }
+    var maxSpread by remember(systemConfig) { mutableStateOf(systemConfig.maxBidAskSpreadPct.toString()) }
+    var moneyness by remember(systemConfig) { mutableStateOf(systemConfig.preferredMoneyness) }
+    var expiryMin by remember(systemConfig) { mutableStateOf(systemConfig.defaultSignalExpiryMin.toString()) }
+    var singleBestOnly by remember(systemConfig) { mutableStateOf(systemConfig.singleBestSignalOnly) }
+    var noTradeOnStale by remember(systemConfig) { mutableStateOf(systemConfig.noTradeOnStaleData) }
+    var maxRiskPct by remember(systemConfig) { mutableStateOf(systemConfig.maxRiskPerTradePct.toString()) }
+    var legalVerified by remember(systemConfig) { mutableStateOf(systemConfig.legalComplianceVerified) }
+    var sebiActive by remember(systemConfig) { mutableStateOf(systemConfig.sebiApprovalActive) }
+
+    var newAdminUid by remember { mutableStateOf("") }
+    var newAdminEmail by remember { mutableStateOf("") }
+    var newAdminName by remember { mutableStateOf("") }
+    var newAdminRole by remember { mutableStateOf("ADMIN") }
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(modifier = Modifier.widthIn(max = 840.dp).fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("SUPER ADMIN & COMPLIANCE CONTROL", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                TextButton(onClick = onBack) { Text("Done") }
+            }
+
+            TabRow(selectedTabIndex = tab) {
+                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Protection & Gate") })
+                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Users & Admins") })
+                Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Audit Logs") })
+            }
+
+            when (tab) {
+                0 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Quick Pause / Resume Signal Engine Card
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("SYSTEM & SIGNAL ENGINE HEALTH (FREE MODE)", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
+                                Text("Provider: ${telemetry.connectionStatus} | Latency: ${telemetry.lastLatencyMs} ms", style = SignaloraMonoSmall)
+                                Text("Requests: ${telemetry.totalRequests} | Failures: ${telemetry.failedRequests} | Users: ${users.size}", style = SignaloraMonoSmall)
+                                telemetry.lastError?.let { Text("Last Error: $it", style = MaterialTheme.typography.bodySmall, color = ext.sell) }
+
+                                Button(
+                                    onClick = { viewModel.toggleSignalEnginePaused() },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (systemConfig.signalEnginePaused) ext.buy else ext.sell,
+                                        contentColor = PureWhite
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().testTag("toggle_signal_engine_pause_button")
+                                ) {
+                                    Icon(if (systemConfig.signalEnginePaused) Icons.Default.PlayArrow else Icons.Default.Pause, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(if (systemConfig.signalEnginePaused) "Resume Automatic Signal Engine" else "Pause Signal Engine Globally")
+                                }
+                            }
+                        }
+                    }
+
+                    // Segment Live Status Matrix
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("SEGMENT FEED AVAILABILITY", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
+                                MarketSegment.entries.forEach { seg ->
+                                    val status = IndianMarketCatalog.getSegmentAvailability(seg, providerMode)
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(seg.displayName, style = MaterialTheme.typography.bodySmall)
+                                        Text(status.label, style = MaterialTheme.typography.labelSmall, color = ext.electricBlue)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Capital Protection, Legal Gate & Signal Thresholds
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("CAPITAL PROTECTION & COMPLIANCE GATE", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("PUBLIC_DELAYED_FEED", "LICENSED_PROXY", "OFFLINE_REFERENCE").forEach { m ->
+                                        FilterChip(selected = providerMode == m, onClick = { providerMode = m }, label = { Text(m.substringBefore("_")) })
+                                    }
+                                }
+                                OutlinedTextField(value = proxyUrl, onValueChange = { proxyUrl = it }, label = { Text("Licensed Backend Proxy HTTPS URL (No Keys Here)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("One Best Opportunity at a Time", fontWeight = FontWeight.SemiBold)
+                                        Text("Withholds new signals (NO TRADE) while an open position is active.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(checked = singleBestOnly, onCheckedChange = { singleBestOnly = it })
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Auto-Pause on Stale/Offline Data", fontWeight = FontWeight.SemiBold)
+                                        Text("Forces NO TRADE if quote verification fails.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(checked = noTradeOnStale, onCheckedChange = { noTradeOnStale = it })
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Automatic Stock Scanner Enabled")
+                                    Switch(checked = autoScan, onCheckedChange = { autoScan = it })
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Automatic Index Options CE/PE Enabled")
+                                    Switch(checked = optionsAuto, onCheckedChange = { optionsAuto = it })
+                                }
+
+                                Text("Option Strike Selection Rule", style = MaterialTheme.typography.labelSmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    StrikeMoneyness.entries.forEach { m ->
+                                        FilterChip(selected = moneyness == m.name, onClick = { moneyness = m.name }, label = { Text(m.label) })
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(value = minConf, onValueChange = { minConf = it }, label = { Text("Min Conf (40-95)") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = minRr, onValueChange = { minRr = it }, label = { Text("Min R:R (e.g. 1.5)") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = maxRiskPct, onValueChange = { maxRiskPct = it }, label = { Text("Max Risk %") }, singleLine = true, modifier = Modifier.weight(1f))
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(value = refreshSec, onValueChange = { refreshSec = it }, label = { Text("Scan Interval (s)") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = expiryMin, onValueChange = { expiryMin = it }, label = { Text("Expiry (min)") }, singleLine = true, modifier = Modifier.weight(1f))
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(value = minVol, onValueChange = { minVol = it }, label = { Text("Min Opt Vol") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = minOi, onValueChange = { minOi = it }, label = { Text("Min Opt OI") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = maxSpread, onValueChange = { maxSpread = it }, label = { Text("Max Spread %") }, singleLine = true, modifier = Modifier.weight(1f))
+                                }
+
+                                Surface(color = ext.warningContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = "MANDATORY LEGAL GATE: Enable the two toggles below ONLY after obtaining Indian securities-law advice and genuine SEBI authorization (if required for free signals).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ext.warning,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Indian Securities-Law Review Verified", modifier = Modifier.weight(1f))
+                                    Switch(checked = legalVerified, onCheckedChange = { legalVerified = it })
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("SEBI Registration / Authorization Active", modifier = Modifier.weight(1f))
+                                    Switch(checked = sebiActive, onCheckedChange = { sebiActive = it })
+                                }
+
+                                Button(
+                                    onClick = {
+                                        viewModel.saveSystemConfigAsSuperAdmin(
+                                            systemConfig.copy(
+                                                providerMode = providerMode,
+                                                providerBaseUrl = proxyUrl,
+                                                refreshIntervalSec = (refreshSec.toLongOrNull() ?: 30L).coerceIn(5L, 3600L),
+                                                minConfidenceThreshold = (minConf.toLongOrNull() ?: 65L).coerceIn(40L, 95L),
+                                                minRiskReward = (minRr.toDoubleOrNull() ?: 1.5).coerceIn(1.0, 10.0),
+                                                autoScanEnabled = autoScan,
+                                                indexOptionsAutoEnabled = optionsAuto,
+                                                minOptionVolume = (minVol.toLongOrNull() ?: 5000L).coerceAtLeast(0L),
+                                                minOptionOi = (minOi.toLongOrNull() ?: 10000L).coerceAtLeast(0L),
+                                                maxBidAskSpreadPct = (maxSpread.toDoubleOrNull() ?: 3.5).coerceIn(0.5, 25.0),
+                                                preferredMoneyness = moneyness,
+                                                defaultSignalExpiryMin = (expiryMin.toLongOrNull() ?: 180L).coerceIn(5L, 20160L),
+                                                monthlyPriceInr = 0L,
+                                                yearlyPriceInr = 0L,
+                                                premiumPriceInr = 0L,
+                                                singleBestSignalOnly = singleBestOnly,
+                                                noTradeOnStaleData = noTradeOnStale,
+                                                maxRiskPerTradePct = (maxRiskPct.toDoubleOrNull() ?: 1.5).coerceIn(0.25, 10.0),
+                                                legalComplianceVerified = legalVerified,
+                                                sebiApprovalActive = sebiActive
+                                            )
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Save Free-Mode & Compliance Configuration") }
+                            }
+                        }
+                    }
+                }
+
+                1 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("CREATE / EDIT ADMIN", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
+                                OutlinedTextField(value = newAdminUid, onValueChange = { newAdminUid = it }, label = { Text("Target User UID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(value = newAdminEmail, onValueChange = { newAdminEmail = it }, label = { Text("Admin Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(value = newAdminName, onValueChange = { newAdminName = it }, label = { Text("Display Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf("ADMIN", "SUPER_ADMIN").forEach { r ->
+                                        FilterChip(selected = newAdminRole == r, onClick = { newAdminRole = r }, label = { Text(r) })
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        if (newAdminUid.isNotBlank() && newAdminEmail.isNotBlank()) {
+                                            viewModel.upsertAdmin(newAdminUid, newAdminEmail, newAdminName.ifBlank { "Ops Admin" }, newAdminRole, "ACTIVE")
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Assign Active Admin Role") }
+                            }
+                        }
+                    }
+
+                    items(admins, key = { it.uid }) { adm ->
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${adm.displayName} (${adm.role})", style = MaterialTheme.typography.titleSmall)
+                                    Text("${adm.email} • ${adm.status}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                OutlinedButton(onClick = {
+                                    val nextStatus = if (adm.status == "ACTIVE") "DISABLED" else "ACTIVE"
+                                    viewModel.upsertAdmin(adm.uid, adm.email, adm.displayName, adm.role, nextStatus)
+                                }) { Text(if (adm.status == "ACTIVE") "Disable" else "Enable") }
+                            }
+                        }
+                    }
+
+                    item { Text("REGISTERED USERS — FREE EQUAL ACCESS (${users.size})", style = MaterialTheme.typography.labelMedium) }
+                    items(users, key = { it.userId }) { u ->
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${u.displayName} • ${u.role}", style = MaterialTheme.typography.titleSmall)
+                                    Text("${u.email} • FREE ACCESS", style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (u.roleEnum() == UserRole.FREE_USER) {
+                                    OutlinedButton(onClick = { viewModel.updateUserRoleAsSuperAdmin(u.userId, UserRole.ADMIN.name) }) {
+                                        Text("Make Admin")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                2 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(auditLogs, key = { it.id }) { log ->
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text("[${log.category}] ${log.action}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("${log.actorEmail} -> ${log.targetPath}", style = SignaloraMonoSmall)
+                                Text(log.details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

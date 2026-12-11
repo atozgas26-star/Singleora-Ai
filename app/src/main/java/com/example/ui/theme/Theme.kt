@@ -1,0 +1,145 @@
+package com.example.ui.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+
+@Immutable
+data class SignaloraExtendedColors(
+    val buy: Color,
+    val buyContainer: Color,
+    val sell: Color,
+    val sellContainer: Color,
+    val hold: Color,
+    val holdContainer: Color,
+    val warning: Color,
+    val warningContainer: Color,
+    val electricBlue: Color,
+    val royalIndigo: Color,
+    val cardBorder: Color,
+    val elevatedSurface: Color
+)
+
+private val DarkExtendedColors = SignaloraExtendedColors(
+    buy = BuyGreen,
+    buyContainer = BuyGreenContainerDark,
+    sell = SellRed,
+    sellContainer = SellRedContainerDark,
+    hold = HoldGrey,
+    holdContainer = HoldContainerDark,
+    warning = WarningAmber,
+    warningContainer = WarningContainerDark,
+    electricBlue = ElectricBlue,
+    royalIndigo = RoyalIndigo,
+    cardBorder = CharcoalBorder,
+    elevatedSurface = CharcoalSurfaceElevated
+)
+
+private val LightExtendedColors = SignaloraExtendedColors(
+    buy = BuyGreenDark,
+    buyContainer = BuyGreenContainerLight,
+    sell = SellRedDark,
+    sellContainer = SellRedContainerLight,
+    hold = HoldGrey,
+    holdContainer = HoldContainerLight,
+    warning = WarningAmber,
+    warningContainer = WarningContainerLight,
+    electricBlue = ElectricBlue,
+    royalIndigo = RoyalIndigo,
+    cardBorder = LightBorder,
+    elevatedSurface = LightSurfaceElevated
+)
+
+val LocalSignaloraColors = staticCompositionLocalOf { DarkExtendedColors }
+
+private val SignaloraDarkColorScheme = darkColorScheme(
+    primary = ElectricBlue,
+    onPrimary = PureWhite,
+    primaryContainer = RoyalIndigo,
+    onPrimaryContainer = PureWhite,
+    secondary = RoyalIndigoLight,
+    onSecondary = PureWhite,
+    secondaryContainer = ElectricBlueContainer,
+    onSecondaryContainer = PureWhite,
+    tertiary = BuyGreen,
+    onTertiary = CharcoalBg,
+    background = CharcoalBg,
+    onBackground = TextPrimaryDark,
+    surface = CharcoalSurface,
+    onSurface = TextPrimaryDark,
+    surfaceVariant = CharcoalSurfaceElevated,
+    onSurfaceVariant = TextSecondaryDark,
+    outline = CharcoalBorder,
+    error = SellRed,
+    onError = PureWhite,
+    errorContainer = SellRedContainerDark,
+    onErrorContainer = PureWhite
+)
+
+private val SignaloraLightColorScheme = lightColorScheme(
+    primary = RoyalIndigo,
+    onPrimary = PureWhite,
+    primaryContainer = Color(0xFFE6E2FA),
+    onPrimaryContainer = RoyalIndigoDark,
+    secondary = ElectricBlue,
+    onSecondary = PureWhite,
+    secondaryContainer = Color(0xFFDBEAFE),
+    onSecondaryContainer = Color(0xFF1E3A8A),
+    tertiary = BuyGreenDark,
+    onTertiary = PureWhite,
+    background = LightBg,
+    onBackground = TextPrimaryLight,
+    surface = LightSurface,
+    onSurface = TextPrimaryLight,
+    surfaceVariant = LightSurfaceElevated,
+    onSurfaceVariant = TextSecondaryLight,
+    outline = LightBorder,
+    error = SellRedDark,
+    onError = PureWhite,
+    errorContainer = SellRedContainerLight,
+    onErrorContainer = Color(0xFF7F1D1D)
+)
+
+val SignaloraShapes = Shapes(
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp)
+)
+
+enum class AppThemeMode {
+    SYSTEM, DARK, LIGHT
+}
+
+@Composable
+fun SignaloraTheme(
+    themeMode: AppThemeMode = AppThemeMode.DARK,
+    content: @Composable () -> Unit
+) {
+    val useDarkTheme = when (themeMode) {
+        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+        AppThemeMode.DARK -> true
+        AppThemeMode.LIGHT -> false
+    }
+
+    val colorScheme = if (useDarkTheme) SignaloraDarkColorScheme else SignaloraLightColorScheme
+    val extendedColors = if (useDarkTheme) DarkExtendedColors else LightExtendedColors
+
+    CompositionLocalProvider(LocalSignaloraColors provides extendedColors) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = SignaloraTypography,
+            shapes = SignaloraShapes,
+            content = content
+        )
+    }
+}

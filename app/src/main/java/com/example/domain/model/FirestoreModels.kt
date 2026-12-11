@@ -1,0 +1,321 @@
+package com.example.domain.model
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
+enum class UserRole {
+    FREE_USER,
+    PREMIUM_USER,
+    ADMIN,
+    SUPER_ADMIN
+}
+
+enum class SubscriptionTier(val label: String) {
+    FREE("Free"),
+    MONTHLY("Monthly"),
+    YEARLY("Yearly"),
+    PREMIUM("Premium")
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UserProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val email: String = "",
+    val role: String = UserRole.FREE_USER.name,
+    val subscriptionTier: String = SubscriptionTier.FREE.name,
+    val subscriptionStatus: String = "INACTIVE",
+    val sebiRiskAcknowledged: Boolean = false,
+    val notificationsEnabled: Boolean = true,
+    val preferredTheme: String = "DARK",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun roleEnum(): UserRole =
+        enumValues<UserRole>().firstOrNull { it.name == role } ?: UserRole.FREE_USER
+
+    fun tierEnum(): SubscriptionTier =
+        enumValues<SubscriptionTier>().firstOrNull { it.name == subscriptionTier } ?: SubscriptionTier.FREE
+
+    fun toCreateMap(): Map<String, Any> = mapOf(
+        "userId" to userId,
+        "displayName" to displayName.take(100).ifBlank { "Trader" },
+        "email" to email.take(200),
+        "role" to role,
+        "subscriptionTier" to subscriptionTier,
+        "subscriptionStatus" to subscriptionStatus,
+        "sebiRiskAcknowledged" to sebiRiskAcknowledged,
+        "notificationsEnabled" to notificationsEnabled,
+        "preferredTheme" to preferredTheme,
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class WatchlistDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val name: String = "",
+    val symbols: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> = mapOf(
+        "userId" to userId,
+        "name" to name.take(50),
+        "symbols" to symbols.take(30),
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SignalRecordDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val symbol: String = "",
+    val stockName: String = "",
+    val exchange: String = "NSE",
+    val segment: String = "Equity Delivery",
+    val signalType: String = "HOLD",
+    val signalKind: String = SignalKind.NEW_ENTRY.name,
+    val optionType: String = OptionContractType.NONE.name,
+    val strikePrice: Double? = null,
+    val expiryDateIst: String? = null,
+    val entryLow: Double = 0.0,
+    val entryHigh: Double = 0.0,
+    val stopLoss: Double = 0.0,
+    val target1: Double = 0.0,
+    val target2: Double = 0.0,
+    val target3: Double = 0.0,
+    val riskReward: Double = 0.0,
+    val confidenceScore: Long = 0L,
+    val timeframe: String = "1D",
+    val status: String = SignalStatus.ACTIVE.name,
+    val trackingMode: String = TrackingMode.PAPER_TRACKED.name,
+    val generatedAtIst: String = "",
+    val expiresAtIst: String = "",
+    val marketDataTimestampIst: String = "",
+    val dataFreshness: String = "DELAYED",
+    val technicalExplanation: String = "",
+    val aiInterpretation: String? = null,
+    val riskDisclosure: String = "",
+    val outcomePrice: Double? = null,
+    val outcomeTimestampIst: String? = null,
+    val exitReason: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun signalTypeEnum(): SignalType =
+        enumValues<SignalType>().firstOrNull { it.name == signalType } ?: SignalType.HOLD
+
+    fun signalKindEnum(): SignalKind =
+        enumValues<SignalKind>().firstOrNull { it.name == signalKind } ?: SignalKind.NEW_ENTRY
+
+    fun optionTypeEnum(): OptionContractType =
+        enumValues<OptionContractType>().firstOrNull { it.name == optionType } ?: OptionContractType.NONE
+
+    fun statusEnum(): SignalStatus =
+        enumValues<SignalStatus>().firstOrNull { it.name == status } ?: SignalStatus.ACTIVE
+
+    fun trackingModeEnum(): TrackingMode =
+        enumValues<TrackingMode>().firstOrNull { it.name == trackingMode } ?: TrackingMode.PAPER_TRACKED
+
+    fun toCreateMap(): Map<String, Any> {
+        val base = mutableMapOf<String, Any?>(
+            "userId" to userId,
+            "symbol" to symbol.take(40),
+            "stockName" to stockName.take(100),
+            "exchange" to exchange,
+            "segment" to segment.take(40),
+            "signalType" to signalType,
+            "signalKind" to signalKind,
+            "optionType" to optionType,
+            "strikePrice" to strikePrice,
+            "expiryDateIst" to expiryDateIst?.take(60),
+            "entryLow" to entryLow,
+            "entryHigh" to entryHigh,
+            "stopLoss" to stopLoss,
+            "target1" to target1,
+            "target2" to target2,
+            "target3" to target3,
+            "riskReward" to riskReward,
+            "confidenceScore" to confidenceScore,
+            "timeframe" to timeframe.take(20),
+            "status" to "ACTIVE",
+            "trackingMode" to trackingMode,
+            "generatedAtIst" to generatedAtIst.take(60),
+            "expiresAtIst" to expiresAtIst.take(60),
+            "marketDataTimestampIst" to marketDataTimestampIst.take(60),
+            "dataFreshness" to dataFreshness.take(40),
+            "technicalExplanation" to technicalExplanation.take(2000),
+            "aiInterpretation" to aiInterpretation?.take(4000),
+            "riskDisclosure" to riskDisclosure.take(600),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        @Suppress("UNCHECKED_CAST")
+        return base.filterValues { it != null } as Map<String, Any>
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PublishedSignalDoc(
+    @DocumentId val id: String = "",
+    val authorUid: String = "",
+    val publishedFlag: Boolean = true,
+    val requiredTier: String = "FREE",
+    val symbol: String = "",
+    val stockName: String = "",
+    val exchange: String = "NSE",
+    val segment: String = "Equity Delivery",
+    val signalType: String = "HOLD",
+    val signalKind: String = SignalKind.NEW_ENTRY.name,
+    val optionType: String = OptionContractType.NONE.name,
+    val strikePrice: Double? = null,
+    val expiryDateIst: String? = null,
+    val entryLow: Double = 0.0,
+    val entryHigh: Double = 0.0,
+    val stopLoss: Double = 0.0,
+    val target1: Double = 0.0,
+    val target2: Double = 0.0,
+    val target3: Double = 0.0,
+    val riskReward: Double = 0.0,
+    val confidenceScore: Long = 0L,
+    val timeframe: String = "1D",
+    val status: String = "ACTIVE",
+    val generatedAtIst: String = "",
+    val expiresAtIst: String = "",
+    val marketDataTimestampIst: String = "",
+    val dataFreshness: String = "DELAYED",
+    val technicalExplanation: String = "",
+    val riskDisclosure: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun signalTypeEnum(): SignalType =
+        enumValues<SignalType>().firstOrNull { it.name == signalType } ?: SignalType.HOLD
+
+    fun signalKindEnum(): SignalKind =
+        enumValues<SignalKind>().firstOrNull { it.name == signalKind } ?: SignalKind.NEW_ENTRY
+
+    fun optionTypeEnum(): OptionContractType =
+        enumValues<OptionContractType>().firstOrNull { it.name == optionType } ?: OptionContractType.NONE
+
+    fun statusEnum(): SignalStatus =
+        enumValues<SignalStatus>().firstOrNull { it.name == status } ?: SignalStatus.ACTIVE
+}
+
+@Keep
+@IgnoreExtraProperties
+data class AlertItemDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val symbol: String = "",
+    val exchange: String = "NSE",
+    val alertType: String = "PRICE_ALERT",
+    val targetPrice: Double = 0.0,
+    val message: String = "",
+    val readFlag: Boolean = false,
+    val triggeredAtIst: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> = mapOf(
+        "userId" to userId,
+        "symbol" to symbol.take(40),
+        "exchange" to exchange,
+        "alertType" to alertType.take(40),
+        "targetPrice" to targetPrice,
+        "message" to message.take(500),
+        "readFlag" to readFlag,
+        "triggeredAtIst" to triggeredAtIst.take(60),
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SubscriptionOrderDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val planId: String = "FREE",
+    val status: String = "PENDING_VERIFICATION",
+    val purchaseToken: String = "",
+    val amountInr: Long = 0L,
+    val verifiedByServer: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AdminRoleDoc(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val email: String = "",
+    val displayName: String = "",
+    val role: String = "ADMIN",
+    val status: String = "ACTIVE",
+    val permissions: List<String> = emptyList(),
+    val assignedByUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SystemConfigDoc(
+    @DocumentId val id: String = "",
+    val configType: String = "GLOBAL",
+    val providerMode: String = "PUBLIC_DELAYED_FEED",
+    val providerBaseUrl: String = "",
+    val refreshIntervalSec: Long = 30L,
+    val minConfidenceThreshold: Long = 65L,
+    val minRiskReward: Double = 1.5,
+    val monthlyPriceInr: Long = 0L,
+    val yearlyPriceInr: Long = 0L,
+    val premiumPriceInr: Long = 0L,
+    val sebiApprovalActive: Boolean = false,
+    val legalComplianceVerified: Boolean = false,
+    val singleBestSignalOnly: Boolean = true,
+    val maxRiskPerTradePct: Double = 1.5,
+    val noTradeOnStaleData: Boolean = true,
+    val currencySessionHours: String = "09:00-17:00 IST",
+    val commoditySessionHours: String = "09:00-23:30 IST",
+    val signalEnginePaused: Boolean = false,
+    val autoScanEnabled: Boolean = true,
+    val indexOptionsAutoEnabled: Boolean = true,
+    val minOptionVolume: Long = 5000L,
+    val minOptionOi: Long = 10000L,
+    val maxBidAskSpreadPct: Double = 3.5,
+    val preferredMoneyness: String = "ATM",
+    val defaultSignalExpiryMin: Long = 180L,
+    val updatedByUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AuditLogDoc(
+    @DocumentId val id: String = "",
+    val actorUid: String = "",
+    val actorEmail: String = "",
+    val category: String = "SYSTEM",
+    val action: String = "",
+    val targetPath: String = "",
+    val details: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)

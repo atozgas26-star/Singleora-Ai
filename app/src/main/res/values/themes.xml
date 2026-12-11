@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SignaloraAI" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">#171923</item>
+    </style>
+</resources>

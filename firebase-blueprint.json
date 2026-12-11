@@ -1,0 +1,231 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account, RBAC role, subscription tier, and compliance preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "Display name" },
+        "email": { "type": "string", "description": "User Google email" },
+        "role": { "type": "string", "enum": ["FREE_USER", "PREMIUM_USER", "ADMIN", "SUPER_ADMIN"] },
+        "subscriptionTier": { "type": "string", "enum": ["FREE", "MONTHLY", "YEARLY", "PREMIUM"] },
+        "subscriptionStatus": { "type": "string", "enum": ["INACTIVE", "ACTIVE", "EXPIRED", "CANCELLED"] },
+        "sebiRiskAcknowledged": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "preferredTheme": { "type": "string", "enum": ["SYSTEM", "DARK", "LIGHT"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "displayName", "email", "role", "subscriptionTier", "subscriptionStatus", "sebiRiskAcknowledged", "notificationsEnabled", "preferredTheme", "createdAt", "updatedAt"]
+    },
+    "Watchlist": {
+      "title": "Watchlist",
+      "description": "User custom NSE/BSE watchlist containing up to 30 tracked symbols.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "symbols": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "symbols", "createdAt", "updatedAt"]
+    },
+    "SignalRecord": {
+      "title": "SignalRecord",
+      "description": "Immutable AI and Technical Analysis trading signal record with IST timestamps and deterministic levels.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "stockName": { "type": "string" },
+        "exchange": { "type": "string", "enum": ["NSE", "BSE"] },
+        "segment": { "type": "string" },
+        "signalType": { "type": "string", "enum": ["STRONG_BUY", "BUY", "HOLD", "SELL", "STRONG_SELL"] },
+        "entryLow": { "type": "number" },
+        "entryHigh": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "target1": { "type": "number" },
+        "target2": { "type": "number" },
+        "target3": { "type": "number" },
+        "riskReward": { "type": "number" },
+        "confidenceScore": { "type": "integer" },
+        "timeframe": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "TARGET_ACHIEVED", "STOP_LOSS_HIT", "EXPIRED", "CANCELLED"] },
+        "trackingMode": { "type": "string", "enum": ["LIVE_SIGNAL", "PAPER_TRACKED", "BACKTESTED"] },
+        "generatedAtIst": { "type": "string" },
+        "expiresAtIst": { "type": "string" },
+        "marketDataTimestampIst": { "type": "string" },
+        "dataFreshness": { "type": "string" },
+        "technicalExplanation": { "type": "string" },
+        "aiInterpretation": { "type": "string" },
+        "riskDisclosure": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "stockName", "exchange", "segment", "signalType", "entryLow", "entryHigh", "stopLoss", "target1", "target2", "target3", "riskReward", "confidenceScore", "timeframe", "status", "trackingMode", "generatedAtIst", "expiresAtIst", "marketDataTimestampIst", "dataFreshness", "technicalExplanation", "riskDisclosure", "createdAt", "updatedAt"]
+    },
+    "PublishedSignal": {
+      "title": "PublishedSignal",
+      "description": "Admin-curated market signal broadcast to authenticated subscribers.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string" },
+        "publishedFlag": { "type": "boolean" },
+        "requiredTier": { "type": "string", "enum": ["FREE", "MONTHLY", "YEARLY", "PREMIUM"] },
+        "symbol": { "type": "string" },
+        "stockName": { "type": "string" },
+        "exchange": { "type": "string", "enum": ["NSE", "BSE"] },
+        "segment": { "type": "string" },
+        "signalType": { "type": "string", "enum": ["STRONG_BUY", "BUY", "HOLD", "SELL", "STRONG_SELL"] },
+        "entryLow": { "type": "number" },
+        "entryHigh": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "target1": { "type": "number" },
+        "target2": { "type": "number" },
+        "target3": { "type": "number" },
+        "riskReward": { "type": "number" },
+        "confidenceScore": { "type": "integer" },
+        "timeframe": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "TARGET_ACHIEVED", "STOP_LOSS_HIT", "EXPIRED", "CANCELLED"] },
+        "generatedAtIst": { "type": "string" },
+        "expiresAtIst": { "type": "string" },
+        "marketDataTimestampIst": { "type": "string" },
+        "dataFreshness": { "type": "string" },
+        "technicalExplanation": { "type": "string" },
+        "riskDisclosure": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "publishedFlag", "requiredTier", "symbol", "stockName", "exchange", "segment", "signalType", "entryLow", "entryHigh", "stopLoss", "target1", "target2", "target3", "riskReward", "confidenceScore", "timeframe", "status", "generatedAtIst", "expiresAtIst", "marketDataTimestampIst", "dataFreshness", "technicalExplanation", "riskDisclosure", "createdAt", "updatedAt"]
+    },
+    "AlertItem": {
+      "title": "AlertItem",
+      "description": "User notification or price/breakout alert item.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "exchange": { "type": "string", "enum": ["NSE", "BSE"] },
+        "alertType": { "type": "string" },
+        "targetPrice": { "type": "number" },
+        "message": { "type": "string" },
+        "readFlag": { "type": "boolean" },
+        "triggeredAtIst": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "exchange", "alertType", "targetPrice", "message", "readFlag", "triggeredAtIst", "createdAt", "updatedAt"]
+    },
+    "SubscriptionOrder": {
+      "title": "SubscriptionOrder",
+      "description": "Google Play Billing purchase submission awaiting server verification.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "planId": { "type": "string", "enum": ["FREE", "MONTHLY", "YEARLY", "PREMIUM"] },
+        "status": { "type": "string", "enum": ["PENDING_VERIFICATION", "ACTIVE", "CANCELLED", "EXPIRED", "REFUNDED"] },
+        "purchaseToken": { "type": "string" },
+        "amountInr": { "type": "integer" },
+        "verifiedByServer": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "planId", "status", "purchaseToken", "amountInr", "verifiedByServer", "createdAt", "updatedAt"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Server-verified Admin or Super Admin role record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "SUPER_ADMIN"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "DISABLED"] },
+        "permissions": { "type": "array" },
+        "assignedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "permissions", "assignedByUid", "createdAt", "updatedAt"]
+    },
+    "SystemConfig": {
+      "title": "SystemConfig",
+      "description": "Super Admin configuration for data provider, signal engine, segments, pricing, and SEBI approval gate.",
+      "type": "object",
+      "properties": {
+        "configType": { "type": "string" },
+        "providerMode": { "type": "string", "enum": ["PUBLIC_DELAYED_FEED", "LICENSED_PROXY", "OFFLINE_REFERENCE"] },
+        "providerBaseUrl": { "type": "string" },
+        "refreshIntervalSec": { "type": "integer" },
+        "minConfidenceThreshold": { "type": "integer" },
+        "minRiskReward": { "type": "number" },
+        "monthlyPriceInr": { "type": "integer" },
+        "yearlyPriceInr": { "type": "integer" },
+        "premiumPriceInr": { "type": "integer" },
+        "sebiApprovalActive": { "type": "boolean" },
+        "currencySessionHours": { "type": "string" },
+        "commoditySessionHours": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["configType", "providerMode", "providerBaseUrl", "refreshIntervalSec", "minConfidenceThreshold", "minRiskReward", "monthlyPriceInr", "yearlyPriceInr", "premiumPriceInr", "sebiApprovalActive", "currencySessionHours", "commoditySessionHours", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security and administrative audit log.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "category": { "type": "string", "enum": ["AUTH", "SIGNAL", "SUBSCRIPTION", "ADMIN", "SYSTEM"] },
+        "action": { "type": "string" },
+        "targetPath": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "category", "action", "targetPath", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User account profiles and RBAC state"
+    },
+    "/users/{userId}/watchlists/{watchlistId}": {
+      "schema": { "$ref": "#/entities/Watchlist" },
+      "description": "User custom watchlists"
+    },
+    "/users/{userId}/signal_records/{recordId}": {
+      "schema": { "$ref": "#/entities/SignalRecord" },
+      "description": "User immutable signal history and paper/live tracking"
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/AlertItem" },
+      "description": "User alerts and notifications"
+    },
+    "/users/{userId}/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/SubscriptionOrder" },
+      "description": "User subscription orders pending server verification"
+    },
+    "/published_signals/{signalId}": {
+      "schema": { "$ref": "#/entities/PublishedSignal" },
+      "description": "Admin-published signals"
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Server-verified admin roles"
+    },
+    "/system_config/{configId}": {
+      "schema": { "$ref": "#/entities/SystemConfig" },
+      "description": "Global Super Admin configuration"
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable security audit trail"
+    }
+  }
+}

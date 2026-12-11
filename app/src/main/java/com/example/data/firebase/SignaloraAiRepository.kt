@@ -1,0 +1,258 @@
+package com.example.data.firebase
+
+import android.graphics.Bitmap
+import android.util.Log
+import com.example.domain.model.MarketQuote
+import com.example.domain.model.TradingSignal
+import com.example.domain.time.IndianMarketClock
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.AspectRatio
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.ImageConfig
+import com.google.firebase.ai.type.ImagePart
+import com.google.firebase.ai.type.ImageSize
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withTimeout
+
+enum class StudioImageResolution(val label: String, val sdkSize: ImageSize) {
+    RES_1K("1K", ImageSize.SIZE_1K),
+    RES_2K("2K", ImageSize.SIZE_2K),
+    RES_4K("4K", ImageSize.SIZE_4K)
+}
+
+enum class StudioAspectRatio(val label: String, val sdkRatio: AspectRatio) {
+    SQUARE("1:1", AspectRatio.SQUARE_1x1),
+    LANDSCAPE("16:9", AspectRatio.LANDSCAPE_16x9),
+    PORTRAIT("9:16", AspectRatio.PORTRAIT_9x16),
+    CARD("4:3", AspectRatio.LANDSCAPE_4x3)
+}
+
+/**
+ * Firebase AI Logic integration for Signalora AI Assistant, Signal Explainer,
+ * and Visual Studio (gemini-nano-banana-3 with 1K/2K/4K resolution selector).
+ */
+class SignaloraAiRepository {
+
+    companion object {
+        private const val TAG = "SignaloraAiRepo"
+        private const val PRIMARY_MODEL = "gemini-4-hydrogen"
+        private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+        private const val IMAGE_MODEL = "gemini-nano-banana-3"
+        private const val PRIMARY_TIMEOUT_MS = 25_000L
+        private const val FALLBACK_TIMEOUT_MS = 35_000L
+        private const val IMAGE_TIMEOUT_MS = 60_000L
+
+        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+        private val TRANSIENT_PHRASES = listOf(
+            "unavailable", "overloaded", "high demand",
+            "resource exhausted", "resource_exhausted",
+            "quota", "rate limit", "too many requests", "deadline exceeded"
+        )
+    }
+
+    private val assistantSystemInstruction: Content by lazy {
+        content {
+            text(
+                """
+                You are SIGNALORA AI ASSISTANT, an analytical assistant for Indian stock markets (NSE & BSE) operating strictly in IST (Asia/Kolkata).
+                Rules you MUST obey:
+                1. Ground every numeric price, change %, RSI, MACD, EMA, VWAP, Supertrend, and timestamp ONLY in the verified context provided in the prompt.
+                2. Clearly separate your output into three short sections:
+                   - Verified Market Facts & Timestamps
+                   - Calculated Technical Values
+                   - AI Interpretation & Risk Notes
+                3. If live data for a requested symbol or F&O chain is marked UNAVAILABLE in the context, state explicitly that live data is unavailable—NEVER invent or guess market prices.
+                4. Never promise guaranteed profits, never give personalized SEBI-restricted buy/sell promises, and always affirm that Signalora AI is Signals-Only with zero automatic broker execution.
+                """.trimIndent()
+            )
+        }
+    }
+
+    private fun createTextModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            },
+            systemInstruction = assistantSystemInstruction
+        )
+
+    private val primaryTextModel by lazy {
+        createTextModel(PRIMARY_MODEL, ThinkingLevel.LOW)
+    }
+
+    private val fallbackTextModel by lazy {
+        createTextModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL)
+    }
+
+    private fun isTransientFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) return false
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg) ||
+                TRANSIENT_PHRASES.any { it in msg }
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(block: suspend (GenerativeModel) -> T): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryTextModel) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out; falling back to $FALLBACK_MODEL", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientFailure(e)) throw e
+            Log.w(TAG, "Primary model transient error; falling back to $FALLBACK_MODEL", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackTextModel) }
+    }
+
+    fun streamMarketAssistantReply(
+        userQuestion: String,
+        groundedQuotes: List<MarketQuote>,
+        history: List<Pair<String, String>>
+    ): Flow<String> = flow {
+        val nowIst = IndianMarketClock.formatIstClock()
+        val marketStatus = IndianMarketClock.getMarketStatus()
+        val contextSummary = buildString {
+            appendLine("Current IST Time: $nowIst | NSE/BSE Equity Status: ${marketStatus.label}")
+            appendLine("Verified Market Snapshot Context:")
+            if (groundedQuotes.isEmpty()) {
+                appendLine("- No live market quotes loaded yet.")
+            } else {
+                for (q in groundedQuotes) {
+                    appendLine(
+                        "- ${q.instrument.symbol} (${q.instrument.exchange.name}, ${q.instrument.segment.displayName}): " +
+                            "LTP=${q.lastPrice ?: "UNAVAILABLE"}, Chg%=${q.changePercent ?: "N/A"}, " +
+                            "Open=${q.open ?: "N/A"}, High=${q.high ?: "N/A"}, Low=${q.low ?: "N/A"}, " +
+                            "PrevClose=${q.previousClose ?: "N/A"}, Vol=${q.volume ?: "N/A"}, " +
+                            "Freshness=${q.freshness.label}, ExchangeTimeIST=${q.exchangeTimestampIst}"
+                    )
+                }
+            }
+        }
+
+        val chatHistory = history.map { (role, msg) ->
+            content(role) { text(msg) }
+        }
+
+        val fullPrompt = "$contextSummary\nUser Question: $userQuestion"
+
+        val finalChunks = mutableListOf<String>()
+        runWithFallback { model ->
+            finalChunks.clear()
+            val chat = model.startChat(history = chatHistory)
+            chat.sendMessageStream(fullPrompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    finalChunks.add(delta)
+                }
+            }
+        }
+        val combined = finalChunks.joinToString("")
+        if (combined.isBlank()) {
+            throw IllegalStateException("AI assistant returned an empty response.")
+        }
+        emit(combined)
+    }
+
+    suspend fun explainSignal(signal: TradingSignal): Result<String> {
+        return try {
+            val ind = signal.indicators
+            val prompt = """
+                Explain this verified ${signal.instrument.exchange.name} trading signal in concise institutional language:
+                Instrument: ${signal.instrument.name} (${signal.instrument.symbol}) | Segment: ${signal.instrument.segment.displayName} | Timeframe: ${signal.timeframe.label}
+                Signal: ${signal.signalType.label} | Confidence: ${signal.confidenceScore}% | Risk/Reward: ${signal.riskReward}:1
+                Entry Range: ${signal.entryLow} - ${signal.entryHigh} | Stop-Loss: ${signal.stopLoss} | T1: ${signal.target1}, T2: ${signal.target2}, T3: ${signal.target3}
+                Generated IST: ${signal.generatedAtIst} | Data Timestamp IST: ${signal.marketDataTimestampIst} | Freshness: ${signal.freshness.label}
+                Calculated Indicators: RSI(14)=${"%.2f".format(ind.rsi14)}, MACD=${"%.2f".format(ind.macdLine)} (Sig ${"%.2f".format(ind.macdSignal)}), EMA9=${"%.2f".format(ind.ema9)}, EMA20=${"%.2f".format(ind.ema20)}, EMA50=${"%.2f".format(ind.ema50)}, VWAP=${"%.2f".format(ind.vwap)}, Supertrend=${"%.2f".format(ind.supertrendValue)} (${if (ind.supertrendBullish) "BULLISH" else "BEARISH"}), ADX(14)=${"%.2f".format(ind.adx14)}, ATR(14)=${"%.2f".format(ind.atr14)}, S1=${"%.2f".format(ind.support1)}, R1=${"%.2f".format(ind.resistance1)}.
+                Deterministic Rationale: ${signal.technicalExplanation}
+            """.trimIndent()
+
+            val responseText = runWithFallback { model ->
+                val sb = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    sb.append(chunk.text.orEmpty())
+                }
+                sb.toString()
+            }
+            if (responseText.isBlank()) {
+                Result.failure(IllegalStateException("AI model returned empty explanation."))
+            } else {
+                Result.success(responseText)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "explainSignal failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Generates a visual market briefing or chart graphic using gemini-nano-banana-3
+     * with user-selected 1K / 2K / 4K resolution and aspect ratio.
+     */
+    suspend fun generateMarketVisual(
+        prompt: String,
+        resolution: StudioImageResolution,
+        aspectRatio: StudioAspectRatio
+    ): Result<Bitmap> {
+        return try {
+            val imageConfig = ImageConfig.builder()
+                .setAspectRatio(aspectRatio.sdkRatio)
+                .setImageSize(resolution.sdkSize)
+                .build()
+
+            val genConfig = generationConfig {
+                responseModalities = listOf(ResponseModality.IMAGE)
+                this.imageConfig = imageConfig
+            }
+
+            val model = Firebase.ai.generativeModel(
+                modelName = IMAGE_MODEL,
+                generationConfig = genConfig
+            )
+
+            val bitmap = withTimeout(IMAGE_TIMEOUT_MS) {
+                val response = model.generateContent(prompt)
+                response.candidates.firstOrNull()
+                    ?.content?.parts?.filterIsInstance<ImagePart>()
+                    ?.firstOrNull()?.image
+            }
+
+            if (bitmap != null) {
+                Result.success(bitmap)
+            } else {
+                Result.failure(IllegalStateException("Model $IMAGE_MODEL returned no image output."))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Image generation failed ($IMAGE_MODEL, ${resolution.label})", e)
+            Result.failure(e)
+        }
+    }
+}
