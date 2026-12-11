@@ -75,7 +75,7 @@ This repository is pre-configured so secrets, keystores, `.env`, and `app/google
 ### 1. CI Debug Build (`.github/workflows/android-build.yml`)
 Workflow name: **`SIGNALORA AI Android Build`**
 - **Triggers:** `push` / `pull_request` on `main`, and `workflow_dispatch`.
-- **Stages:** JDK 17 setup, Gradle caching, Android SDK (`android-36.1`, `build-tools;36.0.0`), Debug APK build (`./gradlew assembleDebug`), and artifact upload (`SIGNALORA-AI-Debug-APK`).
+- **Stages:** JDK 21 setup, Gradle caching, Android SDK (`android-36.1`, `build-tools;36.0.0`), Debug APK build (`./gradlew assembleDebug`), and artifact upload (`SIGNALORA-AI-Debug-APK`).
 
 ### 2. GitHub Release Pipeline (`.github/workflows/android-release.yml`)
 Workflow name: **`SIGNALORA AI Android Release`**

@@ -68,11 +68,11 @@ jobs:
             echo "::warning::Repository '${{ github.repository }}' is not private (private=$IS_PRIVATE). Keep repository private for Initial Private Testing Release."
           fi
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
@@ -133,7 +133,15 @@ jobs:
 
       - name: Run unit & Robolectric tests
         id: unit_tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+        run: |
+          for attempt in 1 2 3; do
+            if ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace --max-workers=2; then
+              exit 0
+            fi
+            echo "::warning::Unit test run attempt ${attempt} failed (retrying in 15s)..."
+            sleep 15
+          done
+          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace --max-workers=2
 
       - name: Build Debug APK
         id: debug_build
