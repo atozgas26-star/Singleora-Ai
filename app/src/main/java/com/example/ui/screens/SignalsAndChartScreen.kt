@@ -50,14 +50,19 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.market.IndianMarketCatalog
 import com.example.domain.analysis.AutomaticExitUpdate
+import com.example.domain.analysis.CategoryPerformanceStats
+import com.example.domain.model.ExplanationLayer
 import com.example.domain.model.PublishedSignalDoc
 import com.example.domain.model.SignalRecordDoc
 import com.example.domain.model.SignalStatus
 import com.example.domain.model.Timeframe
 import com.example.domain.model.TrackingMode
 import com.example.domain.model.TradingSignal
+import com.example.domain.model.TwelvePointOptionExplanation
 import com.example.ui.components.DataFreshnessChip
 import com.example.ui.components.FinancialCandlestickChart
+import com.example.ui.components.MacdHistogramChart
+import com.example.ui.components.RsiOscillatorChart
 import com.example.ui.components.SignalBadge
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.LocalSignaloraColors
@@ -89,78 +94,36 @@ fun SignalsAndChartScreen(
     val historyState by viewModel.signalHistoryState.collectAsStateWithLifecycle()
     val publishedSignals by viewModel.publishedSignals.collectAsStateWithLifecycle()
     val trackingFilter by viewModel.selectedTrackingModeFilter.collectAsStateWithLifecycle()
+    val twelvePointExplanation by viewModel.twelvePointOptionExplanation.collectAsStateWithLifecycle()
+    val isExplainingOptionAi by viewModel.isExplainingOptionAi.collectAsStateWithLifecycle()
 
     var showCandles by remember { mutableStateOf(true) }
     var showEma by remember { mutableStateOf(true) }
+    var showEma20 by remember { mutableStateOf(true) }
     var showVwap by remember { mutableStateOf(true) }
+    var showSupertrend by remember { mutableStateOf(true) }
     var showSr by remember { mutableStateOf(true) }
+    var showRsiPanel by remember { mutableStateOf(true) }
+    var showMacdPanel by remember { mutableStateOf(true) }
 
     val ext = LocalSignaloraColors.current
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(modifier = Modifier.widthIn(max = 840.dp).fillMaxSize()) {
+        Column(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
             TabRow(selectedTabIndex = selectedTab) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Auto Signals & Chart") })
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Stock Chart & TA") })
                 Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("History") })
                 Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Performance") })
             }
 
             when (selectedTab) {
                 0 -> LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Automatic Exit Alerts Section
-                    if (autoExits.isNotEmpty()) {
-                        item {
-                            Text("AUTOMATIC EXIT & TARGET ALERTS (SIGNALS ONLY)", style = MaterialTheme.typography.labelMedium, color = ext.warning)
-                        }
-                        items(autoExits.take(5), key = { "${it.recordId}_${it.newStatus.name}" }) { exit ->
-                            AutoExitAlertCard(exit)
-                        }
-                    }
-
-                    // Automatic Generated Signal Feed (Single Best Opportunity or NO TRADE)
+                    // Instrument Picker
                     item {
-                        Column {
-                            Text("CAPITAL-PROTECTED AUTOMATIC ENGINE", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
-                            Text(lastAutoScanIst, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    if (autoScanOutcome.noTradeReason != null) {
-                        item {
-                            Surface(
-                                color = if (autoScanOutcome.isAutoPausedByProtection) ext.sellContainer else ext.warningContainer,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth().testTag("signals_no_trade_banner")
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(
-                                        text = autoScanOutcome.status.label,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (autoScanOutcome.isAutoPausedByProtection) ext.sell else ext.warning
-                                    )
-                                    Text(autoScanOutcome.noTradeReason!!, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                        }
-                    }
-                    if (autoSignals.isNotEmpty()) {
-                        items(autoSignals.take(6), key = { it.id }) { sig ->
-                            GeneratedSignalCard(
-                                signal = sig,
-                                aiExplanationState = aiExplanation,
-                                onExplainWithAi = { viewModel.explainSpecificSignalWithAi(sig) },
-                                onSaveRecord = { viewModel.recordSignalManually(sig) }
-                            )
-                        }
-                    }
-
-                    // Instrument Picker & Detailed Candlestick Chart
-                    item {
-                        Spacer(Modifier.height(4.dp))
-                        Text("INSTRUMENT CHART & MANUAL INSPECTOR", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("INSTRUMENT CHART & MULTI-TIMEFRAME TA", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(6.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(IndianMarketCatalog.instruments, key = { it.symbol }) { inst ->
@@ -178,8 +141,8 @@ fun SignalsAndChartScreen(
                         val q = detailQuote
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(16.dp))
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -191,7 +154,7 @@ fun SignalsAndChartScreen(
                                 }
                                 Spacer(Modifier.height(8.dp))
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
-                                    Text(q?.lastPrice?.let { "₹${String.format(Locale.US, "%,.2f", it)}" } ?: "UNAVAILABLE", style = SignaloraMonoLarge)
+                                    Text(q?.lastPrice?.let { "₹${String.format(Locale.US, "%,.2f", it)}" } ?: "UNAVAILABLE", style = SignaloraMonoLarge, fontWeight = FontWeight.Bold)
                                     val chg = q?.changePercent
                                     Text(
                                         text = chg?.let { "${if (it >= 0) "+" else ""}${String.format(Locale.US, "%.2f", it)}%" } ?: "—",
@@ -208,6 +171,7 @@ fun SignalsAndChartScreen(
                         }
                     }
 
+                    // Timeframe Bar (1m..1W)
                     item {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(Timeframe.entries) { tf ->
@@ -216,30 +180,47 @@ fun SignalsAndChartScreen(
                         }
                     }
 
+                    // Chart Overlays + Candlestick/Line + Volume + Supertrend + EMA + VWAP + S1/R1
                     item {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FilterChip(selected = showCandles, onClick = { showCandles = !showCandles }, label = { Text(if (showCandles) "Candlestick" else "Line") })
                             FilterChip(selected = showEma, onClick = { showEma = !showEma }, label = { Text("EMA 9") })
+                            FilterChip(selected = showEma20, onClick = { showEma20 = !showEma20 }, label = { Text("EMA 20") })
                             FilterChip(selected = showVwap, onClick = { showVwap = !showVwap }, label = { Text("VWAP") })
+                            FilterChip(selected = showSupertrend, onClick = { showSupertrend = !showSupertrend }, label = { Text("Supertrend") })
                             FilterChip(selected = showSr, onClick = { showSr = !showSr }, label = { Text("S1/R1") })
+                            FilterChip(selected = showRsiPanel, onClick = { showRsiPanel = !showRsiPanel }, label = { Text("RSI") })
+                            FilterChip(selected = showMacdPanel, onClick = { showMacdPanel = !showMacdPanel }, label = { Text("MACD") })
                         }
                         Spacer(Modifier.height(6.dp))
+                        val chartCandles = detailQuote?.candles.orEmpty()
                         FinancialCandlestickChart(
-                            candles = detailQuote?.candles.orEmpty(),
+                            candles = chartCandles,
                             indicators = detailIndicators,
                             showCandles = showCandles,
                             showEmaOverlay = showEma,
                             showVwapOverlay = showVwap,
-                            showSupportResistance = showSr
+                            showSupportResistance = showSr,
+                            showEma20Overlay = showEma20,
+                            showSupertrendOverlay = showSupertrend
                         )
+                        if (showRsiPanel && chartCandles.size >= 3) {
+                            Spacer(Modifier.height(8.dp))
+                            RsiOscillatorChart(candles = chartCandles)
+                        }
+                        if (showMacdPanel && chartCandles.size >= 3) {
+                            Spacer(Modifier.height(8.dp))
+                            MacdHistogramChart(candles = chartCandles)
+                        }
                     }
 
+                    // Technical Indicator Readout
                     detailIndicators?.let { ind ->
                         item {
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(16.dp))
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
                             ) {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("DETERMINISTIC TECHNICAL INDICATORS", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
@@ -256,9 +237,10 @@ fun SignalsAndChartScreen(
                         }
                     }
 
+                    // Snapshot Signal & Explain Action
                     item {
                         if (signalNotice != null) {
-                            Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                                 Text(signalNotice!!, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
                             }
                             Spacer(Modifier.height(8.dp))
@@ -287,6 +269,60 @@ fun SignalsAndChartScreen(
                         }
                     }
 
+                    // Exit Alerts + Auto Engine Context
+                    if (autoExits.isNotEmpty()) {
+                        item {
+                            Text("AUTOMATIC EXIT & TARGET ALERTS (SIGNALS ONLY)", style = MaterialTheme.typography.labelMedium, color = ext.warning)
+                        }
+                        items(autoExits.take(5), key = { "${it.recordId}_${it.newStatus.name}" }) { exit ->
+                            AutoExitAlertCard(exit)
+                        }
+                    }
+
+                    item {
+                        Column {
+                            Text("CAPITAL-PROTECTED AUTOMATIC ENGINE", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
+                            Text(lastAutoScanIst, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (autoScanOutcome.noTradeReason != null) {
+                        item {
+                            Surface(
+                                color = if (autoScanOutcome.isAutoPausedByProtection) ext.sellContainer else ext.warningContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("signals_no_trade_banner")
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = autoScanOutcome.status.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (autoScanOutcome.isAutoPausedByProtection) ext.sell else ext.warning
+                                    )
+                                    Text(autoScanOutcome.noTradeReason!!, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                    if (autoSignals.isNotEmpty()) {
+                        items(autoSignals.take(6), key = { it.id }) { sig ->
+                            GeneratedSignalCard(
+                                signal = sig,
+                                aiExplanationState = aiExplanation,
+                                onExplainWithAi = { viewModel.explainSpecificSignalWithAi(sig) },
+                                onSaveRecord = { viewModel.recordSignalManually(sig) }
+                            )
+                        }
+                    }
+
+                    item {
+                        TwelvePointOptionExplanationCard(
+                            explanation = twelvePointExplanation,
+                            isLoadingAi = isExplainingOptionAi,
+                            onRefreshAiNarrative = { viewModel.explainNextBestOptionWithAi() }
+                        )
+                    }
+
                     if (publishedSignals.isNotEmpty()) {
                         item { Text("PUBLISHED CURATED SIGNALS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         items(publishedSignals, key = { it.id }) { pub -> PublishedSignalCard(pub) }
@@ -310,7 +346,7 @@ private fun AutoExitAlertCard(exit: AutomaticExitUpdate) {
     val isLossOrExit = exit.newStatus == SignalStatus.STOP_LOSS_HIT || exit.newStatus == SignalStatus.EXIT_ALERT
     Card(
         colors = CardDefaults.cardColors(containerColor = if (isLossOrExit) ext.sellContainer else ext.buyContainer),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -325,7 +361,7 @@ private fun AutoExitAlertCard(exit: AutomaticExitUpdate) {
 }
 
 @Composable
-private fun GeneratedSignalCard(
+fun GeneratedSignalCard(
     signal: TradingSignal,
     aiExplanationState: UiState<String>,
     onExplainWithAi: () -> Unit,
@@ -334,10 +370,10 @@ private fun GeneratedSignalCard(
     val ext = LocalSignaloraColors.current
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth().border(1.5.dp, ext.electricBlue.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().border(1.dp, ext.electricBlue.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("${signal.signalKind.label} • ${signal.timeframe.label}", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue, fontWeight = FontWeight.Bold)
@@ -345,7 +381,7 @@ private fun GeneratedSignalCard(
                     if (signal.strikePrice != null && signal.expiryDateIst != null) {
                         Text("Strike: ${signal.strikePrice.toInt()} ${signal.optionType.label} • Exp: ${signal.expiryDateIst}", style = SignaloraMonoSmall)
                     }
-                    Text("Generated: ${signal.generatedAtIst} | Exp: ${signal.expiresAtIst}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Generated: ${signal.generatedAtIst} | Valid Until: ${signal.expiresAtIst}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 SignalBadge(signal.signalType)
             }
@@ -358,7 +394,7 @@ private fun GeneratedSignalCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
                     onClick = onExplainWithAi,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f).testTag("explain_signal_ai_button")
                 ) {
                     Icon(Icons.Default.AutoAwesome, contentDescription = null)
@@ -367,7 +403,7 @@ private fun GeneratedSignalCard(
                 }
                 OutlinedButton(
                     onClick = onSaveRecord,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Save Audit Log")
@@ -381,7 +417,7 @@ private fun GeneratedSignalCard(
                     Text("Synthesizing AI technical explanation...", style = MaterialTheme.typography.bodySmall)
                 }
                 is UiState.Success -> if (aiExplanationState.data.isNotBlank()) {
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp)) {
                         Text(aiExplanationState.data, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
                     }
                 }
@@ -413,7 +449,7 @@ private fun PublishedSignalCard(doc: PublishedSignalDoc) {
 }
 
 @Composable
-private fun SignalHistoryTab(
+fun SignalHistoryTab(
     historyState: UiState<List<SignalRecordDoc>>,
     onUpdateStatus: (String, SignalStatus) -> Unit
 ) {
@@ -434,7 +470,7 @@ private fun SignalHistoryTab(
                     )
                 }
             } else {
-                LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyColumn(contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     item {
                         Text("IMMUTABLE SIGNAL HISTORY (Losing signals cannot be deleted)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -481,7 +517,7 @@ private fun SignalHistoryTab(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PerformanceTab(
+fun PerformanceTab(
     viewModel: SignaloraViewModel,
     records: List<SignalRecordDoc>,
     selectedMode: TrackingMode?
@@ -489,7 +525,7 @@ private fun PerformanceTab(
     val ext = LocalSignaloraColors.current
     val report = remember(records, selectedMode) { viewModel.computePerformance(records, selectedMode) }
 
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = selectedMode == null, onClick = { viewModel.setTrackingModeFilter(null) }, label = { Text("All Modes") })
@@ -501,10 +537,10 @@ private fun PerformanceTab(
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(16.dp))
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("VERIFIED PERFORMANCE REPORT", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
                     Text("Total Signals: ${report.totalSignals} (Active: ${report.activeSignals}, Target Hits: ${report.targetAchievedCount}, SL Hits: ${report.stopLossHitCount}, Exit/Expired: ${report.exitOrExpiredCount})", style = MaterialTheme.typography.bodyMedium)
                     Text("Win Rate (Closed): ${report.winRatePercent}%  |  Target %: ${report.targetHitPercent}%  |  SL %: ${report.stopLossPercent}%", style = SignaloraMonoLarge, color = ext.buy)
@@ -525,6 +561,111 @@ private fun PerformanceTab(
                         "Includes ${report.transactionAndSlippageAssumptionPct}% brokerage/STT/slippage assumption. Past or paper-tracked performance never guarantees future returns.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        if (report.byInstrumentDetailed.isNotEmpty()) {
+            item { CategoryStatsCard("PERFORMANCE BY INSTRUMENT", report.byInstrumentDetailed) }
+        }
+        if (report.bySegmentDetailed.isNotEmpty()) {
+            item { CategoryStatsCard("PERFORMANCE BY SEGMENT", report.bySegmentDetailed) }
+        }
+        if (report.byTimeframeDetailed.isNotEmpty()) {
+            item { CategoryStatsCard("PERFORMANCE BY TIMEFRAME", report.byTimeframeDetailed) }
+        }
+    }
+}
+
+@Composable
+fun TwelvePointOptionExplanationCard(
+    explanation: TwelvePointOptionExplanation,
+    isLoadingAi: Boolean,
+    onRefreshAiNarrative: () -> Unit
+) {
+    val ext = LocalSignaloraColors.current
+    var expanded by remember { mutableStateOf(true) }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+            .testTag("twelve_point_option_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("12-POINT OPTION SIGNAL EXPLANATION", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue, fontWeight = FontWeight.Bold)
+                    Text(explanation.contractTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "Collapse" else "Expand")
+                }
+            }
+            Text(explanation.dataStatusBanner, style = MaterialTheme.typography.labelSmall, color = ext.warning)
+
+            if (expanded) {
+                ExplanationLayer.entries.forEach { layer ->
+                    val layerPoints = explanation.points.filter { it.layer == layer }
+                    if (layerPoints.isNotEmpty()) {
+                        val layerColor = when (layer) {
+                            ExplanationLayer.VERIFIED_DATA -> ext.buy
+                            ExplanationLayer.MATHEMATICS -> ext.electricBlue
+                            ExplanationLayer.AI_INTERPRETATION -> ext.warning
+                        }
+                        Surface(
+                            color = layerColor.copy(alpha = 0.1f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(layer.label.uppercase(Locale.US), style = MaterialTheme.typography.labelSmall, color = layerColor, fontWeight = FontWeight.Bold)
+                                layerPoints.forEach { pt ->
+                                    Text(pt.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    Text(pt.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onRefreshAiNarrative,
+                enabled = !isLoadingAi,
+                modifier = Modifier.fillMaxWidth().testTag("refresh_12_point_ai_button")
+            ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text(if (isLoadingAi) "Refreshing AI Narrative..." else "Refresh AI Interpretation (Point 12)")
+            }
+            Text("Generated IST: ${explanation.generatedAtIst}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun CategoryStatsCard(
+    title: String,
+    items: List<CategoryPerformanceStats>
+) {
+    val ext = LocalSignaloraColors.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.labelMedium, color = ext.electricBlue, fontWeight = FontWeight.Bold)
+            items.take(8).forEach { row ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(row.key, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text(
+                        text = "${row.total} sig | ${row.wins}W/${row.losses}L | Win ${row.winRatePercent}% | Tgt ${row.targetHitRatePercent}% | R:R ${row.avgRiskReward}",
+                        style = SignaloraMonoSmall,
+                        color = if (row.winRatePercent >= 50.0) ext.buy else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

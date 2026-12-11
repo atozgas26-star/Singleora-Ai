@@ -161,14 +161,118 @@ object IndianMarketClock {
 
     fun isIstTimestampExpired(expiresAtIst: String, nowEpochMillis: Long = System.currentTimeMillis()): Boolean {
         if (expiresAtIst.isBlank()) return false
+        val parsed = parseIstShortToEpochMillis(expiresAtIst) ?: return false
+        return nowEpochMillis >= parsed
+    }
+
+    fun parseIstShortToEpochMillis(timestampIst: String): Long? {
+        if (timestampIst.isBlank()) return null
         return try {
             val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm 'IST'", Locale.US).apply {
                 timeZone = IST_TIMEZONE
             }
-            val parsed = fmt.parse(expiresAtIst) ?: return false
-            nowEpochMillis >= parsed.time
+            fmt.parse(timestampIst.trim())?.time
         } catch (_: Exception) {
-            false
+            null
+        }
+    }
+
+    fun formatUtcIso(epochMillis: Long = System.currentTimeMillis()): String {
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return fmt.format(Date(epochMillis))
+    }
+
+    fun isFreshMarketTimestamp(
+        timestampIst: String,
+        nowEpochMillis: Long = System.currentTimeMillis(),
+        maxAgeMinutes: Long = 30L
+    ): Boolean {
+        val ts = parseIstShortToEpochMillis(timestampIst) ?: return false
+        if (ts > nowEpochMillis + 120_000L) return false // reject timestamps far in future
+        return (nowEpochMillis - ts) <= maxAgeMinutes * 60_000L
+    }
+
+    fun isTodayIst(timestampIst: String, nowEpochMillis: Long = System.currentTimeMillis()): Boolean {
+        val parsed = parseIstShortToEpochMillis(timestampIst) ?: return false
+        return formatIstDateKey(parsed) == formatIstDateKey(nowEpochMillis)
+    }
+
+    /**
+     * Authoritative exchange index option expiry schedule in IST (15:30 IST).
+     * Automatically shifts backwards to previous trading day if expiry lands on a holiday or weekend.
+     * - NIFTY50: Thursday weekly expiry
+     * - SENSEX: Tuesday/Friday exchange schedule (BSE SENSEX) -> Tuesday per updated SEBI/BSE circular, shifts prior day on holiday
+     * - BANKNIFTY / FINNIFTY / MIDCPNIFTY: Last Thursday monthly expiry (unless weekly authorized)
+     */
+    fun getNextExpiryIst(indexSymbol: String, nowEpochMillis: Long = System.currentTimeMillis()): String {
+        val cal = nowCalendarIst(nowEpochMillis)
+        val todayHourMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val upper = indexSymbol.uppercase(Locale.US)
+
+        if (upper == "NIFTY50") {
+            // Find upcoming Thursday (or today if before 15:30 IST)
+            val candidate = (cal.clone() as Calendar)
+            while (candidate.get(Calendar.DAY_OF_WEEK) != Calendar.THURSDAY ||
+                (formatIstDateKey(candidate.timeInMillis) == formatIstDateKey(nowEpochMillis) && todayHourMin >= 15 * 60 + 30)
+            ) {
+                candidate.add(Calendar.DAY_OF_MONTH, 1)
+            }
+            shiftBackIfHolidayOrWeekend(candidate)
+            val dateStr = SimpleDateFormat("dd MMM yyyy", Locale.US).apply { timeZone = IST_TIMEZONE }.format(candidate.time)
+            return "$dateStr, 15:30 IST"
+        }
+
+        if (upper == "SENSEX") {
+            val candidate = (cal.clone() as Calendar)
+            while (candidate.get(Calendar.DAY_OF_WEEK) != Calendar.TUESDAY ||
+                (formatIstDateKey(candidate.timeInMillis) == formatIstDateKey(nowEpochMillis) && todayHourMin >= 15 * 60 + 30)
+            ) {
+                candidate.add(Calendar.DAY_OF_MONTH, 1)
+            }
+            shiftBackIfHolidayOrWeekend(candidate)
+            val dateStr = SimpleDateFormat("dd MMM yyyy", Locale.US).apply { timeZone = IST_TIMEZONE }.format(candidate.time)
+            return "$dateStr, 15:30 IST"
+        }
+
+        // Monthly expiry (last Thursday of current month, or next month if passed)
+        var probe = (cal.clone() as Calendar)
+        repeat(2) {
+            val lastDay = probe.getActualMaximum(Calendar.DAY_OF_MONTH)
+            probe.set(Calendar.DAY_OF_MONTH, lastDay)
+            while (probe.get(Calendar.DAY_OF_WEEK) != Calendar.THURSDAY) {
+                probe.add(Calendar.DAY_OF_MONTH, -1)
+            }
+            shiftBackIfHolidayOrWeekend(probe)
+            val expiryCutoff = (probe.clone() as Calendar).apply {
+                set(Calendar.HOUR_OF_DAY, 15)
+                set(Calendar.MINUTE, 30)
+                set(Calendar.SECOND, 0)
+            }
+            if (expiryCutoff.timeInMillis > nowEpochMillis) {
+                val dateStr = SimpleDateFormat("dd MMM yyyy", Locale.US).apply { timeZone = IST_TIMEZONE }.format(probe.time)
+                return "$dateStr, 15:30 IST"
+            }
+            probe = (cal.clone() as Calendar).apply {
+                set(Calendar.DAY_OF_MONTH, 1)
+                add(Calendar.MONTH, 1)
+            }
+        }
+        val fallback = SimpleDateFormat("dd MMM yyyy", Locale.US).apply { timeZone = IST_TIMEZONE }.format(probe.time)
+        return "$fallback, 15:30 IST"
+    }
+
+    private fun shiftBackIfHolidayOrWeekend(cal: Calendar) {
+        var safety = 0
+        while (safety < 10) {
+            val key = formatIstDateKey(cal.timeInMillis)
+            val dow = cal.get(Calendar.DAY_OF_WEEK)
+            if (dow != Calendar.SATURDAY && dow != Calendar.SUNDAY && !NSE_BSE_HOLIDAYS_2026.containsKey(key)) {
+                return
+            }
+            cal.add(Calendar.DAY_OF_MONTH, -1)
+            safety++
         }
     }
 }

@@ -64,6 +64,9 @@ fun AdminPanelScreen(
     val admins by viewModel.adminsList.collectAsStateWithLifecycle()
     val users by viewModel.allUsersList.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogsList.collectAsStateWithLifecycle()
+    val errorLogs by viewModel.errorLogsList.collectAsStateWithLifecycle()
+    val localErrors by viewModel.lastDetectedErrors.collectAsStateWithLifecycle()
+    val isOwnerVerified by viewModel.isOwnerVerified.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
 
     var tab by remember { mutableIntStateOf(0) }
@@ -83,8 +86,15 @@ fun AdminPanelScreen(
     var singleBestOnly by remember(systemConfig) { mutableStateOf(systemConfig.singleBestSignalOnly) }
     var noTradeOnStale by remember(systemConfig) { mutableStateOf(systemConfig.noTradeOnStaleData) }
     var maxRiskPct by remember(systemConfig) { mutableStateOf(systemConfig.maxRiskPerTradePct.toString()) }
+    var maxDailyRiskPct by remember(systemConfig) { mutableStateOf(systemConfig.maxDailyRiskPct.toString()) }
+    var privateOwnerTesting by remember(systemConfig) { mutableStateOf(systemConfig.privateOwnerTestingMode) }
+    var eventShieldEnabled by remember(systemConfig) { mutableStateOf(systemConfig.eventShieldEnabled) }
+    var eventShieldForcePause by remember(systemConfig) { mutableStateOf(systemConfig.eventShieldForcePause) }
     var legalVerified by remember(systemConfig) { mutableStateOf(systemConfig.legalComplianceVerified) }
     var sebiActive by remember(systemConfig) { mutableStateOf(systemConfig.sebiApprovalActive) }
+    var privacyReviewed by remember(systemConfig) { mutableStateOf(systemConfig.privacyPolicyReviewed) }
+    var termsReviewed by remember(systemConfig) { mutableStateOf(systemConfig.termsReviewed) }
+    var securityTested by remember(systemConfig) { mutableStateOf(systemConfig.securityTested) }
 
     var newAdminUid by remember { mutableStateOf("") }
     var newAdminEmail by remember { mutableStateOf("") }
@@ -98,19 +108,31 @@ fun AdminPanelScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("SUPER ADMIN & COMPLIANCE CONTROL", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("OWNER CONTROL CENTRE (PRIVATE)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (isOwnerVerified) {
+                            "Verified Owner Access: atozgas26@gmail.com"
+                        } else {
+                            "Restricted: Protected Owner Controls (Read-Only Non-Owner)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isOwnerVerified) ext.buy else ext.sell
+                    )
+                }
                 TextButton(onClick = onBack) { Text("Done") }
             }
 
             TabRow(selectedTabIndex = tab) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Protection & Gate") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Users & Admins") })
-                Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Audit Logs") })
+                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Controls") })
+                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Users") })
+                Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Audit") })
+                Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Errors (${errorLogs.size + localErrors.size})") })
             }
 
             when (tab) {
                 0 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    // Quick Pause / Resume Signal Engine Card
+                    // Telemetry, Emergency Shutdown & Validated Restart Card
                     item {
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -118,10 +140,12 @@ fun AdminPanelScreen(
                             modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("SYSTEM & SIGNAL ENGINE HEALTH (FREE MODE)", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
+                                Text("SYSTEM TELEMETRY & EMERGENCY CONTROLS", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
                                 Text("Provider: ${telemetry.connectionStatus} | Latency: ${telemetry.lastLatencyMs} ms", style = SignaloraMonoSmall)
                                 Text("Requests: ${telemetry.totalRequests} | Failures: ${telemetry.failedRequests} | Users: ${users.size}", style = SignaloraMonoSmall)
-                                telemetry.lastError?.let { Text("Last Error: $it", style = MaterialTheme.typography.bodySmall, color = ext.sell) }
+                                Text("Last Scan: ${systemConfig.lastScanAtIst} | Scanned: ${systemConfig.instrumentsScannedCount}", style = SignaloraMonoSmall)
+                                Text("Signals Generated: ${systemConfig.signalsGeneratedCount} | Guardian Rejected: ${systemConfig.rejectedSignalsCount}", style = SignaloraMonoSmall)
+                                telemetry.lastError?.let { Text("Last Provider Error: $it", style = MaterialTheme.typography.bodySmall, color = ext.sell) }
 
                                 Button(
                                     onClick = { viewModel.toggleSignalEnginePaused() },
@@ -134,6 +158,21 @@ fun AdminPanelScreen(
                                     Icon(if (systemConfig.signalEnginePaused) Icons.Default.PlayArrow else Icons.Default.Pause, contentDescription = null)
                                     Spacer(Modifier.width(8.dp))
                                     Text(if (systemConfig.signalEnginePaused) "Resume Automatic Signal Engine" else "Pause Signal Engine Globally")
+                                }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.emergencyShutdownEngine() },
+                                        modifier = Modifier.weight(1f).testTag("emergency_shutdown_button")
+                                    ) {
+                                        Text("Emergency Shutdown", color = ext.sell)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.restartEngineAfterValidation() },
+                                        modifier = Modifier.weight(1f).testTag("restart_after_validation_button")
+                                    ) {
+                                        Text("Restart (Validated)", color = ext.buy)
+                                    }
                                 }
                             }
                         }
@@ -207,9 +246,10 @@ fun AdminPanelScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedTextField(value = minConf, onValueChange = { minConf = it }, label = { Text("Min Conf (40-95)") }, singleLine = true, modifier = Modifier.weight(1f))
                                     OutlinedTextField(value = minRr, onValueChange = { minRr = it }, label = { Text("Min R:R (e.g. 1.5)") }, singleLine = true, modifier = Modifier.weight(1f))
-                                    OutlinedTextField(value = maxRiskPct, onValueChange = { maxRiskPct = it }, label = { Text("Max Risk %") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = maxRiskPct, onValueChange = { maxRiskPct = it }, label = { Text("Signal Risk %") }, singleLine = true, modifier = Modifier.weight(1f))
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(value = maxDailyRiskPct, onValueChange = { maxDailyRiskPct = it }, label = { Text("Daily Risk Cap %") }, singleLine = true, modifier = Modifier.weight(1f))
                                     OutlinedTextField(value = refreshSec, onValueChange = { refreshSec = it }, label = { Text("Scan Interval (s)") }, singleLine = true, modifier = Modifier.weight(1f))
                                     OutlinedTextField(value = expiryMin, onValueChange = { expiryMin = it }, label = { Text("Expiry (min)") }, singleLine = true, modifier = Modifier.weight(1f))
                                 }
@@ -219,9 +259,22 @@ fun AdminPanelScreen(
                                     OutlinedTextField(value = maxSpread, onValueChange = { maxSpread = it }, label = { Text("Max Spread %") }, singleLine = true, modifier = Modifier.weight(1f))
                                 }
 
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Private Owner Testing Mode (atozgas26@gmail.com only)", modifier = Modifier.weight(1f))
+                                    Switch(checked = privateOwnerTesting, onCheckedChange = { privateOwnerTesting = it })
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("News & Event Shield Enabled", modifier = Modifier.weight(1f))
+                                    Switch(checked = eventShieldEnabled, onCheckedChange = { eventShieldEnabled = it })
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Event Shield Force Pause (Manual Macro Override)", modifier = Modifier.weight(1f))
+                                    Switch(checked = eventShieldForcePause, onCheckedChange = { eventShieldForcePause = it })
+                                }
+
                                 Surface(color = ext.warningContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                                     Text(
-                                        text = "MANDATORY LEGAL GATE: Enable the two toggles below ONLY after obtaining Indian securities-law advice and genuine SEBI authorization (if required for free signals).",
+                                        text = "PUBLIC RELEASE & LEGAL GATE: Disable Private Owner Testing Mode ONLY after verifying all 5 items below + Indian securities-law compliance (including SEBI RA rules if required).",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = ext.warning,
                                         modifier = Modifier.padding(10.dp)
@@ -229,12 +282,24 @@ fun AdminPanelScreen(
                                 }
 
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Indian Securities-Law Review Verified", modifier = Modifier.weight(1f))
+                                    Text("1. Indian Securities-Law Review Verified", modifier = Modifier.weight(1f))
                                     Switch(checked = legalVerified, onCheckedChange = { legalVerified = it })
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("SEBI Registration / Authorization Active", modifier = Modifier.weight(1f))
+                                    Text("2. SEBI Registration / Authorization Active", modifier = Modifier.weight(1f))
                                     Switch(checked = sebiActive, onCheckedChange = { sebiActive = it })
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("3. Privacy Policy Reviewed & Published", modifier = Modifier.weight(1f))
+                                    Switch(checked = privacyReviewed, onCheckedChange = { privacyReviewed = it })
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("4. Terms & Disclaimers Reviewed", modifier = Modifier.weight(1f))
+                                    Switch(checked = termsReviewed, onCheckedChange = { termsReviewed = it })
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("5. Zero-Trust Security & Rules Tested", modifier = Modifier.weight(1f))
+                                    Switch(checked = securityTested, onCheckedChange = { securityTested = it })
                                 }
 
                                 Button(
@@ -258,14 +323,22 @@ fun AdminPanelScreen(
                                                 premiumPriceInr = 0L,
                                                 singleBestSignalOnly = singleBestOnly,
                                                 noTradeOnStaleData = noTradeOnStale,
-                                                maxRiskPerTradePct = (maxRiskPct.toDoubleOrNull() ?: 1.5).coerceIn(0.25, 10.0),
+                                                maxRiskPerTradePct = (maxRiskPct.toDoubleOrNull() ?: 0.5).coerceIn(0.25, 10.0),
+                                                maxDailyRiskPct = (maxDailyRiskPct.toDoubleOrNull() ?: 1.0).coerceIn(0.25, 25.0),
+                                                privateOwnerTestingMode = privateOwnerTesting,
+                                                eventShieldEnabled = eventShieldEnabled,
+                                                eventShieldForcePause = eventShieldForcePause,
                                                 legalComplianceVerified = legalVerified,
-                                                sebiApprovalActive = sebiActive
+                                                sebiApprovalActive = sebiActive,
+                                                privacyPolicyReviewed = privacyReviewed,
+                                                termsReviewed = termsReviewed,
+                                                securityTested = securityTested
                                             )
                                         )
                                     },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) { Text("Save Free-Mode & Compliance Configuration") }
+                                    enabled = isOwnerVerified,
+                                    modifier = Modifier.fillMaxWidth().testTag("save_owner_config_button")
+                                ) { Text("Save Owner Control & Protection Configuration") }
                             }
                         }
                     }
@@ -340,6 +413,39 @@ fun AdminPanelScreen(
                                 Text("[${log.category}] ${log.action}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 Text("${log.actorEmail} -> ${log.targetPath}", style = SignaloraMonoSmall)
                                 Text(log.details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+
+                3 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (localErrors.isNotEmpty()) {
+                        item { Text("LIVE SESSION GUARDIAN REJECTIONS (${localErrors.size})", style = MaterialTheme.typography.labelMedium, color = ext.warning) }
+                        items(localErrors, key = { "${it.symbol}_${it.code.code}_${it.timestampIst}" }) { err ->
+                            Card(colors = CardDefaults.cardColors(containerColor = ext.sellContainer), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("[${err.severity}] ${err.symbol} • ${err.code.code}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ext.sell)
+                                    Text(err.message, style = MaterialTheme.typography.bodySmall)
+                                    Text("IST: ${err.timestampIst}", style = SignaloraMonoSmall)
+                                }
+                            }
+                        }
+                    }
+                    item { Text("IMMUTABLE OWNER ERROR LOGS (${errorLogs.size})", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue) }
+                    if (errorLogs.isEmpty() && localErrors.isEmpty()) {
+                        item {
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                                Text("No pre-publish errors or provider failures recorded yet.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(14.dp))
+                            }
+                        }
+                    } else {
+                        items(errorLogs, key = { it.id }) { log ->
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(12.dp))) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("[${log.severity}] ${log.symbol} • ${log.errorCode}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ext.sell)
+                                    Text("${log.source} • IST: ${log.timestampIst}", style = SignaloraMonoSmall)
+                                    Text(log.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
                     }

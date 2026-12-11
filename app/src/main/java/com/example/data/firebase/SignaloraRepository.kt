@@ -5,6 +5,7 @@ import com.example.R
 import com.example.domain.model.AdminRoleDoc
 import com.example.domain.model.AlertItemDoc
 import com.example.domain.model.AuditLogDoc
+import com.example.domain.model.ErrorLogDoc
 import com.example.domain.model.PublishedSignalDoc
 import com.example.domain.model.SignalRecordDoc
 import com.example.domain.model.SignalStatus
@@ -261,7 +262,14 @@ class SignaloraRepository(
         )
     }
 
-    suspend fun saveGeneratedSignal(userId: String, signal: TradingSignal, aiInterpretation: String? = null): Result<String> {
+    suspend fun saveGeneratedSignal(
+        userId: String,
+        signal: TradingSignal,
+        aiInterpretation: String? = null,
+        plannedRiskPct: Double? = null,
+        estimatedChargesPct: Double? = 0.08,
+        validationSummary: String? = null
+    ): Result<String> {
         val recordId = sanitizeDocId("sig_${signal.instrument.symbol}_${System.currentTimeMillis()}")
         val path = "users/$userId/signal_records/$recordId"
         return try {
@@ -295,7 +303,10 @@ class SignaloraRepository(
                 dataFreshness = signal.freshness.name,
                 technicalExplanation = signal.technicalExplanation,
                 aiInterpretation = aiInterpretation,
-                riskDisclosure = signal.riskDisclosure
+                riskDisclosure = signal.riskDisclosure,
+                plannedRiskPct = plannedRiskPct,
+                estimatedChargesPct = estimatedChargesPct,
+                validationSummary = validationSummary
             )
             db.collection("users").document(uid)
                 .collection("signal_records").document(recordId)
@@ -609,7 +620,18 @@ class SignaloraRepository(
                     "legalComplianceVerified" to config.legalComplianceVerified,
                     "singleBestSignalOnly" to config.singleBestSignalOnly,
                     "maxRiskPerTradePct" to config.maxRiskPerTradePct.coerceIn(0.25, 10.0),
+                    "maxDailyRiskPct" to config.maxDailyRiskPct.coerceIn(0.25, 25.0),
                     "noTradeOnStaleData" to config.noTradeOnStaleData,
+                    "privateOwnerTestingMode" to config.privateOwnerTestingMode,
+                    "eventShieldEnabled" to config.eventShieldEnabled,
+                    "eventShieldForcePause" to config.eventShieldForcePause,
+                    "privacyPolicyReviewed" to config.privacyPolicyReviewed,
+                    "termsReviewed" to config.termsReviewed,
+                    "securityTested" to config.securityTested,
+                    "lastScanAtIst" to config.lastScanAtIst.take(80),
+                    "instrumentsScannedCount" to config.instrumentsScannedCount.coerceAtLeast(0L),
+                    "signalsGeneratedCount" to config.signalsGeneratedCount.coerceAtLeast(0L),
+                    "rejectedSignalsCount" to config.rejectedSignalsCount.coerceAtLeast(0L),
                     "currencySessionHours" to config.currencySessionHours.take(60),
                     "commoditySessionHours" to config.commoditySessionHours.take(60),
                     "signalEnginePaused" to config.signalEnginePaused,
@@ -639,7 +661,18 @@ class SignaloraRepository(
                     "legalComplianceVerified" to config.legalComplianceVerified,
                     "singleBestSignalOnly" to config.singleBestSignalOnly,
                     "maxRiskPerTradePct" to config.maxRiskPerTradePct.coerceIn(0.25, 10.0),
+                    "maxDailyRiskPct" to config.maxDailyRiskPct.coerceIn(0.25, 25.0),
                     "noTradeOnStaleData" to config.noTradeOnStaleData,
+                    "privateOwnerTestingMode" to config.privateOwnerTestingMode,
+                    "eventShieldEnabled" to config.eventShieldEnabled,
+                    "eventShieldForcePause" to config.eventShieldForcePause,
+                    "privacyPolicyReviewed" to config.privacyPolicyReviewed,
+                    "termsReviewed" to config.termsReviewed,
+                    "securityTested" to config.securityTested,
+                    "lastScanAtIst" to config.lastScanAtIst.take(80),
+                    "instrumentsScannedCount" to config.instrumentsScannedCount.coerceAtLeast(0L),
+                    "signalsGeneratedCount" to config.signalsGeneratedCount.coerceAtLeast(0L),
+                    "rejectedSignalsCount" to config.rejectedSignalsCount.coerceAtLeast(0L),
                     "currencySessionHours" to config.currencySessionHours.take(60),
                     "commoditySessionHours" to config.commoditySessionHours.take(60),
                     "signalEnginePaused" to config.signalEnginePaused,
@@ -655,13 +688,59 @@ class SignaloraRepository(
                 )
                 docRef.update(updatePayload).await()
             }
-            logAuditInternal("ADMIN", "SYSTEM_CONFIG_UPDATED", path, "Mode=${config.providerMode}, SingleBest=${config.singleBestSignalOnly}, Legal=${config.legalComplianceVerified}, SEBI=${config.sebiApprovalActive}")
+            logAuditInternal(
+                "ADMIN",
+                "SYSTEM_CONFIG_UPDATED",
+                path,
+                "Mode=${config.providerMode}, OwnerTest=${config.privateOwnerTestingMode}, Legal=${config.legalComplianceVerified}, SEBI=${config.sebiApprovalActive}"
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
+        }
+    }
+
+    suspend fun updateScannerTelemetryAsOwner(
+        lastScanAtIst: String,
+        instrumentsScannedCount: Long,
+        signalsGeneratedCount: Long,
+        rejectedSignalsCount: Long
+    ) {
+        val user = auth.currentUser ?: return
+        if (!user.isEmailVerified || !user.email.equals(BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ignoreCase = true)) {
+            return
+        }
+        val docRef = db.collection("system_config").document("global")
+        try {
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                docRef.update(
+                    mapOf(
+                        "lastScanAtIst" to lastScanAtIst.take(80),
+                        "instrumentsScannedCount" to instrumentsScannedCount.coerceAtLeast(0L),
+                        "signalsGeneratedCount" to signalsGeneratedCount.coerceAtLeast(0L),
+                        "rejectedSignalsCount" to rejectedSignalsCount.coerceAtLeast(0L),
+                        "updatedByUid" to user.uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                saveSystemConfigAsSuperAdmin(
+                    SystemConfigDoc(
+                        lastScanAtIst = lastScanAtIst.take(80),
+                        instrumentsScannedCount = instrumentsScannedCount.coerceAtLeast(0L),
+                        signalsGeneratedCount = signalsGeneratedCount.coerceAtLeast(0L),
+                        rejectedSignalsCount = rejectedSignalsCount.coerceAtLeast(0L)
+                    )
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Non-blocking telemetry update
         }
     }
 
@@ -746,6 +825,53 @@ class SignaloraRepository(
                     unwrapAndThrowFirestoreFlowError(error, OperationType.LIST, path, uid)
                 }
         )
+    }
+
+    fun observeErrorLogs(): Flow<List<ErrorLogDoc>> = flow {
+        val uid = requireUserId()
+        val path = "error_logs"
+        emitAll(
+            db.collection("error_logs")
+                .whereIn("severity", listOf("ERROR", "WARNING", "CRITICAL"))
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(ErrorLogDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt?.seconds ?: 0L }
+                        .take(100)
+                }
+                .catch { error ->
+                    unwrapAndThrowFirestoreFlowError(error, OperationType.LIST, path, uid)
+                }
+        )
+    }
+
+    suspend fun recordErrorLog(
+        symbol: String,
+        errorCode: String,
+        severity: String,
+        source: String,
+        message: String,
+        timestampIst: String = IndianMarketClock.formatIstShort(System.currentTimeMillis())
+    ) {
+        val user = auth.currentUser ?: return
+        val errId = sanitizeDocId("err_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
+        val normalizedSeverity = if (severity in listOf("ERROR", "WARNING", "CRITICAL")) severity else "ERROR"
+        try {
+            db.collection("error_logs").document(errId).set(
+                mapOf(
+                    "actorUid" to user.uid,
+                    "symbol" to symbol.take(40).ifBlank { "SYSTEM" },
+                    "errorCode" to errorCode.take(80).ifBlank { "UNKNOWN_ERROR" },
+                    "severity" to normalizedSeverity,
+                    "source" to source.take(60).ifBlank { "ERROR_DETECTOR" },
+                    "message" to message.take(1000).ifBlank { "Validation failure recorded." },
+                    "timestampIst" to timestampIst.take(60),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (_: Exception) {
+            // Non-blocking error log best-effort
+        }
     }
 
     fun observeAllUsersForSuperAdmin(): Flow<List<UserProfile>> = flow {

@@ -109,6 +109,9 @@ service cloud.firestore {
         (!('outcomePrice' in data) || (data.outcomePrice is number && data.outcomePrice >= 0)) &&
         (!('outcomeTimestampIst' in data) || (data.outcomeTimestampIst is string && data.outcomeTimestampIst.size() <= 60)) &&
         (!('exitReason' in data) || (data.exitReason is string && data.exitReason.size() <= 500)) &&
+        (!('plannedRiskPct' in data) || (data.plannedRiskPct is number && data.plannedRiskPct >= 0 && data.plannedRiskPct <= 25.0)) &&
+        (!('estimatedChargesPct' in data) || (data.estimatedChargesPct is number && data.estimatedChargesPct >= 0 && data.estimatedChargesPct <= 10.0)) &&
+        (!('validationSummary' in data) || (data.validationSummary is string && data.validationSummary.size() <= 500)) &&
         data.riskDisclosure is string && data.riskDisclosure.size() >= 1 && data.riskDisclosure.size() <= 600 &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -207,8 +210,19 @@ service cloud.firestore {
         (!('defaultSignalExpiryMin' in data) || (data.defaultSignalExpiryMin is int && data.defaultSignalExpiryMin >= 5)) &&
         (!('singleBestSignalOnly' in data) || data.singleBestSignalOnly is bool) &&
         (!('maxRiskPerTradePct' in data) || (data.maxRiskPerTradePct is number && data.maxRiskPerTradePct > 0 && data.maxRiskPerTradePct <= 10.0)) &&
+        (!('maxDailyRiskPct' in data) || (data.maxDailyRiskPct is number && data.maxDailyRiskPct > 0 && data.maxDailyRiskPct <= 25.0)) &&
         (!('legalComplianceVerified' in data) || data.legalComplianceVerified is bool) &&
         (!('noTradeOnStaleData' in data) || data.noTradeOnStaleData is bool) &&
+        (!('privateOwnerTestingMode' in data) || data.privateOwnerTestingMode is bool) &&
+        (!('eventShieldEnabled' in data) || data.eventShieldEnabled is bool) &&
+        (!('eventShieldForcePause' in data) || data.eventShieldForcePause is bool) &&
+        (!('privacyPolicyReviewed' in data) || data.privacyPolicyReviewed is bool) &&
+        (!('termsReviewed' in data) || data.termsReviewed is bool) &&
+        (!('securityTested' in data) || data.securityTested is bool) &&
+        (!('lastScanAtIst' in data) || (data.lastScanAtIst is string && data.lastScanAtIst.size() <= 80)) &&
+        (!('instrumentsScannedCount' in data) || (data.instrumentsScannedCount is int && data.instrumentsScannedCount >= 0)) &&
+        (!('signalsGeneratedCount' in data) || (data.signalsGeneratedCount is int && data.signalsGeneratedCount >= 0)) &&
+        (!('rejectedSignalsCount' in data) || (data.rejectedSignalsCount is int && data.rejectedSignalsCount >= 0)) &&
         data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -221,6 +235,17 @@ service cloud.firestore {
         data.action is string && data.action.size() >= 1 && data.action.size() <= 100 &&
         data.targetPath is string && data.targetPath.size() <= 200 &&
         data.details is string && data.details.size() <= 1000 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidErrorLog(data) {
+      return data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 40 &&
+        data.errorCode is string && data.errorCode.size() >= 1 && data.errorCode.size() <= 80 &&
+        data.severity in ['ERROR', 'WARNING', 'CRITICAL'] &&
+        data.source is string && data.source.size() >= 1 && data.source.size() <= 60 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+        data.timestampIst is string && data.timestampIst.size() <= 60 &&
         data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
@@ -279,7 +304,7 @@ service cloud.firestore {
           incoming().userId == userId &&
           incoming().status == 'ACTIVE' &&
           incoming().keys().hasAll(['userId', 'symbol', 'stockName', 'exchange', 'segment', 'signalType', 'entryLow', 'entryHigh', 'stopLoss', 'target1', 'target2', 'target3', 'riskReward', 'confidenceScore', 'timeframe', 'status', 'trackingMode', 'generatedAtIst', 'expiresAtIst', 'marketDataTimestampIst', 'dataFreshness', 'technicalExplanation', 'riskDisclosure', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'symbol', 'stockName', 'exchange', 'segment', 'signalType', 'signalKind', 'optionType', 'strikePrice', 'expiryDateIst', 'entryLow', 'entryHigh', 'stopLoss', 'target1', 'target2', 'target3', 'riskReward', 'confidenceScore', 'timeframe', 'status', 'trackingMode', 'generatedAtIst', 'expiresAtIst', 'marketDataTimestampIst', 'dataFreshness', 'technicalExplanation', 'aiInterpretation', 'riskDisclosure', 'outcomePrice', 'outcomeTimestampIst', 'exitReason', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'symbol', 'stockName', 'exchange', 'segment', 'signalType', 'signalKind', 'optionType', 'strikePrice', 'expiryDateIst', 'entryLow', 'entryHigh', 'stopLoss', 'target1', 'target2', 'target3', 'riskReward', 'confidenceScore', 'timeframe', 'status', 'trackingMode', 'generatedAtIst', 'expiresAtIst', 'marketDataTimestampIst', 'dataFreshness', 'technicalExplanation', 'aiInterpretation', 'riskDisclosure', 'outcomePrice', 'outcomeTimestampIst', 'exitReason', 'plannedRiskPct', 'estimatedChargesPct', 'validationSummary', 'createdAt', 'updatedAt']) &&
           isValidSignalRecord(incoming());
         allow update: if isSignedIn() && isValidId(userId) && isValidId(recordId) &&
           isValidSignalRecord(incoming()) &&
@@ -368,18 +393,18 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(adminUid) && isSuperAdmin();
     }
 
-    // Global Super Admin configuration (no private API keys stored here)
+    // Global Super Admin / Owner Control Centre configuration (no private API keys stored here)
     match /system_config/{configId} {
       allow get: if isSignedIn() && isValidId(configId);
       allow list: if isSignedIn() && resource.data.configType != '';
       allow create: if isSignedIn() && isValidId(configId) && isSuperAdmin() &&
         incoming().keys().hasAll(['configType', 'providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'currencySessionHours', 'commoditySessionHours', 'updatedByUid', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['configType', 'providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'legalComplianceVerified', 'singleBestSignalOnly', 'maxRiskPerTradePct', 'noTradeOnStaleData', 'currencySessionHours', 'commoditySessionHours', 'signalEnginePaused', 'autoScanEnabled', 'indexOptionsAutoEnabled', 'minOptionVolume', 'minOptionOi', 'maxBidAskSpreadPct', 'preferredMoneyness', 'defaultSignalExpiryMin', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['configType', 'providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'legalComplianceVerified', 'singleBestSignalOnly', 'maxRiskPerTradePct', 'maxDailyRiskPct', 'noTradeOnStaleData', 'privateOwnerTestingMode', 'eventShieldEnabled', 'eventShieldForcePause', 'privacyPolicyReviewed', 'termsReviewed', 'securityTested', 'lastScanAtIst', 'instrumentsScannedCount', 'signalsGeneratedCount', 'rejectedSignalsCount', 'currencySessionHours', 'commoditySessionHours', 'signalEnginePaused', 'autoScanEnabled', 'indexOptionsAutoEnabled', 'minOptionVolume', 'minOptionOi', 'maxBidAskSpreadPct', 'preferredMoneyness', 'defaultSignalExpiryMin', 'updatedByUid', 'createdAt', 'updatedAt']) &&
         isValidSystemConfig(incoming());
       allow update: if isSignedIn() && isValidId(configId) && isSuperAdmin() &&
         isValidSystemConfig(incoming()) &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'legalComplianceVerified', 'singleBestSignalOnly', 'maxRiskPerTradePct', 'noTradeOnStaleData', 'currencySessionHours', 'commoditySessionHours', 'signalEnginePaused', 'autoScanEnabled', 'indexOptionsAutoEnabled', 'minOptionVolume', 'minOptionOi', 'maxBidAskSpreadPct', 'preferredMoneyness', 'defaultSignalExpiryMin', 'updatedByUid', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'legalComplianceVerified', 'singleBestSignalOnly', 'maxRiskPerTradePct', 'maxDailyRiskPct', 'noTradeOnStaleData', 'privateOwnerTestingMode', 'eventShieldEnabled', 'eventShieldForcePause', 'privacyPolicyReviewed', 'termsReviewed', 'securityTested', 'lastScanAtIst', 'instrumentsScannedCount', 'signalsGeneratedCount', 'rejectedSignalsCount', 'currencySessionHours', 'commoditySessionHours', 'signalEnginePaused', 'autoScanEnabled', 'indexOptionsAutoEnabled', 'minOptionVolume', 'minOptionOi', 'maxBidAskSpreadPct', 'preferredMoneyness', 'defaultSignalExpiryMin', 'updatedByUid', 'updatedAt']);
       allow delete: if false;
     }
 
@@ -392,6 +417,18 @@ service cloud.firestore {
         incoming().keys().hasAll(['actorUid', 'actorEmail', 'category', 'action', 'targetPath', 'details', 'createdAt']) &&
         incoming().keys().hasOnly(['actorUid', 'actorEmail', 'category', 'action', 'targetPath', 'details', 'createdAt']) &&
         isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+
+    // Immutable Signal Validation & Provider Error Logs (Owner Control Centre)
+    match /error_logs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && isSuperAdmin();
+      allow list: if isBootstrappedSuperAdmin() && resource.data.severity != '';
+      allow create: if isSignedIn() && isValidId(logId) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().keys().hasAll(['actorUid', 'symbol', 'errorCode', 'severity', 'source', 'message', 'timestampIst', 'createdAt']) &&
+        incoming().keys().hasOnly(['actorUid', 'symbol', 'errorCode', 'severity', 'source', 'message', 'timestampIst', 'createdAt']) &&
+        isValidErrorLog(incoming());
       allow update, delete: if false;
     }
   }

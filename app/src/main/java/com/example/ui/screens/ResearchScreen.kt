@@ -1,0 +1,353 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CandlestickChart
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.analysis.AutomaticSignalEngine
+import com.example.domain.model.OptionContractType
+import com.example.domain.model.TradingSignal
+import com.example.ui.components.SignalBadge
+import com.example.ui.theme.LocalSignaloraColors
+import com.example.ui.theme.SignaloraMonoSmall
+import com.example.ui.viewmodel.SignaloraViewModel
+import com.example.ui.viewmodel.UiState
+import java.util.Locale
+
+@Composable
+fun ResearchScreen(
+    viewModel: SignaloraViewModel,
+    onOpenSymbol: (String) -> Unit,
+    onOpenOptionChain: () -> Unit
+) {
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val autoScanOutcome by viewModel.autoScanOutcome.collectAsStateWithLifecycle()
+    val autoSignals by viewModel.autoStockSignals.collectAsStateWithLifecycle()
+    val nextBestOption by viewModel.nextBestOptionInsight.collectAsStateWithLifecycle()
+    val twelvePointExplanation by viewModel.twelvePointOptionExplanation.collectAsStateWithLifecycle()
+    val isExplainingOptionAi by viewModel.isExplainingOptionAi.collectAsStateWithLifecycle()
+    val aiExplanation by viewModel.aiSignalExplanation.collectAsStateWithLifecycle()
+    val historyState by viewModel.signalHistoryState.collectAsStateWithLifecycle()
+    val lastAutoScanIst by viewModel.lastAutoScanIst.collectAsStateWithLifecycle()
+    val ext = LocalSignaloraColors.current
+
+    val bestEquitySignal = remember(autoScanOutcome, autoSignals) {
+        val primary = autoScanOutcome.bestOpportunity ?: autoSignals.firstOrNull()
+        primary?.takeIf { it.optionType == OptionContractType.NONE }
+    }
+    val bestDerivativeSignal = remember(nextBestOption, autoScanOutcome, autoSignals) {
+        nextBestOption.validatedSignal
+            ?: (autoScanOutcome.bestOpportunity ?: autoSignals.firstOrNull())?.takeIf { it.optionType != OptionContractType.NONE }
+    }
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("RESEARCH • SINGLE BEST PICK", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(lastAutoScanIst, style = MaterialTheme.typography.labelSmall, color = ext.electricBlue)
+                }
+                IconButton(onClick = { viewModel.refreshMarketData() }) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Rescan NSE and BSE")
+                }
+            }
+
+            TabRow(selectedTabIndex = selectedTab) {
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Equity") })
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Derivative") })
+                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Closed") })
+            }
+
+            when (selectedTab) {
+                0 -> LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        if (bestEquitySignal != null) {
+                            SingleBestRecommendationCard(
+                                categoryTitle = "SINGLE BEST EQUITY RESEARCH PICK",
+                                signal = bestEquitySignal,
+                                aiExplanationState = aiExplanation,
+                                onExplainWithAi = { viewModel.explainSpecificSignalWithAi(bestEquitySignal) },
+                                onSaveRecord = { viewModel.recordSignalManually(bestEquitySignal) },
+                                onOpenChart = { onOpenSymbol(bestEquitySignal.instrument.symbol) }
+                            )
+                        } else {
+                            NoTradeResearchCard(
+                                title = AutomaticSignalEngine.EXACT_NO_TRADE_MESSAGE,
+                                reason = autoScanOutcome.noTradeReason
+                                    ?: "No NSE/BSE Equity setup currently passes all 16 AI Risk Guardian checks.",
+                                isError = autoScanOutcome.isAutoPausedByProtection
+                            )
+                        }
+                    }
+                }
+
+                1 -> LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        if (bestDerivativeSignal != null) {
+                            SingleBestRecommendationCard(
+                                categoryTitle = "SINGLE BEST INDEX OPTION RESEARCH PICK",
+                                signal = bestDerivativeSignal,
+                                aiExplanationState = aiExplanation,
+                                onExplainWithAi = { viewModel.explainSpecificSignalWithAi(bestDerivativeSignal) },
+                                onSaveRecord = { viewModel.recordSignalManually(bestDerivativeSignal) },
+                                onOpenChart = { onOpenSymbol(bestDerivativeSignal.instrument.symbol) }
+                            )
+                        } else {
+                            NoTradeResearchCard(
+                                title = AutomaticSignalEngine.EXACT_NO_TRADE_MESSAGE,
+                                reason = nextBestOption.statusReason,
+                                isError = nextBestOption.status.name.contains("ERROR") || nextBestOption.status.name.contains("REJECTED")
+                            )
+                        }
+                    }
+                    item {
+                        OutlinedButton(
+                            onClick = onOpenOptionChain,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.CandlestickChart, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open Full Option Chain (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX)")
+                        }
+                    }
+                    item {
+                        TwelvePointOptionExplanationCard(
+                            explanation = twelvePointExplanation,
+                            isLoadingAi = isExplainingOptionAi,
+                            onRefreshAiNarrative = { viewModel.explainNextBestOptionWithAi() }
+                        )
+                    }
+                }
+
+                else -> {
+                    when (val state = historyState) {
+                        is UiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                        is UiState.Error -> Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                            Text(state.message, color = MaterialTheme.colorScheme.error)
+                        }
+                        is UiState.Success -> {
+                            val closed = remember(state.data) {
+                                state.data.filter { it.statusEnum().isTerminal() }
+                            }
+                            if (closed.isEmpty()) {
+                                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "No closed signals yet. Completed Target hits, Stop-Loss hits, Exits, and Expired signals remain permanently archived here.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                val wins = closed.count { it.statusEnum().isSuccessOutcome() }
+                                val losses = closed.count { it.statusEnum().name == "STOP_LOSS_HIT" }
+                                LazyColumn(
+                                    contentPadding = PaddingValues(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    item {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "CLOSED RESEARCH ARCHIVE (${closed.size} Total • $wins Target Hits • $losses Stop-Loss Hits • Losses are never deleted)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(10.dp)
+                                            )
+                                        }
+                                    }
+                                    items(closed, key = { it.id }) { rec ->
+                                        val st = rec.statusEnum()
+                                        Card(
+                                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(12.dp))
+                                        ) {
+                                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                    Text("${rec.symbol} • ${rec.timeframe} • ${st.label}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                                    SignalBadge(rec.signalTypeEnum())
+                                                }
+                                                Text("Entry ₹${rec.entryLow}-${rec.entryHigh} | SL ₹${rec.stopLoss} | T1 ₹${rec.target1} | R:R 1:${rec.riskReward}", style = SignaloraMonoSmall)
+                                                Text("Generated: ${rec.generatedAtIst} • Closed: ${rec.outcomeTimestampIst ?: rec.expiresAtIst}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                rec.outcomePrice?.let { op ->
+                                                    Text(
+                                                        text = "Outcome Price: ₹${String.format(Locale.US, "%.2f", op)} ${rec.exitReason ?: ""}",
+                                                        style = SignaloraMonoSmall,
+                                                        color = if (st.isSuccessOutcome()) ext.buy else ext.sell
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SingleBestRecommendationCard(
+    categoryTitle: String,
+    signal: TradingSignal,
+    aiExplanationState: UiState<String>,
+    onExplainWithAi: () -> Unit,
+    onSaveRecord: () -> Unit,
+    onOpenChart: () -> Unit
+) {
+    val ext = LocalSignaloraColors.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.5.dp, ext.royalIndigo.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .testTag("research_single_best_card")
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(categoryTitle, style = MaterialTheme.typography.labelSmall, color = ext.electricBlue, fontWeight = FontWeight.Bold)
+                    Text(signal.actionHeadline(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("${signal.instrument.name} • ${signal.instrument.exchange.name} • ${signal.instrument.segment.displayName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                SignalBadge(signal.signalType)
+            }
+
+            if (signal.strikePrice != null && signal.expiryDateIst != null) {
+                Text("Contract: ${signal.strikePrice.toInt()} ${signal.optionType.label} (${signal.moneyness?.label ?: "ATM"}) • Expiry ${signal.expiryDateIst}", style = SignaloraMonoSmall, fontWeight = FontWeight.Bold)
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Entry Zone: ₹${signal.entryLow} – ₹${signal.entryHigh}", style = SignaloraMonoSmall, fontWeight = FontWeight.Bold)
+                    Text("Stop-Loss: ₹${signal.stopLoss}", style = SignaloraMonoSmall, color = ext.sell, fontWeight = FontWeight.Bold)
+                    Text("Target 1: ₹${signal.target1}  •  Target 2: ₹${signal.target2}  •  Target 3: ₹${signal.target3}", style = SignaloraMonoSmall, color = ext.buy, fontWeight = FontWeight.Bold)
+                    Text("Risk / Reward: 1:${signal.riskReward}  |  Confidence: ${signal.confidenceScore}%", style = SignaloraMonoSmall, color = ext.electricBlue)
+                    Text("Timeframe: ${signal.timeframe.label}  |  Valid Until: ${signal.expiresAtIst}", style = SignaloraMonoSmall)
+                }
+            }
+
+            Text("AI & TECHNICAL EXPLANATION", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue, fontWeight = FontWeight.Bold)
+            Text(signal.technicalExplanation, style = MaterialTheme.typography.bodySmall)
+            signal.aiInterpretation?.let { interp ->
+                Text(interp, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = onExplainWithAi, shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("AI Explain")
+                }
+                OutlinedButton(onClick = onSaveRecord, shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
+                    Text("Paper Track")
+                }
+                OutlinedButton(onClick = onOpenChart, shape = RoundedCornerShape(10.dp)) {
+                    Text("Chart")
+                }
+            }
+
+            when (aiExplanationState) {
+                is UiState.Loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.height(16.dp).width(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Generating Gemini research breakdown...", style = MaterialTheme.typography.bodySmall)
+                }
+                is UiState.Success -> if (aiExplanationState.data.isNotBlank()) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp)) {
+                        Text(aiExplanationState.data, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
+                    }
+                }
+                is UiState.Error -> Text(aiExplanationState.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+
+            Text(signal.riskDisclosure, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun NoTradeResearchCard(
+    title: String,
+    reason: String,
+    isError: Boolean
+) {
+    val ext = LocalSignaloraColors.current
+    Surface(
+        color = if (isError) ext.sellContainer else ext.warningContainer,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().testTag("research_no_trade_card")
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (isError) ext.sell else ext.warning,
+                fontWeight = FontWeight.Bold
+            )
+            Text(reason, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}

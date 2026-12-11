@@ -166,6 +166,21 @@
         "yearlyPriceInr": { "type": "integer" },
         "premiumPriceInr": { "type": "integer" },
         "sebiApprovalActive": { "type": "boolean" },
+        "legalComplianceVerified": { "type": "boolean" },
+        "singleBestSignalOnly": { "type": "boolean" },
+        "maxRiskPerTradePct": { "type": "number" },
+        "maxDailyRiskPct": { "type": "number" },
+        "noTradeOnStaleData": { "type": "boolean" },
+        "privateOwnerTestingMode": { "type": "boolean" },
+        "eventShieldEnabled": { "type": "boolean" },
+        "eventShieldForcePause": { "type": "boolean" },
+        "privacyPolicyReviewed": { "type": "boolean" },
+        "termsReviewed": { "type": "boolean" },
+        "securityTested": { "type": "boolean" },
+        "lastScanAtIst": { "type": "string" },
+        "instrumentsScannedCount": { "type": "integer" },
+        "signalsGeneratedCount": { "type": "integer" },
+        "rejectedSignalsCount": { "type": "integer" },
         "currencySessionHours": { "type": "string" },
         "commoditySessionHours": { "type": "string" },
         "updatedByUid": { "type": "string" },
@@ -188,6 +203,22 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["actorUid", "actorEmail", "category", "action", "targetPath", "details", "createdAt"]
+    },
+    "ErrorLog": {
+      "title": "ErrorLog",
+      "description": "Immutable signal validation and market data error log for the Owner Control Centre.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "symbol": { "type": "string" },
+        "errorCode": { "type": "string" },
+        "severity": { "type": "string", "enum": ["ERROR", "WARNING", "CRITICAL"] },
+        "source": { "type": "string" },
+        "message": { "type": "string" },
+        "timestampIst": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "symbol", "errorCode", "severity", "source", "message", "timestampIst", "createdAt"]
     }
   },
   "firestore": {
@@ -226,6 +257,10 @@
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Immutable security audit trail"
+    },
+    "/error_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ErrorLog" },
+      "description": "Immutable signal validation and data error logs"
     }
   }
 }

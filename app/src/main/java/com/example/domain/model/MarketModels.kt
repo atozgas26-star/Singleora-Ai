@@ -328,7 +328,17 @@ data class IndexOptionEvaluation(
     val validatedSignal: TradingSignal?,
     val spotBiasSummary: String,
     val rejectionOrDemoReason: String?,
-    val isLiveContractValidated: Boolean
+    val isLiveContractValidated: Boolean,
+    val selectedVolume: Long? = null,
+    val selectedOi: Long? = null,
+    val selectedChangeInOi: Long? = null,
+    val selectedIv: Double? = null,
+    val selectedPcr: Double? = null,
+    val selectedSpreadPct: Double? = null,
+    val supportLevel: Double? = null,
+    val resistanceLevel: Double? = null,
+    val contractScore: Double = 0.0,
+    val detectedErrors: List<DetectedSignalError> = emptyList()
 )
 
 data class ProviderTelemetry(
@@ -359,4 +369,138 @@ data class AutomaticScanOutcome(
     val isAutoPausedByProtection: Boolean,
     val isLegalGatePending: Boolean
 )
+
+enum class DashboardOptionStatus(val label: String) {
+    SCANNING("SCANNING"),
+    VALIDATING("VALIDATING"),
+    SIGNAL_READY("SIGNAL READY"),
+    NO_TRADE("NO TRADE"),
+    DATA_ERROR("DATA ERROR"),
+    RISK_REJECTED("RISK REJECTED"),
+    MARKET_CLOSED("MARKET CLOSED")
+}
+
+enum class ValidationErrorCode(val code: String, val title: String) {
+    MISSING_DATA("MISSING_DATA", "Missing Market / Spot Data"),
+    STALE_OPTION_CHAIN("STALE_OPTION_CHAIN", "Stale or Missing Option Chain"),
+    INCORRECT_STRIKE("INCORRECT_STRIKE", "Incorrect Strike Step or Distance"),
+    INCORRECT_EXPIRY("INCORRECT_EXPIRY", "Incorrect / Unaligned Expiry"),
+    WRONG_CE_PE_DIRECTION("WRONG_CE_PE_DIRECTION", "Wrong CE/PE vs Spot Trend"),
+    INVALID_ENTRY_PRICE("INVALID_ENTRY_PRICE", "Invalid Entry Range"),
+    INCORRECT_STOP_LOSS("INCORRECT_STOP_LOSS", "Incorrect Stop-Loss Placement"),
+    UNREALISTIC_TARGETS("UNREALISTIC_TARGETS", "Unrealistic Target Projection"),
+    POOR_RISK_REWARD("POOR_RISK_REWARD", "Poor Risk/Reward Ratio"),
+    LOW_LIQUIDITY("LOW_LIQUIDITY", "Low Volume or Open Interest"),
+    EXCESSIVE_BID_ASK_SPREAD("EXCESSIVE_BID_ASK_SPREAD", "Excessive Bid/Ask Spread"),
+    CONFLICTING_INDICATORS("CONFLICTING_INDICATORS", "Conflicting Technical Indicators"),
+    DUPLICATE_SIGNAL("DUPLICATE_SIGNAL", "Duplicate Active Signal Blocked"),
+    EXPIRED_CONTRACT("EXPIRED_CONTRACT", "Expired Contract / Timestamp"),
+    EXCHANGE_HOLIDAY_OR_CLOSED("EXCHANGE_HOLIDAY_OR_CLOSED", "Exchange Closed / Holiday"),
+    INCORRECT_IST_TIMESTAMP("INCORRECT_IST_TIMESTAMP", "Invalid or Future IST Timestamp"),
+    HIGH_VOLATILITY("HIGH_VOLATILITY", "Excessive Volatility / VIX Spike"),
+    POOR_ENTRY_QUALITY("POOR_ENTRY_QUALITY", "Poor Entry Extension vs VWAP/EMA"),
+    EVENT_SHIELD_PAUSED("EVENT_SHIELD_PAUSED", "News & Event Shield Risk Pause"),
+    DAILY_RISK_CAP_REACHED("DAILY_RISK_CAP_REACHED", "Daily Cumulative Risk Cap Reached"),
+    MTF_CONFLICT("MTF_CONFLICT", "Multi-Timeframe Trend Conflict")
+}
+
+data class DetectedSignalError(
+    val symbol: String,
+    val code: ValidationErrorCode,
+    val severity: String,
+    val message: String,
+    val timestampIst: String
+)
+
+data class GuardianAuditReport(
+    val passed: Boolean,
+    val checksPassedCount: Int,
+    val checksTotalCount: Int,
+    val summary: String,
+    val detectedErrors: List<DetectedSignalError>
+)
+
+data class NextBestOptionInsight(
+    val status: DashboardOptionStatus,
+    val indexName: String,
+    val optionType: OptionContractType,
+    val strikePrice: Double?,
+    val expiryDateIst: String,
+    val entryLow: Double?,
+    val entryHigh: Double?,
+    val stopLoss: Double?,
+    val target1: Double?,
+    val target2: Double?,
+    val target3: Double?,
+    val riskReward: Double?,
+    val confidenceScore: Int,
+    val validityIst: String,
+    val creationTimeIst: String,
+    val marketDataTimestampIst: String,
+    val statusReason: String,
+    val validatedSignal: TradingSignal?,
+    val selectedEvaluation: IndexOptionEvaluation?
+)
+
+enum class NewsEventRiskLevel(val label: String) {
+    NORMAL("NORMAL — NO MAJOR EVENT BLOCK"),
+    ELEVATED("ELEVATED — TIGHTENED FILTERS"),
+    HIGH_PAUSE("HIGH EVENT RISK — NEW SIGNALS PAUSED")
+}
+
+data class NewsEventItem(
+    val id: String,
+    val title: String,
+    val source: String,
+    val category: String,
+    val severity: NewsEventRiskLevel,
+    val timestampIst: String,
+    val summary: String,
+    val isLiveFeedVerified: Boolean
+)
+
+data class EventShieldStatus(
+    val riskLevel: NewsEventRiskLevel,
+    val isPausedForNewSignals: Boolean,
+    val summary: String,
+    val feedStatusLabel: String,
+    val activeEvents: List<NewsEventItem>,
+    val evaluatedAtIst: String
+)
+
+data class DailyRiskStatus(
+    val userCapitalInr: Double,
+    val maxRiskPerSignalPct: Double,
+    val maxDailyRiskPct: Double,
+    val maxRiskPerSignalInr: Double,
+    val maxDailyRiskInr: Double,
+    val usedDailyRiskPct: Double,
+    val usedDailyRiskInr: Double,
+    val remainingDailyRiskPct: Double,
+    val signalsTakenTodayCount: Int,
+    val stopLossHitsTodayCount: Int,
+    val isDailyCapReached: Boolean,
+    val safeguardNotice: String
+)
+
+enum class ExplanationLayer(val label: String) {
+    VERIFIED_DATA("Verified Market Data"),
+    MATHEMATICS("Mathematical Calculation"),
+    AI_INTERPRETATION("AI Interpretation")
+}
+
+data class ExplanationPoint(
+    val number: Int,
+    val title: String,
+    val layer: ExplanationLayer,
+    val detail: String
+)
+
+data class TwelvePointOptionExplanation(
+    val contractTitle: String,
+    val dataStatusBanner: String,
+    val points: List<ExplanationPoint>,
+    val generatedAtIst: String
+)
+
 

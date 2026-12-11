@@ -211,6 +211,43 @@ class SignaloraAiRepository {
         }
     }
 
+    suspend fun explainOptionSignal(
+        insight: com.example.domain.model.NextBestOptionInsight,
+        evaluation: com.example.domain.model.IndexOptionEvaluation?,
+        shield: com.example.domain.model.EventShieldStatus?
+    ): Result<String> {
+        return try {
+            val prompt = """
+                Provide a crisp, simple-language 4-sentence trader interpretation of this Indian Index Option scan in IST.
+                Strictly use ONLY the verified data below. Never invent missing values—say DATA UNAVAILABLE if absent. Never promise profits.
+                Index: ${insight.indexName} | Option: ${insight.optionType.label} | Strike: ${insight.strikePrice ?: "DATA UNAVAILABLE"}
+                Status: ${insight.status.label} | Reason: ${insight.statusReason}
+                Expiry: ${insight.expiryDateIst} | Spot: ${evaluation?.spotPrice ?: "DATA UNAVAILABLE"} | PCR: ${evaluation?.selectedPcr ?: "DATA UNAVAILABLE"}
+                OI: ${evaluation?.selectedOi ?: "DATA UNAVAILABLE"} | ChgOI: ${evaluation?.selectedChangeInOi ?: "DATA UNAVAILABLE"} | Vol: ${evaluation?.selectedVolume ?: "DATA UNAVAILABLE"} | IV: ${evaluation?.selectedIv ?: "DATA UNAVAILABLE"} | Spread%: ${evaluation?.selectedSpreadPct ?: "DATA UNAVAILABLE"}
+                Entry: ${insight.entryLow ?: "DATA UNAVAILABLE"} - ${insight.entryHigh ?: "DATA UNAVAILABLE"} | SL: ${insight.stopLoss ?: "DATA UNAVAILABLE"} | T1: ${insight.target1 ?: "DATA UNAVAILABLE"} | R:R: ${insight.riskReward ?: "DATA UNAVAILABLE"}
+                Event Shield: ${shield?.riskLevel?.label ?: "NORMAL"} (${shield?.summary ?: ""})
+            """.trimIndent()
+
+            val responseText = runWithFallback { model ->
+                val sb = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    sb.append(chunk.text.orEmpty())
+                }
+                sb.toString()
+            }
+            if (responseText.isBlank()) {
+                Result.failure(IllegalStateException("AI model returned empty option explanation."))
+            } else {
+                Result.success(responseText)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "explainOptionSignal failed", e)
+            Result.failure(e)
+        }
+    }
+
     /**
      * Generates a visual market briefing or chart graphic using gemini-nano-banana-3
      * with user-selected 1K / 2K / 4K resolution and aspect ratio.

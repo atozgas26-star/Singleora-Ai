@@ -31,6 +31,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -51,6 +52,7 @@ import com.example.domain.model.UserRole
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.LocalSignaloraColors
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SignaloraMonoSmall
 import com.example.ui.viewmodel.SignaloraViewModel
 import com.example.ui.viewmodel.UiState
 
@@ -63,6 +65,7 @@ fun ProfileScreen(
     val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val localPrefs by viewModel.localPreferences.collectAsStateWithLifecycle()
     val systemConfig by viewModel.systemConfig.collectAsStateWithLifecycle()
+    val dailyRisk by viewModel.dailyRiskStatus.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
 
     val profile = (profileState as? UiState.Success)?.data
@@ -72,8 +75,14 @@ fun ProfileScreen(
 
     var showLegalDialog by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var capitalInput by remember(localPrefs.userCapitalInr) { mutableStateOf(localPrefs.userCapitalInr.toLong().toString()) }
 
-    val legalGateReady = systemConfig.legalComplianceVerified && systemConfig.sebiApprovalActive
+    val legalGateReady = systemConfig.legalComplianceVerified &&
+        systemConfig.sebiApprovalActive &&
+        systemConfig.privacyPolicyReviewed &&
+        systemConfig.termsReviewed &&
+        systemConfig.securityTested &&
+        !systemConfig.privateOwnerTestingMode
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -112,7 +121,42 @@ fun ProfileScreen(
                     ) {
                         Icon(Icons.Default.AdminPanelSettings, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Open Super Admin & Compliance Control")
+                        Text("Open Owner Control Centre")
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(16.dp))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("PERSONAL CAPITAL RISK CALCULATOR (NO GUARANTEE)", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = capitalInput,
+                                onValueChange = { capitalInput = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Trading Capital (INR)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("capital_inr_input")
+                            )
+                            Button(onClick = {
+                                val parsed = capitalInput.toDoubleOrNull() ?: 100_000.0
+                                viewModel.setUserCapitalInr(parsed)
+                            }) { Text("Save") }
+                        }
+                        Text(
+                            text = "Max Per-Signal Risk (${dailyRisk.maxRiskPerSignalPct}%): ₹${dailyRisk.maxRiskPerSignalInr} | Max Daily Risk (${dailyRisk.maxDailyRiskPct}%): ₹${dailyRisk.maxDailyRiskInr}",
+                            style = SignaloraMonoSmall,
+                            color = ext.buy
+                        )
+                        Text(
+                            text = "Used for risk protection caps only—never calculates guaranteed profits.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -158,7 +202,7 @@ fun ProfileScreen(
                             style = MaterialTheme.typography.bodySmall
                         )
                         Text(
-                            text = "• Capital Protection: ${if (systemConfig.singleBestSignalOnly) "1 best validated opportunity at a time" else "Multi-signal cap active"}, strict stop-loss (${systemConfig.maxRiskPerTradePct}% risk band), automatic NO TRADE when unsuitable, and zero martingale or loss-recovery.",
+                            text = "• Capital Protection: ${if (systemConfig.singleBestSignalOnly) "1 best validated opportunity at a time" else "Multi-signal cap active"}, strict stop-loss (${systemConfig.maxRiskPerTradePct}% per signal / ${systemConfig.maxDailyRiskPct}% daily cap), automatic NO TRADE when unsuitable, and zero martingale or loss-recovery.",
                             style = MaterialTheme.typography.bodySmall
                         )
                         Text(

@@ -7,6 +7,17 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+data class CategoryPerformanceStats(
+    val key: String,
+    val total: Int,
+    val wins: Int,
+    val losses: Int,
+    val activeOrOther: Int,
+    val winRatePercent: Double,
+    val targetHitRatePercent: Double,
+    val avgRiskReward: Double
+)
+
 data class PerformanceReport(
     val trackingMode: TrackingMode?,
     val totalSignals: Int,
@@ -25,7 +36,10 @@ data class PerformanceReport(
     val breakdownBySegment: Map<String, Int>,
     val breakdownByIndexOrSymbol: Map<String, Int>,
     val breakdownByTimeframe: Map<String, Int>,
-    val breakdownByMonthIst: Map<String, Int>
+    val breakdownByMonthIst: Map<String, Int>,
+    val byInstrumentDetailed: List<CategoryPerformanceStats> = emptyList(),
+    val bySegmentDetailed: List<CategoryPerformanceStats> = emptyList(),
+    val byTimeframeDetailed: List<CategoryPerformanceStats> = emptyList()
 )
 
 /**
@@ -99,7 +113,8 @@ object PerformanceAnalyticsEngine {
                 }
                 else -> continue
             }
-            val netReturnPct = grossReturnPct - costAndSlippagePct
+            val charges = rec.estimatedChargesPct ?: costAndSlippagePct
+            val netReturnPct = grossReturnPct - charges
             pnlList.add(netReturnPct)
             equity *= (1.0 + netReturnPct / 100.0)
             peak = max(peak, equity)
@@ -111,7 +126,6 @@ object PerformanceAnalyticsEngine {
         val avgMove = if (trackedMoveList.isNotEmpty()) trackedMoveList.average() else 0.0
 
         val monthlyBreakdown = scoped.groupingBy { rec ->
-            // Format "dd MMM yyyy, HH:mm IST" -> "MMM yyyy"
             val parts = rec.generatedAtIst.trim().split(" ")
             if (parts.size >= 3) "${parts[1]} ${parts[2].trimEnd(',')}" else "Unknown"
         }.eachCount()
@@ -134,8 +148,34 @@ object PerformanceAnalyticsEngine {
             breakdownBySegment = scoped.groupingBy { it.segment }.eachCount(),
             breakdownByIndexOrSymbol = scoped.groupingBy { it.symbol }.eachCount(),
             breakdownByTimeframe = scoped.groupingBy { it.timeframe }.eachCount(),
-            breakdownByMonthIst = monthlyBreakdown
+            breakdownByMonthIst = monthlyBreakdown,
+            byInstrumentDetailed = buildGroupStats(scoped) { it.symbol },
+            bySegmentDetailed = buildGroupStats(scoped) { it.segment },
+            byTimeframeDetailed = buildGroupStats(scoped) { it.timeframe }
         )
+    }
+
+    private fun buildGroupStats(
+        records: List<SignalRecordDoc>,
+        selector: (SignalRecordDoc) -> String
+    ): List<CategoryPerformanceStats> {
+        return records.groupBy(selector).entries
+            .map { (key, list) ->
+                val w = list.count { it.statusEnum().isSuccessOutcome() }
+                val l = list.count { it.statusEnum() == SignalStatus.STOP_LOSS_HIT }
+                val closed = w + l
+                CategoryPerformanceStats(
+                    key = key.ifBlank { "Unknown" },
+                    total = list.size,
+                    wins = w,
+                    losses = l,
+                    activeOrOther = list.size - closed,
+                    winRatePercent = round2(if (closed > 0) (w.toDouble() / closed) * 100.0 else 0.0),
+                    targetHitRatePercent = round2(if (list.isNotEmpty()) (w.toDouble() / list.size) * 100.0 else 0.0),
+                    avgRiskReward = round2(if (list.isNotEmpty()) list.map { it.riskReward }.average() else 0.0)
+                )
+            }
+            .sortedByDescending { it.total }
     }
 
     private fun round2(v: Double): Double = (v * 100.0).roundToInt() / 100.0

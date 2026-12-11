@@ -14,6 +14,8 @@ import com.example.data.market.IndianMarketCatalog
 import com.example.data.market.MarketDataProvider
 import com.example.domain.analysis.AutomaticExitUpdate
 import com.example.domain.analysis.AutomaticSignalEngine
+import com.example.domain.analysis.NewsEventShieldEngine
+import com.example.domain.analysis.OptionSignalExplainer
 import com.example.domain.analysis.PerformanceAnalyticsEngine
 import com.example.domain.analysis.PerformanceReport
 import com.example.domain.analysis.SignalGeneratorEngine
@@ -23,30 +25,43 @@ import com.example.domain.model.AlertItemDoc
 import com.example.domain.model.AuditLogDoc
 import com.example.domain.model.AutomaticScanOutcome
 import com.example.domain.model.AutomaticScanStatus
+import com.example.domain.model.DailyRiskStatus
+import com.example.domain.model.DashboardOptionStatus
+import com.example.domain.model.DetectedSignalError
+import com.example.domain.model.ErrorLogDoc
+import com.example.domain.model.EventShieldStatus
 import com.example.domain.model.Exchange
 import com.example.domain.model.FuturesContract
 import com.example.domain.model.IndexOptionEvaluation
 import com.example.domain.model.MarketQuote
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.MarketStatus
+import com.example.domain.model.NextBestOptionInsight
 import com.example.domain.model.OptionChainSnapshot
+import com.example.domain.model.OptionContractType
 import com.example.domain.model.ProviderTelemetry
 import com.example.domain.model.PublishedSignalDoc
 import com.example.domain.model.ScannerPreset
 import com.example.domain.model.ScannerResult
 import com.example.domain.model.SignalRecordDoc
 import com.example.domain.model.SignalStatus
+import com.example.domain.model.SignalType
 import com.example.domain.model.StrikeMoneyness
 import com.example.domain.model.SystemConfigDoc
 import com.example.domain.model.TechnicalIndicators
 import com.example.domain.model.Timeframe
 import com.example.domain.model.TrackingMode
 import com.example.domain.model.TradingSignal
+import com.example.domain.model.TwelvePointOptionExplanation
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
 import com.example.domain.model.WatchlistDoc
 import com.example.domain.time.IndianMarketClock
+import com.example.notifications.SignalAlertChannel
+import com.example.notifications.SignalNotificationDispatcher
 import com.example.ui.theme.AppThemeMode
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -59,10 +74,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -98,7 +115,8 @@ class SignaloraViewModel(
     private val repository: SignaloraRepository,
     private val marketDataProvider: MarketDataProvider,
     private val aiRepository: SignaloraAiRepository,
-    private val prefsRepository: PreferencesRepository
+    private val prefsRepository: PreferencesRepository,
+    private val notificationDispatcher: SignalNotificationDispatcher? = null
 ) : ViewModel() {
 
     companion object {
@@ -181,6 +199,42 @@ class SignaloraViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
+    val errorLogsList: StateFlow<List<ErrorLogDoc>> = repository.observeErrorLogs()
+        .catch { err ->
+            val fs = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+            if (fs == null && err is CancellationException) throw err
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val isOwnerVerified: StateFlow<Boolean> = userProfileState
+        .map { state ->
+            val profile = (state as? UiState.Success)?.data
+            val authUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            val email = profile?.email ?: authUser?.email
+            val verified = authUser?.isEmailVerified ?: true
+            verified && email.equals(SignaloraRepository.BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ignoreCase = true)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), false)
+
+    val dailyRiskStatus: StateFlow<DailyRiskStatus> = combine(
+        signalHistoryState,
+        localPreferences,
+        systemConfig
+    ) { histState, prefs, cfg ->
+        val records = (histState as? UiState.Success)?.data.orEmpty()
+        AutomaticSignalEngine.computeDailyRiskStatus(
+            records = records,
+            userCapitalInr = prefs.userCapitalInr,
+            maxRiskPerSignalPct = cfg.maxRiskPerTradePct,
+            maxDailyRiskPct = cfg.maxDailyRiskPct
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        AutomaticSignalEngine.computeDailyRiskStatus(emptyList())
+    )
+
     // Market Data & Automatic Signal Engine State
     private val _marketQuotes = MutableStateFlow<List<MarketQuote>>(emptyList())
     val marketQuotes: StateFlow<List<MarketQuote>> = _marketQuotes.asStateFlow()
@@ -214,6 +268,32 @@ class SignaloraViewModel(
 
     private val _allOptionChains = MutableStateFlow<Map<String, OptionChainSnapshot>>(emptyMap())
     val allOptionChains: StateFlow<Map<String, OptionChainSnapshot>> = _allOptionChains.asStateFlow()
+
+    private val _eventShieldStatus = MutableStateFlow(NewsEventShieldEngine.evaluateEventRisk(emptyList()))
+    val eventShieldStatus: StateFlow<EventShieldStatus> = _eventShieldStatus.asStateFlow()
+
+    private val _nextBestOptionInsight = MutableStateFlow(
+        AutomaticSignalEngine.buildNextBestOptionInsight(emptyList(), isScanning = true)
+    )
+    val nextBestOptionInsight: StateFlow<NextBestOptionInsight> = _nextBestOptionInsight.asStateFlow()
+
+    private val _lastDetectedErrors = MutableStateFlow<List<DetectedSignalError>>(emptyList())
+    val lastDetectedErrors: StateFlow<List<DetectedSignalError>> = _lastDetectedErrors.asStateFlow()
+
+    private val _twelvePointOptionExplanation = MutableStateFlow(
+        OptionSignalExplainer.buildTwelvePointExplanation(
+            insight = _nextBestOptionInsight.value,
+            evaluation = null,
+            spotQuote = null,
+            eventShieldStatus = _eventShieldStatus.value
+        )
+    )
+    val twelvePointOptionExplanation: StateFlow<TwelvePointOptionExplanation> = _twelvePointOptionExplanation.asStateFlow()
+
+    private val _isExplainingOptionAi = MutableStateFlow(false)
+    val isExplainingOptionAi: StateFlow<Boolean> = _isExplainingOptionAi.asStateFlow()
+
+    private val _lastOptionAiNarrative = MutableStateFlow<String?>(null)
 
     private val _lastAutoScanIst = MutableStateFlow("Starting automatic scanner...")
     val lastAutoScanIst: StateFlow<String> = _lastAutoScanIst.asStateFlow()
@@ -295,6 +375,11 @@ class SignaloraViewModel(
 
     private val processedOutcomeKeys = mutableSetOf<String>()
     private val persistedAutoSignalKeys = mutableSetOf<String>()
+    private val loggedErrorKeys = mutableSetOf<String>()
+    private val dispatchedNotificationKeys = mutableSetOf<String>()
+    private var cumulativeScanned = 0L
+    private var cumulativeGenerated = 0L
+    private var cumulativeRejected = 0L
 
     init {
         startIstClockLoop()
@@ -343,6 +428,10 @@ class SignaloraViewModel(
     fun refreshMarketData() {
         viewModelScope.launch {
             _isRefreshingMarket.value = true
+            _nextBestOptionInsight.value = AutomaticSignalEngine.buildNextBestOptionInsight(
+                evaluations = _indexOptionEvaluations.value,
+                isScanning = true
+            )
             try {
                 val quotes = marketDataProvider.fetchBatchQuotes(
                     IndianMarketCatalog.instruments,
@@ -368,6 +457,14 @@ class SignaloraViewModel(
         }
     }
 
+    private fun isCurrentUserOwner(): Boolean {
+        val profile = (userProfileState.value as? UiState.Success)?.data
+        val authUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        val email = profile?.email ?: authUser?.email
+        val verified = authUser?.isEmailVerified ?: true
+        return verified && email.equals(SignaloraRepository.BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ignoreCase = true)
+    }
+
     private suspend fun runAutomaticEngines(
         quotes: List<MarketQuote>,
         chainsMap: Map<String, OptionChainSnapshot>
@@ -376,6 +473,7 @@ class SignaloraViewModel(
         val now = System.currentTimeMillis()
         val nowIst = IndianMarketClock.formatIstShort(now)
         val todayPrefix = nowIst.substringBefore(",")
+        val prefs = localPreferences.value
 
         val currentRecords = (signalHistoryState.value as? UiState.Success)?.data.orEmpty()
         val activeRecords = currentRecords.filter { !it.statusEnum().isTerminal() }
@@ -384,6 +482,37 @@ class SignaloraViewModel(
             .filter { it.statusEnum() == SignalStatus.STOP_LOSS_HIT && it.generatedAtIst.startsWith(todayPrefix) }
             .map { it.symbol }
             .toSet()
+
+        // 0. News & Event Shield + Daily Loss Protection checks
+        val authorizedEvents = runCatching { marketDataProvider.fetchMarketEvents() }.getOrDefault(emptyList())
+        val indiaVix = chainsMap.values.firstNotNullOfOrNull { it.indiaVix }
+        val shield = NewsEventShieldEngine.evaluateEventRisk(
+            benchmarkQuotes = quotes.filter { it.instrument.isIndex },
+            indiaVix = indiaVix,
+            authorizedEvents = authorizedEvents,
+            eventShieldEnabled = cfg.eventShieldEnabled,
+            forcePauseByOwner = cfg.eventShieldForcePause,
+            providerMode = cfg.providerMode,
+            nowEpochMillis = now
+        )
+        _eventShieldStatus.value = shield
+
+        val dailyRisk = AutomaticSignalEngine.computeDailyRiskStatus(
+            records = currentRecords,
+            userCapitalInr = prefs.userCapitalInr,
+            maxRiskPerSignalPct = cfg.maxRiskPerTradePct,
+            maxDailyRiskPct = cfg.maxDailyRiskPct,
+            nowEpochMillis = now
+        )
+
+        val isOwner = isCurrentUserOwner()
+        val blockedByPrivateTesting = cfg.privateOwnerTestingMode && !isOwner
+        val releaseGateReady = cfg.legalComplianceVerified &&
+            cfg.sebiApprovalActive &&
+            cfg.privacyPolicyReviewed &&
+            cfg.termsReviewed &&
+            cfg.securityTested &&
+            cfg.providerMode == "LICENSED_PROXY"
 
         val indicatorsBySymbol = withContext(Dispatchers.Default) {
             quotes.mapNotNull { q ->
@@ -396,7 +525,7 @@ class SignaloraViewModel(
         // 1. Automatic Index Options CE/PE Scan (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX)
         val moneyness = enumValues<StrikeMoneyness>()
             .firstOrNull { it.name == cfg.preferredMoneyness } ?: StrikeMoneyness.ATM
-        val optionEvals = if (cfg.indexOptionsAutoEnabled && !cfg.signalEnginePaused) {
+        val optionEvals = if (cfg.indexOptionsAutoEnabled && !cfg.signalEnginePaused && !blockedByPrivateTesting) {
             withContext(Dispatchers.Default) {
                 IndianMarketCatalog.optionIndices.mapNotNull { idxSym ->
                     val q = quotes.firstOrNull { it.instrument.symbol == idxSym } ?: return@mapNotNull null
@@ -409,15 +538,26 @@ class SignaloraViewModel(
                         maxBidAskSpreadPct = cfg.maxBidAskSpreadPct,
                         minConfidenceThreshold = cfg.minConfidenceThreshold.toInt(),
                         minRiskReward = cfg.minRiskReward,
-                        nowEpochMillis = now
+                        nowEpochMillis = now,
+                        existingActiveSymbols = activeSymbols,
+                        enforceSessionGate = true
                     )
                 }
             }
         } else emptyList()
 
-        // 2. Capital-Protected Free Mode Scan (enforces 1 best validated opportunity, NO TRADE, anti-martingale, and Legal Compliance Gate)
-        val scanOutcome = if (cfg.autoScanEnabled || cfg.signalEnginePaused) {
-            withContext(Dispatchers.Default) {
+        // 2. Capital-Protected One Best Signal Orchestrator with AI Risk Guardian + 16-Point Error Detector
+        val detectedErrorsBatch = mutableListOf<DetectedSignalError>()
+        val scanOutcome = when {
+            blockedByPrivateTesting -> AutomaticScanOutcome(
+                status = AutomaticScanStatus.PAUSED_BY_ADMIN,
+                bestOpportunity = null,
+                candidateSignals = emptyList(),
+                noTradeReason = "PRIVATE OWNER TESTING MODE ACTIVE: Live signal publishing is restricted to the verified owner (${SignaloraRepository.BOOTSTRAPPED_SUPER_ADMIN_EMAIL}) until public release checks are complete.",
+                isAutoPausedByProtection = false,
+                isLegalGatePending = !releaseGateReady
+            )
+            cfg.autoScanEnabled || cfg.signalEnginePaused -> withContext(Dispatchers.Default) {
                 AutomaticSignalEngine.runProtectedFreeModeScan(
                     quotes = quotes,
                     optionSignals = optionEvals.mapNotNull { it.validatedSignal },
@@ -431,22 +571,75 @@ class SignaloraViewModel(
                     singleBestSignalOnly = cfg.singleBestSignalOnly,
                     maxRiskPerTradePct = cfg.maxRiskPerTradePct,
                     noTradeOnStaleData = cfg.noTradeOnStaleData,
-                    legalComplianceVerified = cfg.legalComplianceVerified,
+                    legalComplianceVerified = cfg.legalComplianceVerified && cfg.privacyPolicyReviewed && cfg.termsReviewed && cfg.securityTested,
                     sebiApprovalActive = cfg.sebiApprovalActive,
                     providerMode = cfg.providerMode,
-                    nowEpochMillis = now
+                    nowEpochMillis = now,
+                    maxDailyRiskPct = cfg.maxDailyRiskPct,
+                    usedDailyRiskPct = dailyRisk.usedDailyRiskPct,
+                    eventShieldStatus = shield,
+                    optionEvaluations = optionEvals,
+                    onValidationErrors = { errs ->
+                        detectedErrorsBatch.addAll(errs)
+                    }
                 )
             }
-        } else {
-            AutomaticScanOutcome(
+            else -> AutomaticScanOutcome(
                 status = AutomaticScanStatus.NO_TRADE,
                 bestOpportunity = null,
                 candidateSignals = emptyList(),
-                noTradeReason = "NO TRADE: Automatic stock scanner is disabled in Super Admin configuration.",
+                noTradeReason = "${AutomaticSignalEngine.EXACT_NO_TRADE_MESSAGE} Automatic stock scanner is disabled in Owner Control Centre.",
                 isAutoPausedByProtection = false,
-                isLegalGatePending = !cfg.legalComplianceVerified || !cfg.sebiApprovalActive
+                isLegalGatePending = !releaseGateReady
             )
         }
+
+        if (detectedErrorsBatch.isNotEmpty()) {
+            _lastDetectedErrors.value = detectedErrorsBatch
+            cumulativeRejected += detectedErrorsBatch.size
+            for (err in detectedErrorsBatch) {
+                val errKey = "${todayPrefix}_${err.symbol}_${err.code.code}"
+                if (loggedErrorKeys.add(errKey)) {
+                    viewModelScope.launch {
+                        repository.recordErrorLog(
+                            symbol = err.symbol,
+                            errorCode = err.code.code,
+                            severity = err.severity,
+                            source = "GUARDIAN_16_POINT_DETECTOR",
+                            message = err.message,
+                            timestampIst = err.timestampIst
+                        )
+                    }
+                }
+            }
+        }
+
+        // Build Next Best Index Option Insight & 12-Point Explainer
+        val rawInsight = AutomaticSignalEngine.buildNextBestOptionInsight(
+            evaluations = optionEvals,
+            isScanning = false,
+            enginePaused = cfg.signalEnginePaused || blockedByPrivateTesting,
+            eventShieldStatus = shield,
+            dailyRiskStatus = dailyRisk,
+            nowEpochMillis = now
+        )
+        val insight = if (blockedByPrivateTesting) {
+            rawInsight.copy(
+                status = DashboardOptionStatus.NO_TRADE,
+                statusReason = "PRIVATE OWNER TESTING MODE ACTIVE: Option contract publishing restricted to verified owner until public release checks pass."
+            )
+        } else {
+            rawInsight
+        }
+        _nextBestOptionInsight.value = insight
+        _twelvePointOptionExplanation.value = OptionSignalExplainer.buildTwelvePointExplanation(
+            insight = insight,
+            evaluation = insight.selectedEvaluation,
+            spotQuote = quotes.firstOrNull { it.instrument.symbol == insight.indexName },
+            eventShieldStatus = shield,
+            aiNarrativeOverlay = _lastOptionAiNarrative.value,
+            nowEpochMillis = now
+        )
 
         // 3. Automatic Outcome & EXIT Alert Tracking on Open Records (always tracks losses & targets)
         val exitUpdates = withContext(Dispatchers.Default) {
@@ -464,16 +657,16 @@ class SignaloraViewModel(
         if (exitUpdates.isNotEmpty()) {
             _autoExitAlerts.value = (exitUpdates + _autoExitAlerts.value).distinctBy { "${it.recordId}_${it.newStatus.name}" }.take(25)
         }
-        _lastAutoScanIst.value = when (scanOutcome.status) {
-            AutomaticScanStatus.PAUSED_BY_ADMIN -> "Paused by Super Admin at $nowIst"
-            AutomaticScanStatus.AUTO_PAUSED_DATA_RISK -> "Auto-Paused (Data/Risk Gate) at $nowIst"
-            AutomaticScanStatus.NO_TRADE -> "NO TRADE (${quotes.size} scanned) at $nowIst"
-            AutomaticScanStatus.LEGAL_GATE_PENDING -> "Compliance Gate Pending (${quotes.size} scanned) at $nowIst"
-            AutomaticScanStatus.SIGNAL_READY -> "1 Best Opportunity Validated at $nowIst"
+        _lastAutoScanIst.value = when {
+            blockedByPrivateTesting -> "Private Owner Testing Mode ($nowIst)"
+            scanOutcome.status == AutomaticScanStatus.PAUSED_BY_ADMIN -> "Paused by Owner Control Centre at $nowIst"
+            scanOutcome.status == AutomaticScanStatus.AUTO_PAUSED_DATA_RISK -> "Auto-Paused (Data/Event/Risk Shield) at $nowIst"
+            scanOutcome.status == AutomaticScanStatus.NO_TRADE -> "NO TRADE (${quotes.size} scanned) at $nowIst"
+            scanOutcome.status == AutomaticScanStatus.LEGAL_GATE_PENDING -> "Release & Legal Gate Pending (${quotes.size} scanned) at $nowIst"
+            else -> "1 Best Opportunity Validated at $nowIst"
         }
 
-        // Persist outcome updates & notify per granular preferences
-        val prefs = localPreferences.value
+        // Persist outcome updates & dispatch Smart Push Notifications
         for (upd in exitUpdates) {
             val outcomeKey = "${upd.recordId}_${upd.newStatus.name}"
             if (processedOutcomeKeys.add(outcomeKey)) {
@@ -501,23 +694,87 @@ class SignaloraViewModel(
                         targetPrice = upd.outcomePrice,
                         message = upd.exitReason
                     )
+                    notificationDispatcher?.notifyAlert(
+                        channel = SignalAlertChannel.EXIT_AND_TARGETS,
+                        title = "${upd.symbol}: ${upd.newStatus.label}",
+                        body = upd.exitReason,
+                        notificationId = outcomeKey.hashCode()
+                    )
                 }
             }
         }
 
-        // Only auto-record live actionable recommendation when legal compliance gate & licensed feed are verified
+        // Notify for new validated BUY / SELL / CE / PE opportunities (deduped)
+        val validatedCandidate = scanOutcome.bestOpportunity ?: insight.validatedSignal
+        if (!blockedByPrivateTesting && scanOutcome.status == AutomaticScanStatus.SIGNAL_READY && validatedCandidate != null) {
+            val shouldSend = when {
+                validatedCandidate.optionType == OptionContractType.CE -> prefs.alertCeBuySignals
+                validatedCandidate.optionType == OptionContractType.PE -> prefs.alertPeBuySignals
+                validatedCandidate.signalType == SignalType.BUY || validatedCandidate.signalType == SignalType.STRONG_BUY -> prefs.alertBuySignals
+                validatedCandidate.signalType == SignalType.SELL || validatedCandidate.signalType == SignalType.STRONG_SELL -> prefs.alertSellSignals
+                else -> false
+            }
+            val notifKey = "sig_${validatedCandidate.tradingSymbol}_${validatedCandidate.timeframe.label}_$todayPrefix"
+            if (shouldSend && dispatchedNotificationKeys.add(notifKey)) {
+                notificationDispatcher?.notifyAlert(
+                    channel = SignalAlertChannel.VALIDATED_SIGNALS,
+                    title = "Signalora Validated: ${validatedCandidate.actionHeadline()}",
+                    body = "Entry ₹${validatedCandidate.entryLow}-${validatedCandidate.entryHigh} | SL ₹${validatedCandidate.stopLoss} | T1 ₹${validatedCandidate.target1} | Conf ${validatedCandidate.confidenceScore}%",
+                    notificationId = notifKey.hashCode()
+                )
+            }
+        } else if (!blockedByPrivateTesting && (shield.isPausedForNewSignals || dailyRisk.isDailyCapReached)) {
+            val pauseKey = "pause_${shield.riskLevel.name}_${dailyRisk.isDailyCapReached}_$todayPrefix"
+            if (prefs.alertSystemPause && dispatchedNotificationKeys.add(pauseKey)) {
+                val msg = if (dailyRisk.isDailyCapReached) dailyRisk.safeguardNotice else shield.summary
+                notificationDispatcher?.notifyAlert(
+                    channel = SignalAlertChannel.SYSTEM_AND_PAUSES,
+                    title = "Signalora Capital Protection Pause",
+                    body = msg,
+                    notificationId = pauseKey.hashCode()
+                )
+            }
+        } else if (!blockedByPrivateTesting && scanOutcome.status == AutomaticScanStatus.NO_TRADE && prefs.alertNoTradeUpdates) {
+            val noTradeKey = "notrade_${scanOutcome.noTradeReason?.hashCode()}_$todayPrefix"
+            if (dispatchedNotificationKeys.add(noTradeKey)) {
+                notificationDispatcher?.notifyAlert(
+                    channel = SignalAlertChannel.SYSTEM_AND_PAUSES,
+                    title = AutomaticSignalEngine.EXACT_NO_TRADE_MESSAGE,
+                    body = scanOutcome.noTradeReason ?: AutomaticSignalEngine.EXACT_NO_TRADE_MESSAGE,
+                    notificationId = noTradeKey.hashCode()
+                )
+            }
+        }
+
+        // Persist live actionable recommendation only when all release checks & compliance gates pass
         val existingTodayKeys = currentRecords.map { "${it.symbol}_${it.timeframe}_${it.generatedAtIst.substringBefore(",")}" }.toSet()
-        if (scanOutcome.status == AutomaticScanStatus.SIGNAL_READY &&
-            cfg.legalComplianceVerified &&
-            cfg.sebiApprovalActive &&
-            cfg.providerMode == "LICENSED_PROXY"
-        ) {
+        if (!blockedByPrivateTesting && scanOutcome.status == AutomaticScanStatus.SIGNAL_READY && releaseGateReady) {
             scanOutcome.bestOpportunity?.let { sig ->
                 val key = "${sig.tradingSymbol}_${sig.timeframe.label}_$todayPrefix"
                 if (!existingTodayKeys.contains(key) && persistedAutoSignalKeys.add(key)) {
-                    repository.saveGeneratedSignal(currentUserId, sig)
+                    cumulativeGenerated += 1
+                    repository.saveGeneratedSignal(
+                        userId = currentUserId,
+                        signal = sig,
+                        plannedRiskPct = cfg.maxRiskPerTradePct,
+                        estimatedChargesPct = PerformanceAnalyticsEngine.DEFAULT_COST_AND_SLIPPAGE_PCT,
+                        validationSummary = "AI Risk Guardian + 16-Point Audit Passed"
+                    )
                 }
             }
+        } else if (scanOutcome.candidateSignals.isNotEmpty()) {
+            cumulativeGenerated += scanOutcome.candidateSignals.size
+        }
+
+        // Owner-only scanner telemetry persistence
+        cumulativeScanned += quotes.size
+        if (isOwner) {
+            repository.updateScannerTelemetryAsOwner(
+                lastScanAtIst = nowIst,
+                instrumentsScannedCount = cumulativeScanned,
+                signalsGeneratedCount = cumulativeGenerated,
+                rejectedSignalsCount = cumulativeRejected
+            )
         }
     }
 
@@ -763,7 +1020,9 @@ class SignaloraViewModel(
         sl: Boolean,
         exit: Boolean,
         expired: Boolean,
-        session: Boolean
+        session: Boolean,
+        systemPause: Boolean = localPreferences.value.alertSystemPause,
+        noTrade: Boolean = localPreferences.value.alertNoTradeUpdates
     ) {
         viewModelScope.launch {
             prefsRepository.updateNotificationPrefs(
@@ -775,8 +1034,41 @@ class SignaloraViewModel(
                 sl = sl,
                 exit = exit,
                 expired = expired,
-                session = session
+                session = session,
+                systemPause = systemPause,
+                noTrade = noTrade
             )
+        }
+    }
+
+    fun setUserCapitalInr(capitalInr: Double) {
+        viewModelScope.launch {
+            prefsRepository.setUserCapitalInr(capitalInr)
+            _feedbackMessage.value = "Capital risk baseline updated to ₹${String.format(Locale.US, "%,.0f", capitalInr.coerceIn(1_000.0, 100_000_000.0))}."
+        }
+    }
+
+    fun explainNextBestOptionWithAi() {
+        val insight = _nextBestOptionInsight.value
+        val eval = insight.selectedEvaluation
+        val shield = _eventShieldStatus.value
+        val spotQuote = _marketQuotes.value.firstOrNull { it.instrument.symbol == insight.indexName }
+        viewModelScope.launch {
+            _isExplainingOptionAi.value = true
+            val res = aiRepository.explainOptionSignal(insight, eval, shield)
+            res.onSuccess { narrative ->
+                _lastOptionAiNarrative.value = narrative
+                _twelvePointOptionExplanation.value = OptionSignalExplainer.buildTwelvePointExplanation(
+                    insight = insight,
+                    evaluation = eval,
+                    spotQuote = spotQuote,
+                    eventShieldStatus = shield,
+                    aiNarrativeOverlay = narrative
+                )
+            }.onFailure { err ->
+                _feedbackMessage.value = err.localizedMessage ?: "AI narrative unavailable."
+            }
+            _isExplainingOptionAi.value = false
         }
     }
 
@@ -891,11 +1183,37 @@ class SignaloraViewModel(
         saveSystemConfigAsSuperAdmin(next)
     }
 
+    fun emergencyShutdownEngine() {
+        val next = systemConfig.value.copy(
+            signalEnginePaused = true,
+            autoScanEnabled = false
+        )
+        saveSystemConfigAsSuperAdmin(next)
+    }
+
+    fun restartEngineAfterValidation() {
+        val cfg = systemConfig.value
+        val telemetry = marketDataProvider.getTelemetry()
+        val hasValidRiskBounds = cfg.maxRiskPerTradePct in 0.1..5.0 && cfg.maxDailyRiskPct >= cfg.maxRiskPerTradePct
+        val providerHealthy = cfg.providerMode != "OFFLINE_REFERENCE" && !telemetry.connectionStatus.startsWith("Degraded")
+        if (!hasValidRiskBounds || !providerHealthy) {
+            _feedbackMessage.value = "Restart blocked by Safety Validation: verify risk bounds (0.1–5.0%) and healthy market data provider."
+            return
+        }
+        val next = cfg.copy(
+            signalEnginePaused = false,
+            autoScanEnabled = true,
+            eventShieldForcePause = false
+        )
+        saveSystemConfigAsSuperAdmin(next)
+        refreshMarketData()
+    }
+
     fun saveSystemConfigAsSuperAdmin(config: SystemConfigDoc) {
         viewModelScope.launch {
             val res = repository.saveSystemConfigAsSuperAdmin(config)
             _feedbackMessage.value = if (res.isSuccess) {
-                if (config.signalEnginePaused) "Signal Engine PAUSED globally." else "Free-Mode & Protection configuration saved."
+                if (config.signalEnginePaused) "Signal Engine PAUSED globally." else "Owner Control & Capital Protection configuration saved."
             } else {
                 "Admin update failed: ${res.exceptionOrNull()?.message}"
             }
@@ -923,8 +1241,12 @@ class SignaloraViewModel(
 
     fun publishActiveSignalAsAdmin() {
         val cfg = systemConfig.value
-        if (!cfg.legalComplianceVerified || !cfg.sebiApprovalActive || cfg.providerMode != "LICENSED_PROXY") {
-            _feedbackMessage.value = "Blocked by Legal Compliance Gate: verify Indian securities-law compliance, SEBI authorization, and licensed market data before publishing live actionable signals."
+        if (cfg.privateOwnerTestingMode) {
+            _feedbackMessage.value = "Blocked by Private Owner Testing Mode: disable Private Owner Testing Mode in Owner Control Centre before public publishing."
+            return
+        }
+        if (!cfg.legalComplianceVerified || !cfg.sebiApprovalActive || !cfg.privacyPolicyReviewed || !cfg.termsReviewed || !cfg.securityTested || cfg.providerMode != "LICENSED_PROXY") {
+            _feedbackMessage.value = "Blocked by Release Compliance Gate: verify legal compliance, SEBI authorization, Privacy Policy, Terms, security checks, and licensed market data before publishing live actionable signals."
             return
         }
         val sig = _generatedSignal.value ?: _autoStockSignals.value.firstOrNull() ?: return

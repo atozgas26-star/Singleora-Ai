@@ -2,6 +2,9 @@ package com.example
 
 import android.content.Context
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -29,6 +32,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+
+import com.example.ui.components.MacdHistogramChart
+import com.example.ui.components.RsiOscillatorChart
+import com.example.ui.components.SignaloraTopHeader
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -81,7 +88,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `trading badges, IST clock banner, and OHLC candlestick chart render cleanly`() {
+    fun `trading badges, IST clock banner, and OHLC candlestick chart with RSI and MACD render cleanly`() {
         val sampleCandles = (1..25).map { idx ->
             val base = 24000.0 + idx * 12.0
             OhlcCandle(
@@ -97,7 +104,7 @@ class ExampleRobolectricTest {
 
         composeTestRule.setContent {
             SignaloraTheme(themeMode = AppThemeMode.LIGHT) {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     IstClockBanner(
                         istClock = "12 May 2026, 10:30:00 IST",
                         marketStatus = MarketStatus.MARKET_OPEN
@@ -110,8 +117,12 @@ class ExampleRobolectricTest {
                         showCandles = true,
                         showEmaOverlay = true,
                         showVwapOverlay = true,
-                        showSupportResistance = true
+                        showSupportResistance = true,
+                        showEma20Overlay = true,
+                        showSupertrendOverlay = true
                     )
+                    RsiOscillatorChart(candles = sampleCandles)
+                    MacdHistogramChart(candles = sampleCandles)
                 }
             }
         }
@@ -120,6 +131,72 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("MARKET OPEN").assertIsDisplayed()
         composeTestRule.onNodeWithText("STRONG BUY").assertIsDisplayed()
         composeTestRule.onNodeWithText("DELAYED").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("rsi_oscillator_chart").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("macd_histogram_chart").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `stoxkart top header and 5-tab bottom navigation render required trading tabs`() {
+        composeTestRule.setContent {
+            SignaloraTheme(themeMode = AppThemeMode.LIGHT) {
+                Column {
+                    SignaloraTopHeader(
+                        unreadAlerts = 2,
+                        onSearch = {},
+                        onAlerts = {},
+                        onProfile = {}
+                    )
+                    SignaloraBottomBar(
+                        currentRoute = SignaloraRoutes.HOME,
+                        onSelectRoute = {}
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("SIGNALORA AI").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("header_search_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("alerts_bell_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("header_profile_button").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Home").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Watchlist").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Portfolio").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Orders").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Research").assertIsDisplayed()
+    }
+
+    @Test
+    fun `app startup handles missing FirebaseApp without crashing`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        FirebaseApp.getApps(context).toList().forEach { it.delete() }
+        com.example.data.firebase.configureAppCheck(context, null)
+
+        composeTestRule.setContent {
+            SignaloraRootApp()
+        }
+        composeTestRule.waitForIdle()
+        val hasFallbackOrAuth = runCatching {
+            composeTestRule.onNodeWithText("Firebase Configuration Missing").assertIsDisplayed()
+            true
+        }.getOrElse {
+            composeTestRule.onNodeWithText("SIGNALORA AI").assertIsDisplayed()
+            true
+        }
+        org.junit.Assert.assertTrue(hasFallbackOrAuth)
+    }
+
+    @Test
+    fun `notification dispatcher registers all three smart alert channels`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.notifications.AndroidSignalNotificationDispatcher.ensureChannelsCreated(context)
+        val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val channelIds = mgr.notificationChannels.map { it.id }.toSet()
+        com.example.notifications.SignalAlertChannel.entries.forEach { expected ->
+            org.junit.Assert.assertTrue(
+                "Missing notification channel ${expected.channelId}",
+                channelIds.contains(expected.channelId)
+            )
+        }
     }
 
     @Test
@@ -142,3 +219,4 @@ class ExampleRobolectricTest {
         org.junit.Assert.assertTrue(hasFallbackOrAuth)
     }
 }
+

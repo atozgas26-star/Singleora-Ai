@@ -442,3 +442,81 @@ test("Published signals query alignment & Audit logs immutability", async () => 
     superAdminDb.collection("audit_logs").where("category", "in", ["AUTH", "SIGNAL", "SUBSCRIPTION", "ADMIN", "SYSTEM"]).get()
   );
 });
+
+test("Error logs are immutable and strictly readable only by Super Admin owner, and new SystemConfig fields validate properly", async () => {
+  const superAdminDb = testEnv.authenticatedContext(SUPER_ADMIN_UID, {
+    email: SUPER_ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+
+  await assertSucceeds(
+    superAdminDb.collection("system_config").doc("global").set({
+      configType: "GLOBAL",
+      providerMode: "PUBLIC_DELAYED_FEED",
+      providerBaseUrl: "",
+      refreshIntervalSec: 30,
+      minConfidenceThreshold: 65,
+      minRiskReward: 1.5,
+      monthlyPriceInr: 0,
+      yearlyPriceInr: 0,
+      premiumPriceInr: 0,
+      sebiApprovalActive: false,
+      legalComplianceVerified: false,
+      singleBestSignalOnly: true,
+      maxRiskPerTradePct: 0.5,
+      maxDailyRiskPct: 1.0,
+      noTradeOnStaleData: true,
+      privateOwnerTestingMode: true,
+      eventShieldEnabled: true,
+      eventShieldForcePause: false,
+      privacyPolicyReviewed: true,
+      termsReviewed: true,
+      securityTested: false,
+      lastScanAtIst: "11 Dec 2026, 10:30 IST",
+      instrumentsScannedCount: 28,
+      signalsGeneratedCount: 1,
+      rejectedSignalsCount: 3,
+      currencySessionHours: "09:00-17:00 IST",
+      commoditySessionHours: "09:00-23:30 IST",
+      updatedByUid: SUPER_ADMIN_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Max daily risk > 25.0 must fail
+  await assertFails(
+    superAdminDb.collection("system_config").doc("global").update({
+      maxDailyRiskPct: 40.0,
+      updatedByUid: SUPER_ADMIN_UID,
+      updatedAt: pastDate(),
+    })
+  );
+
+  const errRef = aliceDb.collection("error_logs").doc("err_1");
+  await assertSucceeds(
+    errRef.set({
+      actorUid: ALICE_UID,
+      symbol: "NIFTY50",
+      errorCode: "STALE_OPTION_CHAIN",
+      severity: "WARNING",
+      source: "ERROR_DETECTOR",
+      message: "Live option chain missing; withheld signal.",
+      timestampIst: "11 Dec 2026, 10:30 IST",
+      createdAt: pastDate(),
+    })
+  );
+
+  // Regular users cannot read, update, or delete error_logs
+  await assertFails(errRef.get());
+  await assertFails(aliceDb.collection("error_logs").where("severity", "in", ["ERROR", "WARNING", "CRITICAL"]).get());
+  await assertFails(errRef.update({ severity: "ERROR" }));
+  await assertFails(errRef.delete());
+
+  // Verified owner can read & list error_logs
+  await assertSucceeds(superAdminDb.collection("error_logs").doc("err_1").get());
+  await assertSucceeds(
+    superAdminDb.collection("error_logs").where("severity", "in", ["ERROR", "WARNING", "CRITICAL"]).get()
+  );
+});

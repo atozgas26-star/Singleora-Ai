@@ -73,17 +73,60 @@ object TechnicalIndicatorEngine {
         return (100.0 - (100.0 / (1.0 + rs))).coerceIn(0.0, 100.0)
     }
 
+    fun calculateRsiSeries(closes: List<Double>, period: Int = 14): List<Double> {
+        if (closes.isEmpty()) return emptyList()
+        if (closes.size < 2) return List(closes.size) { 50.0 }
+        val series = MutableList(closes.size) { 50.0 }
+        val window = min(period, closes.size - 1)
+        var avgGain = 0.0
+        var avgLoss = 0.0
+        for (i in 1..window) {
+            val change = closes[i] - closes[i - 1]
+            if (change > 0) avgGain += change else avgLoss -= change
+        }
+        avgGain /= window
+        avgLoss /= window
+        val firstRsi = if (avgLoss == 0.0) (if (avgGain > 0.0) 100.0 else 50.0) else (100.0 - (100.0 / (1.0 + avgGain / avgLoss)))
+        for (i in 0..window) series[i] = firstRsi.coerceIn(0.0, 100.0)
+        for (i in (window + 1) until closes.size) {
+            val change = closes[i] - closes[i - 1]
+            val gain = if (change > 0) change else 0.0
+            val loss = if (change < 0) -change else 0.0
+            avgGain = ((avgGain * (window - 1)) + gain) / window
+            avgLoss = ((avgLoss * (window - 1)) + loss) / window
+            series[i] = if (avgLoss == 0.0) {
+                if (avgGain > 0.0) 100.0 else 50.0
+            } else {
+                (100.0 - (100.0 / (1.0 + avgGain / avgLoss))).coerceIn(0.0, 100.0)
+            }
+        }
+        return series
+    }
+
     data class MacdResult(val line: Double, val signal: Double, val histogram: Double)
 
-    fun calculateMacd(closes: List<Double>, fast: Int = 12, slow: Int = 26, signalPeriod: Int = 9): MacdResult {
-        if (closes.size < 2) return MacdResult(0.0, 0.0, 0.0)
+    fun calculateMacdSeries(
+        closes: List<Double>,
+        fast: Int = 12,
+        slow: Int = 26,
+        signalPeriod: Int = 9
+    ): List<MacdResult> {
+        if (closes.isEmpty()) return emptyList()
+        if (closes.size < 2) return List(closes.size) { MacdResult(0.0, 0.0, 0.0) }
         val emaFast = calculateEmaSeries(closes, fast)
         val emaSlow = calculateEmaSeries(closes, slow)
         val macdLineSeries = emaFast.indices.map { i -> emaFast[i] - emaSlow[i] }
         val signalSeries = calculateEmaSeries(macdLineSeries, signalPeriod)
-        val line = macdLineSeries.last()
-        val sig = signalSeries.last()
-        return MacdResult(line, sig, line - sig)
+        return macdLineSeries.indices.map { i ->
+            val l = macdLineSeries[i]
+            val s = signalSeries[i]
+            MacdResult(l, s, l - s)
+        }
+    }
+
+    fun calculateMacd(closes: List<Double>, fast: Int = 12, slow: Int = 26, signalPeriod: Int = 9): MacdResult {
+        if (closes.size < 2) return MacdResult(0.0, 0.0, 0.0)
+        return calculateMacdSeries(closes, fast, slow, signalPeriod).last()
     }
 
     fun calculateVwap(candles: List<OhlcCandle>): Double {
@@ -139,13 +182,15 @@ object TechnicalIndicatorEngine {
 
     data class SupertrendResult(val value: Double, val bullish: Boolean)
 
-    fun calculateSupertrend(candles: List<OhlcCandle>, period: Int = 10, multiplier: Double = 3.0): SupertrendResult {
-        if (candles.isEmpty()) return SupertrendResult(0.0, true)
+    fun calculateSupertrendSeries(
+        candles: List<OhlcCandle>,
+        period: Int = 10,
+        multiplier: Double = 3.0
+    ): List<SupertrendResult> {
+        if (candles.isEmpty()) return emptyList()
         if (candles.size < 3) {
-            val c = candles.last()
-            return SupertrendResult(c.low, c.close >= c.open)
+            return candles.map { SupertrendResult(it.low, it.close >= it.open) }
         }
-        // Single-pass O(N) True Range & Wilder ATR series
         val atrSeries = DoubleArray(candles.size)
         atrSeries[0] = candles[0].high - candles[0].low
         var trSum = 0.0
@@ -165,8 +210,9 @@ object TechnicalIndicatorEngine {
             }
         }
 
-        var finalUpper = 0.0
-        var finalLower = 0.0
+        val out = MutableList(candles.size) { SupertrendResult(candles[0].low, true) }
+        var finalUpper = candles[0].high
+        var finalLower = candles[0].low
         var isBullish = true
         for (i in 1 until candles.size) {
             val atr = atrSeries[i]
@@ -187,8 +233,14 @@ object TechnicalIndicatorEngine {
             } else {
                 close > finalUpper
             }
+            out[i] = SupertrendResult(if (isBullish) finalLower else finalUpper, isBullish)
         }
-        return SupertrendResult(if (isBullish) finalLower else finalUpper, isBullish)
+        return out
+    }
+
+    fun calculateSupertrend(candles: List<OhlcCandle>, period: Int = 10, multiplier: Double = 3.0): SupertrendResult {
+        if (candles.isEmpty()) return SupertrendResult(0.0, true)
+        return calculateSupertrendSeries(candles, period, multiplier).last()
     }
 
     data class AdxResult(val adx: Double, val plusDi: Double, val minusDi: Double)

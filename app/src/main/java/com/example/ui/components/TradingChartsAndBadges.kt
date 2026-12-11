@@ -1,14 +1,15 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -16,20 +17,35 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.domain.analysis.TechnicalIndicatorEngine
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.MarketStatus
@@ -39,7 +55,120 @@ import com.example.domain.model.TechnicalIndicators
 import com.example.ui.theme.LocalSignaloraColors
 import com.example.ui.theme.SignaloraMonoSmall
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
+
+@Composable
+fun SignaloraTopHeader(
+    subtitle: String = "NSE • BSE • F&O • SIGNALS ONLY",
+    unreadAlerts: Int = 0,
+    onRefresh: (() -> Unit)? = null,
+    onSearch: () -> Unit,
+    onAlerts: () -> Unit,
+    onProfile: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ext = LocalSignaloraColors.current
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.img_signalora_icon_1796987029014),
+                    contentDescription = "Signalora AI Brand Icon",
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp)),
+                    contentScale = ContentScale.Crop
+                )
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = "SIGNALORA AI",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.electricBlue,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onRefresh != null) {
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.testTag("refresh_market_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Refresh Market Data",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onSearch,
+                    modifier = Modifier.testTag("header_search_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Search Stocks and F&O",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                IconButton(
+                    onClick = onAlerts,
+                    modifier = Modifier.testTag("alerts_bell_button")
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (unreadAlerts > 0) {
+                                Badge { Text("$unreadAlerts") }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Notifications,
+                            contentDescription = "Alerts and Notifications",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onProfile,
+                    modifier = Modifier.testTag("header_profile_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AccountCircle,
+                        contentDescription = "Trader Profile and Controls",
+                        tint = ext.royalIndigo
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun SignalBadge(signalType: SignalType, modifier: Modifier = Modifier) {
@@ -52,7 +181,7 @@ fun SignalBadge(signalType: SignalType, modifier: Modifier = Modifier) {
     Surface(
         color = bg,
         shape = RoundedCornerShape(8.dp),
-        modifier = modifier.border(1.dp, fg.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+        modifier = modifier.border(1.dp, fg.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
     ) {
         Text(
             text = signalType.label,
@@ -130,13 +259,13 @@ fun IstClockBanner(
     val ext = LocalSignaloraColors.current
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .fillMaxWidth()
-            .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+            .border(1.dp, ext.cardBorder, RoundedCornerShape(12.dp))
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -166,13 +295,16 @@ fun FinancialCandlestickChart(
     showEmaOverlay: Boolean,
     showVwapOverlay: Boolean,
     showSupportResistance: Boolean,
+    showEma20Overlay: Boolean = false,
+    showSupertrendOverlay: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalSignaloraColors.current
     val lineColor = ext.electricBlue
     val ema9Color = ext.warning
+    val ema20Color = Color(0xFF06B6D4)
     val vwapColor = ext.royalIndigo
-    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
 
     val displayCandles = candles.takeLast(45)
 
@@ -181,7 +313,8 @@ fun FinancialCandlestickChart(
             modifier = modifier
                 .fillMaxWidth()
                 .height(210.dp)
-                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp)),
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
+                .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp)),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -193,32 +326,47 @@ fun FinancialCandlestickChart(
         return
     }
 
-    val minPrice = displayCandles.minOf { it.low }
-    val maxPrice = displayCandles.maxOf { it.high }
+    val supertrendSeries = if (showSupertrendOverlay) {
+        TechnicalIndicatorEngine.calculateSupertrendSeries(displayCandles)
+    } else emptyList()
+
+    val minCandleLow = displayCandles.minOf { it.low }
+    val maxCandleHigh = displayCandles.maxOf { it.high }
+    val minPrice = if (supertrendSeries.isNotEmpty()) {
+        minOf(minCandleLow, supertrendSeries.minOf { it.value })
+    } else minCandleLow
+    val maxPrice = if (supertrendSeries.isNotEmpty()) {
+        maxOf(maxCandleHigh, supertrendSeries.maxOf { it.value })
+    } else maxCandleHigh
+
     val priceRange = max(0.01, maxPrice - minPrice)
     val maxVol = max(1L, displayCandles.maxOf { it.volume }).toFloat()
     val ema9Series = if (showEmaOverlay) {
         TechnicalIndicatorEngine.calculateEmaSeries(displayCandles.map { it.close }, 9)
     } else emptyList()
+    val ema20Series = if (showEma20Overlay) {
+        TechnicalIndicatorEngine.calculateEmaSeries(displayCandles.map { it.close }, 20)
+    } else emptyList()
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
-            .border(1.dp, ext.cardBorder, RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
+            .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
             .padding(12.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "H: ₹${formatChartPrice(maxPrice)}  L: ₹${formatChartPrice(minPrice)}",
+                text = "H: ₹${formatChartPrice(maxCandleHigh)}  L: ₹${formatChartPrice(minCandleLow)}",
                 style = SignaloraMonoSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "${displayCandles.size} bars",
+                text = "${displayCandles.size} bars • Vol",
                 style = SignaloraMonoSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -229,11 +377,11 @@ fun FinancialCandlestickChart(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(190.dp)
+                .height(205.dp)
         ) {
-            val chartHeight = size.height * 0.78f
-            val volTop = size.height * 0.82f
-            val volHeight = size.height * 0.18f
+            val chartHeight = size.height * 0.77f
+            val volTop = size.height * 0.81f
+            val volHeight = size.height * 0.19f
             val stepX = size.width / displayCandles.size.coerceAtLeast(1)
 
             fun priceToY(p: Double): Float {
@@ -287,7 +435,6 @@ fun FinancialCandlestickChart(
                         size = Size(candleWidth, max(2f, bodyBottom - bodyTop))
                     )
 
-                    // Volume bar
                     val vH = (c.volume.toFloat() / maxVol) * volHeight
                     drawRect(
                         color = color.copy(alpha = 0.45f),
@@ -301,6 +448,15 @@ fun FinancialCandlestickChart(
                     val x = idx * stepX + stepX / 2f
                     val y = priceToY(c.close)
                     if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    val isBull = c.close >= c.open
+                    val color = if (isBull) ext.buy else ext.sell
+                    val vH = (c.volume.toFloat() / maxVol) * volHeight
+                    val barW = (stepX * 0.5f).coerceAtLeast(2f)
+                    drawRect(
+                        color = color.copy(alpha = 0.4f),
+                        topLeft = Offset(x - barW / 2f, volTop + (volHeight - vH)),
+                        size = Size(barW, max(1f, vH))
+                    )
                 }
                 drawPath(path, color = lineColor, style = Stroke(width = 3f))
             }
@@ -315,6 +471,197 @@ fun FinancialCandlestickChart(
                 }
                 drawPath(emaPath, color = ema9Color, style = Stroke(width = 2f))
             }
+
+            // EMA 20 overlay line
+            if (showEma20Overlay && ema20Series.size == displayCandles.size) {
+                val ema20Path = Path()
+                ema20Series.forEachIndexed { idx, v ->
+                    val x = idx * stepX + stepX / 2f
+                    val y = priceToY(v)
+                    if (idx == 0) ema20Path.moveTo(x, y) else ema20Path.lineTo(x, y)
+                }
+                drawPath(ema20Path, color = ema20Color, style = Stroke(width = 2f))
+            }
+
+            // Supertrend overlay segments
+            if (showSupertrendOverlay && supertrendSeries.size == displayCandles.size) {
+                for (idx in 1 until supertrendSeries.size) {
+                    val prev = supertrendSeries[idx - 1]
+                    val curr = supertrendSeries[idx]
+                    val stColor = if (curr.bullish) ext.buy else ext.sell
+                    val x1 = (idx - 1) * stepX + stepX / 2f
+                    val y1 = priceToY(prev.value)
+                    val x2 = idx * stepX + stepX / 2f
+                    val y2 = priceToY(curr.value)
+                    if (prev.bullish == curr.bullish) {
+                        drawLine(stColor, Offset(x1, y1), Offset(x2, y2), strokeWidth = 2.4f)
+                    } else {
+                        drawCircle(stColor, radius = 3.5f, center = Offset(x2, y2))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RsiOscillatorChart(
+    candles: List<OhlcCandle>,
+    modifier: Modifier = Modifier
+) {
+    val ext = LocalSignaloraColors.current
+    val displayCandles = candles.takeLast(45)
+    if (displayCandles.size < 3) return
+    val rsiSeries = TechnicalIndicatorEngine.calculateRsiSeries(displayCandles.map { it.close }, 14)
+    val latestRsi = rsiSeries.lastOrNull() ?: 50.0
+    val rsiColor = when {
+        latestRsi >= 70.0 -> ext.sell
+        latestRsi <= 30.0 -> ext.buy
+        else -> ext.electricBlue
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
+            .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+            .padding(12.dp)
+            .testTag("rsi_oscillator_chart")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "RSI (14)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "RSI: ${formatChartPrice(latestRsi)} (OB 70 / OS 30)",
+                style = SignaloraMonoSmall,
+                color = rsiColor,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        val outlineColor = MaterialTheme.colorScheme.outline
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(82.dp)
+        ) {
+            val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 5f), 0f)
+            fun rsiToY(v: Double): Float {
+                val clamped = v.coerceIn(0.0, 100.0)
+                return size.height * (1f - (clamped / 100.0).toFloat())
+            }
+            val y70 = rsiToY(70.0)
+            val y50 = rsiToY(50.0)
+            val y30 = rsiToY(30.0)
+            drawLine(ext.sell.copy(alpha = 0.55f), Offset(0f, y70), Offset(size.width, y70), strokeWidth = 1.2f, pathEffect = dash)
+            drawLine(outlineColor.copy(alpha = 0.35f), Offset(0f, y50), Offset(size.width, y50), strokeWidth = 1f)
+            drawLine(ext.buy.copy(alpha = 0.55f), Offset(0f, y30), Offset(size.width, y30), strokeWidth = 1.2f, pathEffect = dash)
+
+            val stepX = size.width / rsiSeries.size.coerceAtLeast(1)
+            val path = Path()
+            rsiSeries.forEachIndexed { idx, v ->
+                val x = idx * stepX + stepX / 2f
+                val y = rsiToY(v)
+                if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(path, color = ext.electricBlue, style = Stroke(width = 2.4f))
+        }
+    }
+}
+
+@Composable
+fun MacdHistogramChart(
+    candles: List<OhlcCandle>,
+    modifier: Modifier = Modifier
+) {
+    val ext = LocalSignaloraColors.current
+    val displayCandles = candles.takeLast(45)
+    if (displayCandles.size < 3) return
+    val macdSeries = TechnicalIndicatorEngine.calculateMacdSeries(displayCandles.map { it.close })
+    val latest = macdSeries.lastOrNull() ?: TechnicalIndicatorEngine.MacdResult(0.0, 0.0, 0.0)
+    val maxAbs = max(
+        0.01,
+        macdSeries.maxOfOrNull { maxOf(abs(it.line), abs(it.signal), abs(it.histogram)) } ?: 0.01
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
+            .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+            .padding(12.dp)
+            .testTag("macd_histogram_chart")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "MACD (12, 26, 9)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "L ${formatChartPrice(latest.line)} • S ${formatChartPrice(latest.signal)} • H ${formatChartPrice(latest.histogram)}",
+                style = SignaloraMonoSmall,
+                color = if (latest.histogram >= 0) ext.buy else ext.sell
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        val outlineColor = MaterialTheme.colorScheme.outline
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(86.dp)
+        ) {
+            val midY = size.height / 2f
+            fun valToY(v: Double): Float {
+                val ratio = (v / maxAbs).toFloat().coerceIn(-1f, 1f)
+                return midY - ratio * (midY - 4f)
+            }
+            drawLine(
+                color = outlineColor.copy(alpha = 0.45f),
+                start = Offset(0f, midY),
+                end = Offset(size.width, midY),
+                strokeWidth = 1f
+            )
+
+            val stepX = size.width / macdSeries.size.coerceAtLeast(1)
+            val barW = (stepX * 0.55f).coerceAtLeast(2f)
+            val macdPath = Path()
+            val sigPath = Path()
+
+            macdSeries.forEachIndexed { idx, pt ->
+                val centerX = idx * stepX + stepX / 2f
+                val hy = valToY(pt.histogram)
+                val barTop = minOf(midY, hy)
+                val barHeight = max(1.5f, abs(hy - midY))
+                drawRect(
+                    color = (if (pt.histogram >= 0) ext.buy else ext.sell).copy(alpha = 0.55f),
+                    topLeft = Offset(centerX - barW / 2f, barTop),
+                    size = Size(barW, barHeight)
+                )
+
+                val ly = valToY(pt.line)
+                val sy = valToY(pt.signal)
+                if (idx == 0) {
+                    macdPath.moveTo(centerX, ly)
+                    sigPath.moveTo(centerX, sy)
+                } else {
+                    macdPath.lineTo(centerX, ly)
+                    sigPath.lineTo(centerX, sy)
+                }
+            }
+            drawPath(macdPath, color = ext.electricBlue, style = Stroke(width = 2.2f))
+            drawPath(sigPath, color = ext.warning, style = Stroke(width = 1.8f))
         }
     }
 }

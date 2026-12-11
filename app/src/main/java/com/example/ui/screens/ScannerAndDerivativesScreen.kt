@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
@@ -43,12 +46,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.market.IndianMarketCatalog
 import com.example.domain.model.Exchange
 import com.example.domain.model.IndexOptionEvaluation
 import com.example.domain.model.MarketSegment
+import com.example.domain.model.OptionChainStrike
 import com.example.domain.model.OptionContractType
 import com.example.domain.model.ScannerPreset
 import com.example.domain.model.ScannerResult
@@ -58,6 +63,7 @@ import com.example.ui.theme.LocalSignaloraColors
 import com.example.ui.theme.SignaloraMonoSmall
 import com.example.ui.viewmodel.SignaloraViewModel
 import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun ScannerAndDerivativesScreen(
@@ -68,10 +74,10 @@ fun ScannerAndDerivativesScreen(
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(modifier = Modifier.widthIn(max = 840.dp).fillMaxSize()) {
+        Column(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
             TabRow(selectedTabIndex = selectedTab) {
                 Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Stock Scanner") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Options CE/PE & F&O") })
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Option Chain & F&O") })
             }
 
             if (selectedTab == 0) {
@@ -95,7 +101,7 @@ private fun StockScannerTab(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
@@ -106,7 +112,7 @@ private fun StockScannerTab(
                     placeholder = { Text("Search NSE/BSE, NIFTY 50, NEXT 50, sector...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f).testTag("scanner_search_input")
                 )
                 Spacer(Modifier.width(8.dp))
@@ -178,13 +184,13 @@ private fun ScannerResultCard(item: ScannerResult, onClick: () -> Unit) {
     val q = item.quote
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+            .border(1.dp, ext.cardBorder, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("${q.instrument.symbol} (${q.instrument.exchange.name})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -228,47 +234,132 @@ private fun DerivativesAnalysisTab(viewModel: SignaloraViewModel) {
     val ext = LocalSignaloraColors.current
 
     val fnoSymbols = IndianMarketCatalog.optionIndices + listOf("RELIANCE", "SBIN", "HDFCBANK", "ICICIBANK", "USDINR", "GOLD")
+    val selectedEval = optionEvals.firstOrNull { it.indexSymbol == selectedSym }
 
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // 1. Index / F&O Underlying Switcher
         item {
-            Text("AUTOMATIC INDEX OPTIONS CE / PE ENGINE (FREE ACCESS)", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
             Text(
-                text = "Evaluates NIFTY, BANK NIFTY, FINNIFTY, MIDCPNIFTY & SENSEX with liquidity, spread, OI, PCR, India VIX & capital-protection filters. Shows NO TRADE / DEMO MODE unless live chain & legal gate are verified.",
+                text = "OPTION CHAIN & CE/PE SELECTOR",
+                style = MaterialTheme.typography.labelMedium,
+                color = ext.electricBlue,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Supports NIFTY, BANK NIFTY, FINNIFTY, MIDCPNIFTY & SENSEX. Compares CE vs PE with OI, Chg OI, IV, Volume, and Bid/Ask spread filters without fabricating unavailable quotes.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-        }
-
-        items(optionEvals, key = { it.indexSymbol }) { eval ->
-            IndexOptionEvaluationCard(
-                eval = eval,
-                onSelectIndex = { viewModel.loadDerivatives(eval.indexSymbol) },
-                onSaveValidated = { sig -> viewModel.recordSignalManually(sig) }
-            )
-        }
-
-        item {
-            Spacer(Modifier.height(4.dp))
-            Text("SELECT DERIVATIVE CONTRACT", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(fnoSymbols) { sym ->
-                    FilterChip(selected = selectedSym == sym, onClick = { viewModel.loadDerivatives(sym) }, label = { Text(sym) })
+                    FilterChip(
+                        selected = selectedSym == sym,
+                        onClick = { viewModel.loadDerivatives(sym) },
+                        label = { Text(sym) }
+                    )
                 }
             }
         }
 
+        // 2. Selected Index CE vs PE Comparison Card
+        selectedEval?.let { eval ->
+            item {
+                IndexOptionEvaluationCard(
+                    eval = eval,
+                    onSelectIndex = { viewModel.loadDerivatives(eval.indexSymbol) },
+                    onSaveValidated = { sig -> viewModel.recordSignalManually(sig) }
+                )
+            }
+        }
+
+        // 3. Stoxkart-Style Option Chain T-Table (horizontally scrollable for full columns)
+        optionChain?.let { oc ->
+            item {
+                val atmStrike = remember(oc.strikes, oc.spotPrice) {
+                    val spot = oc.spotPrice
+                    if (spot == null || oc.strikes.isEmpty()) null
+                    else oc.strikes.minByOrNull { abs(it.strikePrice - spot) }?.strikePrice
+                }
+                val hScroll = rememberScrollState()
+
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+                        .testTag("option_chain_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("OPTION CHAIN • ${oc.underlyingSymbol}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("Expiry: ${oc.expiryDateIst} • ${oc.timestampIst}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            DataFreshnessChip(oc.freshness)
+                        }
+                        Text(
+                            text = "Spot: ${oc.spotPrice?.let { "₹${String.format(Locale.US, "%,.2f", it)}" } ?: "UNAVAILABLE"}  |  PCR: ${oc.pcr ?: "N/A"}  |  Max Pain: ${oc.maxPainStrike ?: "N/A"}  |  VIX: ${oc.indiaVix ?: "N/A"}",
+                            style = SignaloraMonoSmall
+                        )
+
+                        if (oc.strikes.isEmpty()) {
+                            Surface(color = ext.warningContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                Text(oc.statusMessage, style = MaterialTheme.typography.bodySmall, color = ext.warning, modifier = Modifier.padding(12.dp))
+                            }
+                        } else {
+                            Column(modifier = Modifier.horizontalScroll(hScroll)) {
+                                // Table Header
+                                Row(
+                                    modifier = Modifier
+                                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(6.dp))
+                                        .padding(vertical = 6.dp, horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ChainHeaderCell("CE VOL", 68)
+                                    ChainHeaderCell("CE OI", 72)
+                                    ChainHeaderCell("CHG OI", 68)
+                                    ChainHeaderCell("IV%", 52)
+                                    ChainHeaderCell("BID/ASK", 88)
+                                    ChainHeaderCell("CE LTP", 68)
+                                    ChainHeaderCell("STRIKE", 78)
+                                    ChainHeaderCell("PE LTP", 68)
+                                    ChainHeaderCell("BID/ASK", 88)
+                                    ChainHeaderCell("IV%", 52)
+                                    ChainHeaderCell("CHG OI", 68)
+                                    ChainHeaderCell("PE OI", 72)
+                                    ChainHeaderCell("PE VOL", 68)
+                                }
+                                HorizontalDivider()
+                                oc.strikes.take(15).forEach { st ->
+                                    val isAtm = atmStrike != null && st.strikePrice == atmStrike
+                                    OptionChainStrikeRow(strike = st, isAtm = isAtm)
+                                    HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.45f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Futures Contract Summary
         futures?.let { fut ->
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(16.dp))
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("FUTURES ANALYSIS • ${fut.symbol}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             DataFreshnessChip(fut.freshness)
@@ -284,52 +375,79 @@ private fun DerivativesAnalysisTab(viewModel: SignaloraViewModel) {
             }
         }
 
-        optionChain?.let { oc ->
+        // 5. All 5 Indices Comparison List
+        if (optionEvals.isNotEmpty()) {
             item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(16.dp))
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("OPTIONS CHAIN • ${oc.underlyingSymbol}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            DataFreshnessChip(oc.freshness)
-                        }
-                        Text(
-                            text = "Spot: ${oc.spotPrice?.let { "₹${String.format(Locale.US, "%,.2f", it)}" } ?: "UNAVAILABLE"}  |  PCR: ${oc.pcr ?: "N/A"}  |  Max Pain: ${oc.maxPainStrike ?: "N/A"}  |  VIX: ${oc.indiaVix ?: "N/A"}",
-                            style = SignaloraMonoSmall
-                        )
-                        Text("Expiry: ${oc.expiryDateIst} • Timestamp: ${oc.timestampIst}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-                        if (oc.strikes.isEmpty()) {
-                            Surface(color = ext.warningContainer, shape = RoundedCornerShape(10.dp)) {
-                                Text(oc.statusMessage, style = MaterialTheme.typography.bodySmall, color = ext.warning, modifier = Modifier.padding(12.dp))
-                            }
-                        } else {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("CE OI", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                Text("CE LTP", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                Text("STRIKE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                Text("PE LTP", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                Text("PE OI", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            }
-                            HorizontalDivider()
-                            oc.strikes.take(12).forEach { st ->
-                                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("${st.callOi ?: "-"}", style = SignaloraMonoSmall, color = ext.buy)
-                                    Text("${st.callLtp ?: "-"}", style = SignaloraMonoSmall, fontWeight = FontWeight.Bold)
-                                    Text("${st.strikePrice.toInt()}", style = SignaloraMonoSmall, color = ext.electricBlue)
-                                    Text("${st.putLtp ?: "-"}", style = SignaloraMonoSmall, fontWeight = FontWeight.Bold)
-                                    Text("${st.putOi ?: "-"}", style = SignaloraMonoSmall, color = ext.sell)
-                                }
-                            }
-                        }
-                    }
-                }
+                Text("ALL 5 SUPPORTED INDEX OPTIONS COMPARISON", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            items(optionEvals, key = { it.indexSymbol }) { eval ->
+                IndexOptionEvaluationCard(
+                    eval = eval,
+                    onSelectIndex = { viewModel.loadDerivatives(eval.indexSymbol) },
+                    onSaveValidated = { sig -> viewModel.recordSignalManually(sig) }
+                )
             }
         }
     }
+}
+
+@Composable
+private fun ChainHeaderCell(label: String, widthDp: Int) {
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Bold,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.width(widthDp.dp)
+    )
+}
+
+@Composable
+private fun OptionChainStrikeRow(strike: OptionChainStrike, isAtm: Boolean) {
+    val ext = LocalSignaloraColors.current
+    val rowBg = if (isAtm) ext.electricBlue.copy(alpha = 0.08f) else androidx.compose.ui.graphics.Color.Transparent
+    Row(
+        modifier = Modifier
+            .background(rowBg)
+            .padding(vertical = 6.dp, horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ChainValueCell(fmtCompact(strike.callVolume), 68)
+        ChainValueCell(fmtCompact(strike.callOi), 72, color = ext.buy)
+        ChainValueCell(fmtSignedCompact(strike.callChangeOi), 68)
+        ChainValueCell(strike.callIv?.let { String.format(Locale.US, "%.1f", it) } ?: "-", 52)
+        ChainValueCell(fmtBidAsk(strike.callBid, strike.callAsk), 88)
+        ChainValueCell(strike.callLtp?.let { String.format(Locale.US, "%.1f", it) } ?: "-", 68, bold = true)
+        ChainValueCell(
+            text = if (isAtm) "${strike.strikePrice.toInt()}*" else "${strike.strikePrice.toInt()}",
+            widthDp = 78,
+            color = ext.royalIndigo,
+            bold = true
+        )
+        ChainValueCell(strike.putLtp?.let { String.format(Locale.US, "%.1f", it) } ?: "-", 68, bold = true)
+        ChainValueCell(fmtBidAsk(strike.putBid, strike.putAsk), 88)
+        ChainValueCell(strike.putIv?.let { String.format(Locale.US, "%.1f", it) } ?: "-", 52)
+        ChainValueCell(fmtSignedCompact(strike.putChangeOi), 68)
+        ChainValueCell(fmtCompact(strike.putOi), 72, color = ext.sell)
+        ChainValueCell(fmtCompact(strike.putVolume), 68)
+    }
+}
+
+@Composable
+private fun ChainValueCell(
+    text: String,
+    widthDp: Int,
+    color: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,
+    bold: Boolean = false
+) {
+    Text(
+        text = text,
+        style = SignaloraMonoSmall,
+        color = color,
+        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.width(widthDp.dp)
+    )
 }
 
 @Composable
@@ -366,6 +484,16 @@ private fun IndexOptionEvaluationCard(
                 }
             }
             Text(eval.spotBiasSummary, style = MaterialTheme.typography.bodySmall)
+            Text(
+                text = "Exp: ${eval.expiryDateIst} • S1: ${eval.supportLevel?.let { String.format(Locale.US, "%.1f", it) } ?: "N/A"} • R1: ${eval.resistanceLevel?.let { String.format(Locale.US, "%.1f", it) } ?: "N/A"}",
+                style = SignaloraMonoSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "OI: ${eval.selectedOi ?: "N/A"} • ChgOI: ${eval.selectedChangeInOi ?: "N/A"} • Vol: ${eval.selectedVolume ?: "N/A"} • IV: ${eval.selectedIv?.let { "$it%" } ?: "N/A"} • PCR: ${eval.selectedPcr ?: "N/A"} • Spread: ${eval.selectedSpreadPct?.let { "$it%" } ?: "N/A"}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             val validated = eval.validatedSignal
             if (validated != null) {
                 Text(
@@ -381,6 +509,29 @@ private fun IndexOptionEvaluationCard(
                     Text(eval.rejectionOrDemoReason, style = MaterialTheme.typography.labelSmall, color = ext.warning, modifier = Modifier.padding(8.dp))
                 }
             }
+            if (eval.detectedErrors.isNotEmpty()) {
+                Text(
+                    text = "Detector Flags: ${eval.detectedErrors.joinToString { "${it.code.code}: ${it.message}" }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.sell
+                )
+            }
         }
     }
 }
+
+private fun fmtCompact(v: Long?): String = when {
+    v == null -> "-"
+    abs(v) >= 100_000L -> String.format(Locale.US, "%.1fL", v / 100_000.0)
+    abs(v) >= 1_000L -> String.format(Locale.US, "%.1fK", v / 1_000.0)
+    else -> "$v"
+}
+
+private fun fmtSignedCompact(v: Long?): String = when {
+    v == null -> "-"
+    v > 0L -> "+${fmtCompact(v)}"
+    else -> fmtCompact(v)
+}
+
+private fun fmtBidAsk(bid: Double?, ask: Double?): String =
+    if (bid != null && ask != null) "${String.format(Locale.US, "%.1f", bid)}/${String.format(Locale.US, "%.1f", ask)}" else "-/-"

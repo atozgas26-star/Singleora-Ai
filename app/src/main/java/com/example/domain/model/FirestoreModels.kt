@@ -112,6 +112,9 @@ data class SignalRecordDoc(
     val outcomePrice: Double? = null,
     val outcomeTimestampIst: String? = null,
     val exitReason: String? = null,
+    val plannedRiskPct: Double? = null,
+    val estimatedChargesPct: Double? = null,
+    val validationSummary: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -160,6 +163,9 @@ data class SignalRecordDoc(
             "technicalExplanation" to technicalExplanation.take(2000),
             "aiInterpretation" to aiInterpretation?.take(4000),
             "riskDisclosure" to riskDisclosure.take(600),
+            "plannedRiskPct" to plannedRiskPct,
+            "estimatedChargesPct" to estimatedChargesPct,
+            "validationSummary" to validationSummary?.take(500),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -290,8 +296,19 @@ data class SystemConfigDoc(
     val sebiApprovalActive: Boolean = false,
     val legalComplianceVerified: Boolean = false,
     val singleBestSignalOnly: Boolean = true,
-    val maxRiskPerTradePct: Double = 1.5,
+    val maxRiskPerTradePct: Double = 0.5,
+    val maxDailyRiskPct: Double = 1.0,
     val noTradeOnStaleData: Boolean = true,
+    val privateOwnerTestingMode: Boolean = true,
+    val eventShieldEnabled: Boolean = true,
+    val eventShieldForcePause: Boolean = false,
+    val privacyPolicyReviewed: Boolean = false,
+    val termsReviewed: Boolean = false,
+    val securityTested: Boolean = false,
+    val lastScanAtIst: String = "Not scanned yet",
+    val instrumentsScannedCount: Long = 0L,
+    val signalsGeneratedCount: Long = 0L,
+    val rejectedSignalsCount: Long = 0L,
     val currencySessionHours: String = "09:00-17:00 IST",
     val commoditySessionHours: String = "09:00-23:30 IST",
     val signalEnginePaused: Boolean = false,
@@ -317,5 +334,19 @@ data class AuditLogDoc(
     val action: String = "",
     val targetPath: String = "",
     val details: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ErrorLogDoc(
+    @DocumentId val id: String = "",
+    val actorUid: String = "",
+    val symbol: String = "",
+    val errorCode: String = "",
+    val severity: String = "ERROR",
+    val source: String = "ERROR_DETECTOR",
+    val message: String = "",
+    val timestampIst: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
 )

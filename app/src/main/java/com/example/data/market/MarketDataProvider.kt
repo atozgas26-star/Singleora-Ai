@@ -5,6 +5,8 @@ import com.example.domain.model.DataFreshness
 import com.example.domain.model.FuturesContract
 import com.example.domain.model.Instrument
 import com.example.domain.model.MarketQuote
+import com.example.domain.model.NewsEventItem
+import com.example.domain.model.NewsEventRiskLevel
 import com.example.domain.model.OhlcCandle
 import com.example.domain.model.OptionChainSnapshot
 import com.example.domain.model.OptionChainStrike
@@ -30,6 +32,7 @@ interface MarketDataProvider {
     suspend fun fetchBatchQuotes(instruments: List<Instrument>, timeframe: Timeframe = Timeframe.M15): List<MarketQuote>
     suspend fun fetchOptionChain(symbol: String): OptionChainSnapshot
     suspend fun fetchFuturesContract(symbol: String): FuturesContract
+    suspend fun fetchMarketEvents(): List<NewsEventItem>
     fun getTelemetry(): ProviderTelemetry
     fun updateProviderConfig(mode: String, baseUrl: String)
 }
@@ -205,6 +208,44 @@ class HybridIndianMarketDataProvider(
                 timestampIst = spotQuote?.exchangeTimestampIst ?: nowIst,
                 statusMessage = "DEMO MODE: Futures contract OI, basis & premium/discount require a licensed exchange derivatives feed. Spot reference is live-fetched from public feed when available."
             )
+        }
+
+    override suspend fun fetchMarketEvents(): List<NewsEventItem> =
+        withContext(Dispatchers.IO) {
+            if (providerMode != "LICENSED_PROXY" || !licensedProxyBaseUrl.startsWith("https://")) {
+                return@withContext emptyList()
+            }
+            val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
+            try {
+                val req = Request.Builder().url("$licensedProxyBaseUrl/api/v1/events").get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext emptyList()
+                    val body = resp.body?.string() ?: return@withContext emptyList()
+                    val arr = JSONObject(body).optJSONArray("events") ?: return@withContext emptyList()
+                    val items = mutableListOf<NewsEventItem>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val sevName = obj.optString("severity", "ELEVATED")
+                        val sev = enumValues<NewsEventRiskLevel>().firstOrNull { it.name == sevName }
+                            ?: NewsEventRiskLevel.ELEVATED
+                        items.add(
+                            NewsEventItem(
+                                id = obj.optString("id", "ev_$i"),
+                                title = obj.optString("title", "Exchange Announcement"),
+                                source = obj.optString("source", "Licensed Proxy"),
+                                category = obj.optString("category", "EXCHANGE_ANNOUNCEMENT"),
+                                severity = sev,
+                                timestampIst = obj.optString("timestampIst", nowIst),
+                                summary = obj.optString("summary", ""),
+                                isLiveFeedVerified = true
+                            )
+                        )
+                    }
+                    items
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
 
     override fun getTelemetry(): ProviderTelemetry {
