@@ -72,47 +72,39 @@ This repository is pre-configured so secrets, keystores, `.env`, and `app/google
 
 ## GitHub Actions CI/CD (`.github/workflows/android-build.yml`)
 
+Workflow name: **`SIGNALORA AI Android Build`**
+
 ### Triggers
 - `push` to `main`
-- `pull_request`
+- `pull_request` to `main`
 - `workflow_dispatch` (manual trigger from the Actions tab)
 
 ### Pipeline Stages
-1. **Environment Setup:** JDK 21 (Temurin), Android SDK, and Gradle caching (`gradle/actions/setup-gradle`).
-2. **Firebase Config Injection:** Decodes `GOOGLE_SERVICES_JSON_BASE64` into `app/google-services.json` (falls back gracefully to Gradle passthrough mode if unset on fork PRs).
-3. **Gradle Validation:** Validates tasks and debug signing configuration (`./gradlew :app:tasks :app:validateSigningDebug`).
-4. **Unit & Robolectric Tests:** Executes `./gradlew :app:testDebugUnitTest` and uploads test reports.
-5. **Debug APK Build:** Builds `SignaloraAI-v<versionName>-debug.apk` and uploads it as a GitHub Actions artifact.
-6. **Conditional Release APK & AAB Build:** If all 4 signing secrets are configured, builds and uploads signed `SignaloraAI-v<versionName>-release.apk` and `SignaloraAI-v<versionName>-release.aab`. If signing secrets are omitted, the release stage is **skipped without failing the debug build** and clearly noted in the GitHub Actions job summary.
+1. **Environment Setup:** JDK 17 (Temurin), Gradle caching (`gradle/actions/setup-gradle@v4`), and Android SDK (`android-actions/setup-android@v3`).
+2. **CI Preparation:** Decodes `GOOGLE_SERVICES_JSON_BASE64` into `app/google-services.json` if configured (falling back cleanly to Gradle passthrough mode if unset), and generates an ephemeral `debug.keystore` matching `debugConfig` since `debug.keystore` is excluded from Git.
+3. **Build Debug APK:** Runs `./gradlew assembleDebug`.
+4. **Upload Artifact:** Uploads `app/build/outputs/apk/debug/*.apk` as **`SIGNALORA-AI-Debug-APK`**.
 
 ---
 
-## Required GitHub Actions Secrets
+## GitHub Actions Secrets (Optional for Debug CI)
 
-Configure these in **GitHub Repository -> Settings -> Secrets and variables -> Actions**:
+Configure in **GitHub Repository -> Settings -> Secrets and variables -> Actions**:
 
-| Secret Name | Required For | Description |
+| Secret Name | Purpose | Description |
 | --- | --- | --- |
-| `GOOGLE_SERVICES_JSON_BASE64` | Firebase & Release | Base64-encoded contents of `app/google-services.json` |
-| `SIGNING_KEYSTORE_BASE64` | Signed Release APK/AAB | Base64-encoded release `.jks` / `.keystore` file |
-| `STORE_PASSWORD` | Signed Release APK/AAB | Keystore store password |
-| `KEY_PASSWORD` | Signed Release APK/AAB | Key password for the upload key |
-| `KEY_ALIAS` | Signed Release APK/AAB | Key alias inside the keystore |
-| `MARKET_DATA_API_KEY` | Optional Provider | Licensed market-data provider API key (if used via `.env`) |
-| `MARKET_DATA_API_SECRET` | Optional Provider | Licensed market-data provider API secret (if used via `.env`) |
+| `GOOGLE_SERVICES_JSON_BASE64` | Firebase config in CI | Base64-encoded contents of `app/google-services.json` |
 
-### Encoding Secrets to Base64
+### Encoding `google-services.json` to Base64
 
 **Linux:**
 ```bash
 base64 -w 0 app/google-services.json
-base64 -w 0 my-upload-key.jks
 ```
 
 **macOS:**
 ```bash
 base64 -i app/google-services.json | tr -d '\n'
-base64 -i my-upload-key.jks | tr -d '\n'
 ```
 
 ---
