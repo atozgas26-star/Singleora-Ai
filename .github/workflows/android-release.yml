@@ -92,6 +92,7 @@ jobs:
         id: prepare_ci
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           MARKET_DATA_API_KEY: ${{ secrets.MARKET_DATA_API_KEY }}
           MARKET_DATA_API_SECRET: ${{ secrets.MARKET_DATA_API_SECRET }}
         run: |
@@ -116,7 +117,10 @@ jobs:
             printf "\nMARKET_DATA_API_SECRET=%s\n" "$MARKET_DATA_API_SECRET" >> .env
           fi
 
-          if [ ! -f debug.keystore ]; then
+          if [ ! -f debug.keystore ] && [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
+            echo "created_debug_keystore=true" >> "$GITHUB_OUTPUT"
+          elif [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
