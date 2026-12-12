@@ -135,17 +135,41 @@ jobs:
             echo "created_debug_keystore=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Cache Robolectric Android SDK 36
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-sdk36-16-robolectric-13921718-i7
+
+      - name: Pre-fetch Robolectric SDK 36 artifact if missing
+        run: |
+          BASE_DIR="$HOME/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7"
+          BASE_URL="https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7"
+          mkdir -p "$BASE_DIR"
+          for ext in jar jar.sha512 pom pom.sha512; do
+            FILE="$BASE_DIR/android-all-instrumented-16-robolectric-13921718-i7.$ext"
+            if [ ! -s "$FILE" ]; then
+              echo "Downloading $FILE..."
+              curl -fSL --retry 5 --retry-delay 5 -A "Mozilla/5.0" "$BASE_URL/android-all-instrumented-16-robolectric-13921718-i7.$ext" -o "$FILE"
+            fi
+          done
+          ls -lh "$BASE_DIR"
+
       - name: Run unit & Robolectric tests
         id: unit_tests
         run: |
+          OFFLINE_FLAG=""
+          if [ -s "$HOME/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7/android-all-instrumented-16-robolectric-13921718-i7.jar" ]; then
+            OFFLINE_FLAG="-Drobolectric.offline=true"
+          fi
           for attempt in 1 2 3; do
-            if ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace --max-workers=2; then
+            if ./gradlew :app:testDebugUnitTest $OFFLINE_FLAG --no-daemon --stacktrace --max-workers=2; then
               exit 0
             fi
             echo "::warning::Unit test run attempt ${attempt} failed (retrying in 15s)..."
             sleep 15
           done
-          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace --max-workers=2
+          ./gradlew :app:testDebugUnitTest $OFFLINE_FLAG --no-daemon --stacktrace --max-workers=2
 
       - name: Build Debug APK
         id: debug_build
