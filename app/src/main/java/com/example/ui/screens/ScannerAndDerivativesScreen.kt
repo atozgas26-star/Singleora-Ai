@@ -230,17 +230,19 @@ private fun DerivativesAnalysisTab(viewModel: SignaloraViewModel) {
     val selectedSym by viewModel.selectedDerivativesSymbol.collectAsStateWithLifecycle()
     val optionChain by viewModel.optionChain.collectAsStateWithLifecycle()
     val futures by viewModel.futuresContract.collectAsStateWithLifecycle()
+    val futuresReports by viewModel.futuresReports.collectAsStateWithLifecycle()
     val optionEvals by viewModel.indexOptionEvaluations.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
 
-    val fnoSymbols = IndianMarketCatalog.optionIndices + listOf("RELIANCE", "SBIN", "HDFCBANK", "ICICIBANK", "USDINR", "GOLD")
+    val fnoSymbols = (IndianMarketCatalog.optionIndices + IndianMarketCatalog.fnoEquityUnderlyings + listOf("USDINR", "GOLD")).distinct()
     val selectedEval = optionEvals.firstOrNull { it.indexSymbol == selectedSym }
+    val futuresReport = futuresReports[selectedSym]
 
     LazyColumn(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Index / F&O Underlying Switcher
+        // 1. Index & Stock F&O Underlying Switcher
         item {
             Text(
                 text = "OPTION CHAIN & CE/PE SELECTOR",
@@ -249,7 +251,7 @@ private fun DerivativesAnalysisTab(viewModel: SignaloraViewModel) {
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Supports NIFTY, BANK NIFTY, FINNIFTY, MIDCPNIFTY & SENSEX. Compares CE vs PE with OI, Chg OI, IV, Volume, and Bid/Ask spread filters without fabricating unavailable quotes.",
+                text = "Supports NIFTY, BANK NIFTY, FINNIFTY, MIDCPNIFTY, SENSEX, BANKEX & F&O Stock Options. Compares CE vs PE with OI, Chg OI, IV, Greeks, Volume & Bid/Ask spread without fabricating quotes.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -276,14 +278,15 @@ private fun DerivativesAnalysisTab(viewModel: SignaloraViewModel) {
             }
         }
 
-        // 3. Stoxkart-Style Option Chain T-Table (horizontally scrollable for full columns)
+        // 3. Stoxkart-Style Option Chain T-Table
         optionChain?.let { oc ->
             item {
-                val atmStrike = remember(oc.strikes, oc.spotPrice) {
+                val atmStrikeObj = remember(oc.strikes, oc.spotPrice) {
                     val spot = oc.spotPrice
                     if (spot == null || oc.strikes.isEmpty()) null
-                    else oc.strikes.minByOrNull { abs(it.strikePrice - spot) }?.strikePrice
+                    else oc.strikes.minByOrNull { abs(it.strikePrice - spot) }
                 }
+                val atmStrike = atmStrikeObj?.strikePrice
                 val hScroll = rememberScrollState()
 
                 Card(
@@ -307,9 +310,16 @@ private fun DerivativesAnalysisTab(viewModel: SignaloraViewModel) {
                             DataFreshnessChip(oc.freshness)
                         }
                         Text(
-                            text = "Spot: ${oc.spotPrice?.let { "₹${String.format(Locale.US, "%,.2f", it)}" } ?: "UNAVAILABLE"}  |  PCR: ${oc.pcr ?: "N/A"}  |  Max Pain: ${oc.maxPainStrike ?: "N/A"}  |  VIX: ${oc.indiaVix ?: "N/A"}",
+                            text = "Spot: ${oc.spotPrice?.let { "₹${String.format(Locale.US, "%,.2f", it)}" } ?: "UNAVAILABLE"}  |  PCR: ${oc.pcr ?: "N/A"}  |  Max Pain: ${oc.maxPainStrike ?: "N/A"}  |  VIX: ${oc.indiaVix ?: "N/A"}  |  Lot: ${oc.contractLotSize ?: "N/A"}",
                             style = SignaloraMonoSmall
                         )
+                        if (atmStrikeObj != null && (atmStrikeObj.callDelta != null || atmStrikeObj.putDelta != null)) {
+                            Text(
+                                text = "ATM Greeks (${atmStrikeObj.strikePrice.toInt()}): CE Δ=${atmStrikeObj.callDelta ?: "N/A"} Θ=${atmStrikeObj.callTheta ?: "N/A"} | PE Δ=${atmStrikeObj.putDelta ?: "N/A"} Θ=${atmStrikeObj.putTheta ?: "N/A"}",
+                                style = SignaloraMonoSmall,
+                                color = ext.electricBlue
+                            )
+                        }
 
                         if (oc.strikes.isEmpty()) {
                             Surface(color = ext.warningContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -351,7 +361,7 @@ private fun DerivativesAnalysisTab(viewModel: SignaloraViewModel) {
             }
         }
 
-        // 4. Futures Contract Summary
+        // 4. Futures Intelligence & Contract Summary
         futures?.let { fut ->
             item {
                 Card(
@@ -361,12 +371,16 @@ private fun DerivativesAnalysisTab(viewModel: SignaloraViewModel) {
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("FUTURES ANALYSIS • ${fut.symbol}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text("FUTURES INTELLIGENCE • ${fut.symbol}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             DataFreshnessChip(fut.freshness)
                         }
-                        Text("Spot Reference: ${fut.spotPrice?.let { "₹${String.format(Locale.US, "%,.2f", it)}" } ?: "UNAVAILABLE"}", style = SignaloraMonoSmall)
-                        Text("Contract Price: ${fut.contractPrice?.let { "₹$it" } ?: "UNAVAILABLE"}  |  Basis: ${fut.basis ?: "N/A"}  |  OI: ${fut.openInterest ?: "N/A"}", style = SignaloraMonoSmall)
-                        Text("Buildup: ${fut.buildup.label}  •  Expiry: ${fut.expiryIst}", style = MaterialTheme.typography.bodySmall)
+                        Text("Spot Reference: ${fut.spotPrice?.let { "₹${String.format(Locale.US, "%,.2f", it)}" } ?: "UNAVAILABLE"}  |  Lot: ${fut.contractLotSize ?: "N/A"}", style = SignaloraMonoSmall)
+                        Text(
+                            text = "Contract Price: ${fut.contractPrice?.let { "₹$it" } ?: "UNAVAILABLE"}  |  Basis: ${fut.basis ?: "N/A"} (${futuresReport?.basisPct?.let { "$it%" } ?: "N/A"})  |  ${futuresReport?.costOfCarryState?.label ?: "UNAVAILABLE"}",
+                            style = SignaloraMonoSmall
+                        )
+                        Text("OI: ${fut.openInterest ?: "N/A"}  •  Chg OI: ${fut.changeInOi ?: "N/A"}  •  ${futuresReport?.oiPriceSummary ?: fut.buildup.label}", style = MaterialTheme.typography.bodySmall)
+                        Text("Rollover: ${futuresReport?.rolloverRiskLabel ?: fut.expiryIst}", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue)
                         Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp)) {
                             Text(fut.statusMessage, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
                         }
@@ -375,10 +389,10 @@ private fun DerivativesAnalysisTab(viewModel: SignaloraViewModel) {
             }
         }
 
-        // 5. All 5 Indices Comparison List
+        // 5. All Supported Indices Comparison List
         if (optionEvals.isNotEmpty()) {
             item {
-                Text("ALL 5 SUPPORTED INDEX OPTIONS COMPARISON", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("ALL SUPPORTED INDEX OPTIONS COMPARISON (6 INDICES)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             items(optionEvals, key = { it.indexSymbol }) { eval ->
                 IndexOptionEvaluationCard(

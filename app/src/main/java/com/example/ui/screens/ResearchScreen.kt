@@ -14,26 +14,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,11 +47,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.market.IndianMarketCatalog
 import com.example.domain.analysis.AutomaticSignalEngine
 import com.example.domain.model.OptionContractType
+import com.example.domain.model.Timeframe
 import com.example.domain.model.TradingSignal
+import com.example.domain.model.WalkForwardBacktestReport
 import com.example.ui.components.SignalBadge
 import com.example.ui.theme.LocalSignaloraColors
+import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SignaloraMonoSmall
 import com.example.ui.viewmodel.SignaloraViewModel
 import com.example.ui.viewmodel.UiState
@@ -67,6 +76,7 @@ fun ResearchScreen(
     val aiExplanation by viewModel.aiSignalExplanation.collectAsStateWithLifecycle()
     val historyState by viewModel.signalHistoryState.collectAsStateWithLifecycle()
     val lastAutoScanIst by viewModel.lastAutoScanIst.collectAsStateWithLifecycle()
+    val backtestReport by viewModel.walkForwardBacktestReport.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
 
     val bestEquitySignal = remember(autoScanOutcome, autoSignals) {
@@ -78,6 +88,9 @@ fun ResearchScreen(
             ?: (autoScanOutcome.bestOpportunity ?: autoSignals.firstOrNull())?.takeIf { it.optionType != OptionContractType.NONE }
     }
 
+    var backtestSymbol by remember { mutableStateOf("NIFTY50") }
+    var backtestTimeframe by remember { mutableStateOf(Timeframe.DAILY) }
+
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
             Row(
@@ -88,7 +101,7 @@ fun ResearchScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("RESEARCH • SINGLE BEST PICK", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("ANALYTICS & RESEARCH", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(lastAutoScanIst, style = MaterialTheme.typography.labelSmall, color = ext.electricBlue)
                 }
                 IconButton(onClick = { viewModel.refreshMarketData() }) {
@@ -96,10 +109,11 @@ fun ResearchScreen(
                 }
             }
 
-            TabRow(selectedTabIndex = selectedTab) {
+            ScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 12.dp) {
                 Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Equity") })
                 Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Derivative") })
-                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Closed") })
+                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Backtest") }, modifier = Modifier.testTag("analytics_backtest_tab"))
+                Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Closed") })
             }
 
             when (selectedTab) {
@@ -121,7 +135,7 @@ fun ResearchScreen(
                             NoTradeResearchCard(
                                 title = AutomaticSignalEngine.EXACT_NO_TRADE_MESSAGE,
                                 reason = autoScanOutcome.noTradeReason
-                                    ?: "No NSE/BSE Equity setup currently passes all 16 AI Risk Guardian checks.",
+                                    ?: "No NSE/BSE Equity setup currently passes all AI Risk Guardian checks.",
                                 isError = autoScanOutcome.isAutoPausedByProtection
                             )
                         }
@@ -135,7 +149,7 @@ fun ResearchScreen(
                     item {
                         if (bestDerivativeSignal != null) {
                             SingleBestRecommendationCard(
-                                categoryTitle = "SINGLE BEST INDEX OPTION RESEARCH PICK",
+                                categoryTitle = "SINGLE BEST DERIVATIVE PICK",
                                 signal = bestDerivativeSignal,
                                 aiExplanationState = aiExplanation,
                                 onExplainWithAi = { viewModel.explainSpecificSignalWithAi(bestDerivativeSignal) },
@@ -158,7 +172,7 @@ fun ResearchScreen(
                         ) {
                             Icon(Icons.Default.CandlestickChart, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Open Full Option Chain (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX)")
+                            Text("Open Option Chain & Futures (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX, BANKEX)")
                         }
                     }
                     item {
@@ -167,6 +181,58 @@ fun ResearchScreen(
                             isLoadingAi = isExplainingOptionAi,
                             onRefreshAiNarrative = { viewModel.explainNextBestOptionWithAi() }
                         )
+                    }
+                }
+
+                2 -> LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        Surface(
+                            color = ext.warningContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("backtest_isolation_banner")
+                        ) {
+                            Text(
+                                text = "SIMULATED WALK-FORWARD BACKTEST: Uses 60% In-Sample / 40% Out-of-Sample historical fetched OHLC bars with SL-first tie-breaking and statutory brokerage/STT/slippage deductions. Strictly separated from Live Signals, Paper Trades, and Manual Trades.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.warning,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(listOf("NIFTY50", "BANKNIFTY", "SENSEX", "RELIANCE", "HDFCBANK", "TCS")) { sym ->
+                                FilterChip(
+                                    selected = backtestSymbol == sym,
+                                    onClick = { backtestSymbol = sym },
+                                    label = { Text(sym) }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(listOf(Timeframe.DAILY, Timeframe.WEEKLY, Timeframe.M15, Timeframe.H1)) { tf ->
+                                FilterChip(
+                                    selected = backtestTimeframe == tf,
+                                    onClick = { backtestTimeframe = tf },
+                                    label = { Text(tf.label) }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = { viewModel.runWalkForwardBacktest(backtestSymbol, backtestTimeframe) },
+                            colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
+                            modifier = Modifier.fillMaxWidth().testTag("run_walk_forward_backtest_button")
+                        ) {
+                            Text("Run Walk-Forward Backtest ($backtestSymbol • ${backtestTimeframe.label})")
+                        }
+                    }
+                    item {
+                        WalkForwardBacktestReportCard(report = backtestReport)
                     }
                 }
 
@@ -237,6 +303,48 @@ fun ResearchScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WalkForwardBacktestReportCard(report: WalkForwardBacktestReport?) {
+    val ext = LocalSignaloraColors.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp)).testTag("walk_forward_backtest_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (report == null) {
+                Text("Select an Indian instrument and tap Run Walk-Forward Backtest to evaluate out-of-sample performance.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                Text("${report.symbol} (${report.timeframeLabel}) • ${report.candleCountAnalyzed} bars", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                if (report.isInsufficientHistory) {
+                    Text(report.methodologySummary, style = MaterialTheme.typography.bodySmall, color = ext.warning)
+                } else {
+                    Text(
+                        text = "Trades: ${report.totalSignalsTested} (IS ${report.inSampleCount} / OOS ${report.outOfSampleCount}) • Wins: ${report.wins} • Losses: ${report.losses}",
+                        style = SignaloraMonoSmall
+                    )
+                    Text(
+                        text = "Win Rate: ${report.winRatePct}% | Expectancy: ${report.expectancyR}R | Profit Factor: ${report.profitFactor}",
+                        style = SignaloraMonoSmall,
+                        color = if (report.totalNetReturnPct >= 0) ext.buy else ext.sell,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Max Drawdown: ${report.maxDrawdownPct}% | Max Loss Streak: ${report.maxConsecutiveLosses} | Avg R:R 1:${report.avgRiskReward}",
+                        style = SignaloraMonoSmall
+                    )
+                    Text(
+                        text = "Net Simulated Return (after ${report.costsAndSlippageAssumedPct}% costs): ${report.totalNetReturnPct}%",
+                        style = SignaloraMonoSmall,
+                        color = if (report.totalNetReturnPct >= 0) ext.buy else ext.sell
+                    )
+                    Text(report.methodologySummary, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

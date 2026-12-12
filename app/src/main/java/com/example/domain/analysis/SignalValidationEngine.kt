@@ -78,7 +78,7 @@ object SignalValidationEngine {
         if (isOption) {
             val strike = signal.strikePrice
             val spot = spotQuote?.lastPrice ?: 0.0
-            val step = IndianMarketCatalog.strikeStepFor(signal.instrument.symbol)
+            val step = IndianMarketCatalog.strikeStepFor(signal.instrument.symbol, spotQuote?.lastPrice)
             val invalidStrike = strike == null || strike <= 0.0 ||
                 (step > 0 && abs(strike % step) > 0.01) ||
                 (spot > 0.0 && abs(strike - spot) / spot > 0.12)
@@ -104,13 +104,16 @@ object SignalValidationEngine {
             passedChecks++
         }
 
-        // 5. CE/PE alignment with Spot Trend (Wrong CE vs PE check)
+        // 5. CE/PE alignment with Spot Trend (supports CE/PE BUY and CE/PE SELL)
+        val isShortSide = signal.signalType == SignalType.SELL || signal.signalType == SignalType.STRONG_SELL
         if (isOption) {
             val ind = signal.indicators
-            val ceBearishConflict = signal.optionType == OptionContractType.CE && !ind.supertrendBullish && ind.ema9 < ind.ema20 && ind.macdHistogram < 0
-            val peBullishConflict = signal.optionType == OptionContractType.PE && ind.supertrendBullish && ind.ema9 > ind.ema20 && ind.macdHistogram > 0
-            if (ceBearishConflict || peBullishConflict) {
-                errors.add(err(symbol, ValidationErrorCode.WRONG_CE_PE_DIRECTION, "ERROR", "${signal.optionType.label} contradicts spot Supertrend/EMA/MACD alignment.", nowIst))
+            val ceBearishConflict = !isShortSide && signal.optionType == OptionContractType.CE && !ind.supertrendBullish && ind.ema9 < ind.ema20 && ind.macdHistogram < 0
+            val peBullishConflict = !isShortSide && signal.optionType == OptionContractType.PE && ind.supertrendBullish && ind.ema9 > ind.ema20 && ind.macdHistogram > 0
+            val ceSellConflict = isShortSide && signal.optionType == OptionContractType.CE && ind.supertrendBullish && ind.ema9 > ind.ema20 && ind.macdHistogram > 0
+            val peSellConflict = isShortSide && signal.optionType == OptionContractType.PE && !ind.supertrendBullish && ind.ema9 < ind.ema20 && ind.macdHistogram < 0
+            if (ceBearishConflict || peBullishConflict || ceSellConflict || peSellConflict) {
+                errors.add(err(symbol, ValidationErrorCode.WRONG_CE_PE_DIRECTION, "ERROR", "${signal.optionType.label} (${signal.signalType.label}) contradicts spot Supertrend/EMA/MACD alignment.", nowIst))
             } else {
                 passedChecks++
             }
@@ -126,11 +129,11 @@ object SignalValidationEngine {
         }
 
         // 7. Stop-loss validity check (side & minimum distance)
-        val isLongTrade = isOption || signal.signalType == SignalType.BUY || signal.signalType == SignalType.STRONG_BUY
+        val isLongTrade = !isShortSide && (isOption || signal.signalType == SignalType.BUY || signal.signalType == SignalType.STRONG_BUY)
         val invalidSl = when {
             signal.stopLoss <= 0.0 -> true
             isLongTrade -> signal.stopLoss >= signal.entryLow
-            signal.signalType == SignalType.SELL || signal.signalType == SignalType.STRONG_SELL -> signal.stopLoss <= signal.entryHigh
+            isShortSide -> signal.stopLoss <= signal.entryHigh
             else -> false
         }
         if (invalidSl) {
@@ -144,7 +147,7 @@ object SignalValidationEngine {
         val badTargets = if (isLongTrade) {
             signal.target1 <= signal.entryHigh || signal.target2 <= signal.target1 || signal.target3 <= signal.target2 ||
                 ((signal.target3 - midEntry) / midEntry > 3.5 && !isOption)
-        } else if (signal.signalType == SignalType.SELL || signal.signalType == SignalType.STRONG_SELL) {
+        } else if (isShortSide) {
             signal.target1 >= signal.entryLow || signal.target2 >= signal.target1 || signal.target3 >= signal.target2 || signal.target3 <= 0.0
         } else {
             false

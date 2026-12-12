@@ -355,7 +355,7 @@ object AutomaticSignalEngine {
     ): IndexOptionEvaluation {
         val symbol = indexQuote.instrument.symbol
         val spot = indexQuote.lastPrice
-        val step = IndianMarketCatalog.strikeStepFor(symbol)
+        val step = IndianMarketCatalog.strikeStepFor(symbol, spot)
         val atmStrike = spot?.let { ((it / step).roundToInt() * step).toDouble() }
         val calculatedExpiry = IndianMarketClock.getNextExpiryIst(symbol, nowEpochMillis)
         val expiryIst = optionChain?.expiryDateIst?.takeIf { it.isNotBlank() && !it.startsWith("Next Weekly") }
@@ -766,7 +766,7 @@ object AutomaticSignalEngine {
         if (isScanning) {
             return NextBestOptionInsight(
                 status = DashboardOptionStatus.SCANNING,
-                indexName = "ALL 5 INDICES",
+                indexName = "ALL 6 INDICES",
                 optionType = OptionContractType.NONE,
                 strikePrice = null,
                 expiryDateIst = IndianMarketClock.getNextExpiryIst("NIFTY50", nowEpochMillis),
@@ -781,7 +781,7 @@ object AutomaticSignalEngine {
                 validityIst = "Evaluating...",
                 creationTimeIst = nowIst,
                 marketDataTimestampIst = nowIst,
-                statusReason = "Scanning NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY & SENSEX option chains...",
+                statusReason = "Scanning NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX & BANKEX option chains...",
                 validatedSignal = null,
                 selectedEvaluation = null
             )
@@ -844,7 +844,7 @@ object AutomaticSignalEngine {
                 validityIst = sig.expiresAtIst,
                 creationTimeIst = sig.generatedAtIst,
                 marketDataTimestampIst = sig.marketDataTimestampIst,
-                statusReason = "AI Risk Guardian verified across 5 Indian indices (${bestValidated.spotBiasSummary}).",
+                statusReason = "AI Risk Guardian verified across 6 Indian indices (${bestValidated.spotBiasSummary}).",
                 validatedSignal = sig,
                 selectedEvaluation = bestValidated
             )

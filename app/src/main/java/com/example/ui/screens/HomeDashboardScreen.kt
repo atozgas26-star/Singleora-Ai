@@ -22,11 +22,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.CandlestickChart
+import androidx.compose.material.icons.filled.HealthAndSafety
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -55,21 +63,31 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.market.IndianMarketCatalog
 import com.example.domain.analysis.AutomaticSignalEngine
 import com.example.domain.model.AutomaticScanOutcome
+import com.example.domain.model.CapitalProtectionStatus
 import com.example.domain.model.DailyRiskStatus
 import com.example.domain.model.DashboardOptionStatus
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.EventShieldStatus
+import com.example.domain.model.FeedConnectionDashboardState
+import com.example.domain.model.FeedConnectionStatus
 import com.example.domain.model.IndexOptionEvaluation
 import com.example.domain.model.MarketQuote
 import com.example.domain.model.NewsEventRiskLevel
 import com.example.domain.model.NextBestOptionInsight
+import com.example.domain.model.NextBestTradeOpportunity
 import com.example.domain.model.OptionContractType
+import com.example.domain.model.SignalConfirmationStage
+import com.example.domain.model.TradeActionType
 import com.example.domain.model.TradingSignal
+import com.example.ui.components.ConfirmationStageChip
 import com.example.ui.components.DataFreshnessChip
+import com.example.ui.components.EvidenceScoreChip
 import com.example.ui.components.IstClockBanner
 import com.example.ui.components.SignalBadge
 import com.example.ui.components.SignaloraTopHeader
+import com.example.ui.components.TradeActionChip
 import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.HighlightCyan
 import com.example.ui.theme.LocalSignaloraColors
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.RoyalIndigo
@@ -93,7 +111,11 @@ fun HomeDashboardScreen(
     onNavigateVisualStudio: () -> Unit,
     onNavigateHistory: () -> Unit,
     onNavigateAlerts: () -> Unit,
-    onNavigateScanner: () -> Unit
+    onNavigateScanner: () -> Unit,
+    onNavigatePortfolio: () -> Unit = {},
+    onNavigateConnectionDashboard: () -> Unit = {},
+    onNavigateCapitalGuardian: () -> Unit = {},
+    onOpenTradeReview: (NextBestTradeOpportunity) -> Unit = {}
 ) {
     val istClock by viewModel.istClockText.collectAsStateWithLifecycle()
     val marketStatus by viewModel.marketStatus.collectAsStateWithLifecycle()
@@ -108,6 +130,9 @@ fun HomeDashboardScreen(
     val watchlistsState by viewModel.watchlistsState.collectAsStateWithLifecycle()
     val alerts by viewModel.alerts.collectAsStateWithLifecycle()
     val nextBestOption by viewModel.nextBestOptionInsight.collectAsStateWithLifecycle()
+    val nextBestTradeOpportunity by viewModel.nextBestTradeOpportunity.collectAsStateWithLifecycle()
+    val capitalProtection by viewModel.capitalProtectionStatus.collectAsStateWithLifecycle()
+    val feedConnection by viewModel.feedConnectionState.collectAsStateWithLifecycle()
     val dailyRisk by viewModel.dailyRiskStatus.collectAsStateWithLifecycle()
     val eventShield by viewModel.eventShieldStatus.collectAsStateWithLifecycle()
     val isOwnerVerified by viewModel.isOwnerVerified.collectAsStateWithLifecycle()
@@ -140,10 +165,10 @@ fun HomeDashboardScreen(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Stoxkart-style Top Header (Logo, Search, Bell, Profile)
+            // 1. Official Brand Top Header
             item {
                 SignaloraTopHeader(
-                    subtitle = "100% FREE • NSE / BSE / F&O SIGNALS",
+                    subtitle = "ADVANCED MARKET INTELLIGENCE",
                     unreadAlerts = unreadAlerts,
                     onRefresh = { viewModel.refreshMarketData() },
                     onSearch = onNavigateSearch,
@@ -156,15 +181,20 @@ fun HomeDashboardScreen(
                 item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
             }
 
-            // 2. IST Market Clock Strip
+            // 2. IST Clock & Feed Health Strip
             item {
                 IstClockBanner(istClock = istClock, marketStatus = marketStatus)
+                Spacer(Modifier.height(6.dp))
+                ConnectionHealthMiniStrip(
+                    feedState = feedConnection,
+                    onClick = onNavigateConnectionDashboard
+                )
             }
 
-            // 3. Indices & Market Movement Cards (NIFTY 50, BANK NIFTY, SENSEX, FINNIFTY, MIDCPNIFTY)
+            // 3. Indices & Market Overview Strip (NIFTY50, BANKNIFTY, FINNIFTY, SENSEX, BANKEX, MIDCPNIFTY)
             item {
                 SectionHeaderRow(
-                    title = "MARKET INDICES",
+                    title = "MARKET INDICES (NSE / BSE)",
                     actionLabel = "All Charts",
                     onAction = { onOpenSymbol("NIFTY50") }
                 )
@@ -200,50 +230,54 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // 4. F&O and Stocks Quick Navigation Strip (Stoxkart-style icon grid)
+            // 4. Primary Hero Card: NEXT BEST OPPORTUNITY (Consistent 99/100 Strict Evidence Decision Card)
             item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        QuickNavPill(
-                            label = "F&O Chain",
-                            icon = Icons.Default.CandlestickChart,
-                            onClick = onNavigateOptions,
-                            modifier = Modifier.weight(1f).testTag("home_options_tile")
-                        )
-                        QuickNavPill(
-                            label = "Stocks",
-                            icon = Icons.Default.Radar,
-                            onClick = onNavigateScanner,
-                            modifier = Modifier.weight(1f)
-                        )
-                        QuickNavPill(
-                            label = "AI Desk",
-                            icon = Icons.Default.AutoAwesome,
-                            onClick = onNavigateAiAssistant,
-                            modifier = Modifier.weight(1f).testTag("home_ai_assistant_tile")
-                        )
-                        QuickNavPill(
-                            label = "Studio",
-                            icon = Icons.Default.Brush,
-                            onClick = onNavigateVisualStudio,
-                            modifier = Modifier.weight(1f).testTag("home_visual_studio_tile")
-                        )
-                    }
-                }
+                NextBestOpportunityHeroCard(
+                    opportunity = nextBestTradeOpportunity,
+                    fallbackInsight = nextBestOption,
+                    fallbackOutcome = autoScanOutcome,
+                    fallbackSignal = autoSignals.firstOrNull(),
+                    onReviewTrade = { opp -> onOpenTradeReview(opp) },
+                    onOpenResearch = onNavigateResearch,
+                    onOpenConnectionDashboard = onNavigateConnectionDashboard,
+                    onInspectSymbol = onOpenSymbol
+                )
             }
 
-            // 5. Market Overview + Capital Protection + Event Shield Compact Card
+            // 5. 8-Card Quick Access Grid (2 rows x 4 columns)
+            item {
+                SectionHeaderRow(
+                    title = "QUICK ACCESS WORKSPACE",
+                    actionLabel = "Scanner",
+                    onAction = onNavigateScanner
+                )
+                Spacer(Modifier.height(6.dp))
+                QuickAccessEightCardGrid(
+                    onMarketAnalysis = { onOpenSymbol("NIFTY50") },
+                    onOptionChain = onNavigateOptions,
+                    onStockOptions = { onNavigateOptionsFor("RELIANCE") },
+                    onFuturesAnalysis = { onNavigateOptionsFor("BANKNIFTY") },
+                    onEquityScanner = onNavigateScanner,
+                    onPortfolioTracker = onNavigatePortfolio,
+                    onHistoryBacktest = onNavigateResearch,
+                    onRiskFeedHealth = onNavigateConnectionDashboard,
+                    onAiAssistant = onNavigateAiAssistant,
+                    onVisualStudio = onNavigateVisualStudio
+                )
+            }
+
+            // 6. Capital Protection Guardian Panel (RISK LOCK + Emergency Stop)
+            item {
+                CapitalProtectionHomePanel(
+                    protection = capitalProtection,
+                    dailyRisk = dailyRisk,
+                    onToggleEmergencyStop = { viewModel.toggleEmergencyStop() },
+                    onOpenGuardianSettings = onNavigateCapitalGuardian,
+                    onViewHistory = onNavigateHistory
+                )
+            }
+
+            // 7. Market Overview & Smart Auto Scan Telemetry
             item {
                 MarketOverviewCompactCard(
                     niftyQuote = benchmarkQuotes.firstOrNull { it.instrument.symbol == "NIFTY50" },
@@ -263,24 +297,7 @@ fun HomeDashboardScreen(
                 )
             }
 
-            // 6. Research Recommendations Preview (Single Best Stock + Option)
-            item {
-                SectionHeaderRow(
-                    title = "RESEARCH • SINGLE BEST PICK",
-                    actionLabel = "Open Research",
-                    onAction = onNavigateResearch
-                )
-                Spacer(Modifier.height(6.dp))
-                ResearchPreviewCard(
-                    insight = nextBestOption,
-                    outcome = autoScanOutcome,
-                    fallbackSignal = autoSignals.firstOrNull(),
-                    onOpenResearch = onNavigateResearch,
-                    onInspectSymbol = { sym -> onOpenSymbol(sym) }
-                )
-            }
-
-            // 7. Watchlist Preview Card
+            // 8. Watchlist Preview Card
             item {
                 SectionHeaderRow(
                     title = "WATCHLIST PREVIEW",
@@ -296,7 +313,7 @@ fun HomeDashboardScreen(
                 )
             }
 
-            // 8. Top Gainers, Top Losers & Most Active Stocks (Tabbed Stoxkart Movers Card)
+            // 9. Top Gainers, Top Losers & Most Active Stocks
             item {
                 SectionHeaderRow(
                     title = "MARKET MOVERS (NSE / BSE)",
@@ -314,10 +331,10 @@ fun HomeDashboardScreen(
                 )
             }
 
-            // 9. Option Chain 5-Index Shortcuts (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX)
+            // 10. Option Chain 6-Index Shortcuts (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX, BANKEX)
             item {
                 SectionHeaderRow(
-                    title = "OPTION CHAIN SHORTCUTS",
+                    title = "OPTION CHAIN SHORTCUTS (6 INDICES)",
                     actionLabel = "Option Chain",
                     onAction = onNavigateOptions
                 )
@@ -334,15 +351,367 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // 10. Event Shield & Signals-Only Compliance Footer
+            // 11. Event Shield & Private Decision-Support Notice
             item {
                 EventShieldCompactCard(eventShield = eventShield)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Signals & paper-tracking analytics only — zero broker order execution, zero customer funds, zero guaranteed profits. Live actionable publishing requires legal compliance & licensed data.",
+                    text = "Private Decision-Support System • Signals & manual review only — zero broker order execution, zero customer funds, zero profit guarantees.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionHealthMiniStrip(
+    feedState: FeedConnectionDashboardState,
+    onClick: () -> Unit
+) {
+    val ext = LocalSignaloraColors.current
+    val (bg, fg) = when (feedState.connectionStatus) {
+        FeedConnectionStatus.LIVE -> ext.buyContainer to ext.buy
+        FeedConnectionStatus.DELAYED -> ext.warningContainer to ext.warning
+        else -> ext.sellContainer to ext.sell
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, ext.cardBorder, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .testTag("home_feed_health_strip")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.Router, contentDescription = "Feed Health", tint = fg, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "${feedState.providerName} • ${feedState.activeContractsCount} live option contracts",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(color = bg, shape = RoundedCornerShape(6.dp)) {
+                Text(
+                    text = feedState.connectionStatus.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fg,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun NextBestOpportunityHeroCard(
+    opportunity: NextBestTradeOpportunity?,
+    fallbackInsight: NextBestOptionInsight,
+    fallbackOutcome: AutomaticScanOutcome,
+    fallbackSignal: TradingSignal?,
+    onReviewTrade: (NextBestTradeOpportunity) -> Unit,
+    onOpenResearch: () -> Unit,
+    onOpenConnectionDashboard: () -> Unit,
+    onInspectSymbol: (String) -> Unit
+) {
+    val ext = LocalSignaloraColors.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.5.dp, ext.royalIndigo.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+            .testTag("next_best_option_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "NEXT BEST OPPORTUNITY",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = HighlightCyan,
+                    fontWeight = FontWeight.Bold
+                )
+                if (opportunity != null) {
+                    ConfirmationStageChip(opportunity.confirmationStage)
+                }
+            }
+
+            if (opportunity != null && opportunity.actionType != TradeActionType.NO_TRADE) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TradeActionChip(opportunity.actionType)
+                    EvidenceScoreChip(
+                        score = opportunity.evidenceBreakdown.totalScore,
+                        threshold = opportunity.evidenceBreakdown.thresholdForEnter
+                    )
+                }
+                Text(
+                    text = opportunity.displayTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${opportunity.exchange.name} • ${opportunity.segment.displayName} • ${opportunity.timeframe.label} • Regime: ${opportunity.regime.label}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                val progress = (opportunity.evidenceBreakdown.totalScore / 100f).coerceIn(0f, 1f)
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                    color = if (opportunity.evidenceBreakdown.totalScore >= 99) ext.buy else HighlightCyan
+                )
+                Text(
+                    text = "Evidence Quality ${opportunity.evidenceBreakdown.totalScore}/100 (99/100 required for ENTER WINDOW • Not win probability)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Entry: ${opportunity.entryZoneLow?.let { "₹$it–₹${opportunity.entryZoneHigh}" } ?: "N/A"}  |  SL: ${opportunity.stopLoss?.let { "₹$it" } ?: "N/A"}  |  T1: ${opportunity.target1?.let { "₹$it" } ?: "N/A"}",
+                            style = SignaloraMonoSmall,
+                            color = ext.buy,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Net R:R 1:${opportunity.netRiskReward ?: 0.0}  •  Qty: ${opportunity.suggestedQuantity ?: "Blocked"}  •  Charges ₹${opportunity.estimatedChargesAndSlippageInr ?: "N/A"}",
+                            style = SignaloraMonoSmall
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onReviewTrade(opportunity) },
+                        colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f).testTag("hero_review_trade_button")
+                    ) {
+                        Text("Review Trade")
+                    }
+                    OutlinedButton(
+                        onClick = { onInspectSymbol(opportunity.instrumentSymbol) },
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Chart")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenResearch,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("open_12_point_breakdown_button")
+                    ) {
+                        Text("Breakdown")
+                    }
+                }
+            } else if (fallbackOutcome.bestOpportunity != null || fallbackSignal != null || fallbackInsight.validatedSignal != null) {
+                val sig = fallbackOutcome.bestOpportunity ?: fallbackSignal ?: fallbackInsight.validatedSignal!!
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(sig.actionHeadline(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    SignalBadge(sig.signalType)
+                }
+                Text(
+                    text = "Entry ₹${sig.entryLow}–₹${sig.entryHigh} | SL ₹${sig.stopLoss} | T1 ₹${sig.target1} | R:R 1:${sig.riskReward}",
+                    style = SignaloraMonoSmall,
+                    color = ext.buy
+                )
+                OutlinedButton(
+                    onClick = onOpenResearch,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("open_12_point_breakdown_button")
+                ) {
+                    Text("Inspect Research Breakdown")
+                }
+            } else {
+                val stage = opportunity?.confirmationStage ?: SignalConfirmationStage.NO_TRADE
+                val isError = stage == SignalConfirmationStage.REJECT ||
+                    stage == SignalConfirmationStage.WAIT_EVENT_RISK ||
+                    stage == SignalConfirmationStage.DATA_UNAVAILABLE ||
+                    fallbackOutcome.isAutoPausedByProtection ||
+                    fallbackInsight.status == DashboardOptionStatus.RISK_REJECTED
+                Surface(
+                    color = if (isError) ext.sellContainer else ext.warningContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("home_no_trade_card")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = opportunity?.statusHeadline ?: AutomaticSignalEngine.EXACT_NO_TRADE_MESSAGE,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isError) ext.sell else ext.warning
+                        )
+                        Text(
+                            text = opportunity?.statusExplanation ?: fallbackOutcome.noTradeReason ?: fallbackInsight.statusReason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = onOpenResearch,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f).testTag("open_12_point_breakdown_button")
+                    ) {
+                        Text("Inspect Breakdown")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenConnectionDashboard,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Feed Health")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickAccessEightCardGrid(
+    onMarketAnalysis: () -> Unit,
+    onOptionChain: () -> Unit,
+    onStockOptions: () -> Unit,
+    onFuturesAnalysis: () -> Unit,
+    onEquityScanner: () -> Unit,
+    onPortfolioTracker: () -> Unit,
+    onHistoryBacktest: () -> Unit,
+    onRiskFeedHealth: () -> Unit,
+    onAiAssistant: () -> Unit,
+    onVisualStudio: () -> Unit
+) {
+    val ext = LocalSignaloraColors.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                QuickNavPill("Market Chart", Icons.Default.Insights, onMarketAnalysis, Modifier.weight(1f))
+                QuickNavPill("Option Chain", Icons.Default.CandlestickChart, onOptionChain, Modifier.weight(1f).testTag("home_options_tile"))
+                QuickNavPill("Stock Options", Icons.AutoMirrored.Filled.TrendingUp, onStockOptions, Modifier.weight(1f))
+                QuickNavPill("Futures", Icons.Default.Analytics, onFuturesAnalysis, Modifier.weight(1f))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                QuickNavPill("Scanner", Icons.Default.Radar, onEquityScanner, Modifier.weight(1f))
+                QuickNavPill("Portfolio", Icons.Default.AccountBalanceWallet, onPortfolioTracker, Modifier.weight(1f))
+                QuickNavPill("Backtest", Icons.Default.History, onHistoryBacktest, Modifier.weight(1f))
+                QuickNavPill("Feed Health", Icons.Default.HealthAndSafety, onRiskFeedHealth, Modifier.weight(1f))
+            }
+            HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.5f))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onAiAssistant,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f).testTag("home_ai_assistant_tile")
+                ) {
+                    Text("AI Research Desk", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = onVisualStudio,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f).testTag("home_visual_studio_tile")
+                ) {
+                    Text("Visual Studio", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CapitalProtectionHomePanel(
+    protection: CapitalProtectionStatus,
+    dailyRisk: DailyRiskStatus,
+    onToggleEmergencyStop: () -> Unit,
+    onOpenGuardianSettings: () -> Unit,
+    onViewHistory: () -> Unit
+) {
+    val ext = LocalSignaloraColors.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+            .testTag("daily_loss_protection_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Default.Security, contentDescription = null, tint = if (protection.isRiskLocked) ext.sell else ext.buy, modifier = Modifier.size(18.dp))
+                    Text("CAPITAL PROTECTION GUARDIAN", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                }
+                Surface(
+                    color = if (protection.isRiskLocked) ext.sellContainer else ext.buyContainer,
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = if (protection.isRiskLocked) "RISK LOCK" else "PROTECTED",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (protection.isRiskLocked) ext.sell else ext.buy,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Text(protection.safeguardSummary, style = MaterialTheme.typography.bodySmall)
+            val riskProgress = (dailyRisk.usedDailyRiskPct / dailyRisk.maxDailyRiskPct.coerceAtLeast(0.1)).toFloat().coerceIn(0f, 1f)
+            LinearProgressIndicator(
+                progress = { riskProgress },
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                color = if (protection.isRiskLocked || dailyRisk.isDailyCapReached) ext.sell else ext.buy
+            )
+            Text(
+                text = "Capital ₹${String.format(Locale.US, "%,.0f", protection.config.capitalInr)} • Max Risk/Trade ₹${String.format(Locale.US, "%,.0f", protection.maxAllowedRiskPerTradeInr)} • Streak ${protection.consecutiveLosses}/${protection.config.maxConsecutiveLosses}",
+                style = SignaloraMonoSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = onToggleEmergencyStop, modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (protection.config.emergencyStopActive) "Release Stop" else "Emergency Stop",
+                        color = if (protection.config.emergencyStopActive) ext.buy else ext.sell
+                    )
+                }
+                OutlinedButton(onClick = onOpenGuardianSettings, modifier = Modifier.weight(1f)) {
+                    Text("Rules")
+                }
+                OutlinedButton(onClick = onViewHistory, modifier = Modifier.testTag("home_history_tile")) {
+                    Text("Logs")
+                }
             }
         }
     }
@@ -439,17 +808,17 @@ private fun QuickNavPill(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp, horizontal = 4.dp),
+            .padding(vertical = 4.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(42.dp)
-                .background(ext.royalIndigo.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
+                .size(40.dp)
+                .background(ext.royalIndigo.copy(alpha = 0.14f), RoundedCornerShape(11.dp)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = label, tint = ext.royalIndigo, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = label, tint = ext.electricBlue, modifier = Modifier.size(20.dp))
         }
         Text(
             text = label,
@@ -482,12 +851,11 @@ private fun MarketOverviewCompactCard(
         niftyQuote.changePercent < -0.35 -> "Bearish Market Pressure (${fmt(niftyQuote.changePercent)}%)"
         else -> "Range-Bound Consolidation (${fmt(niftyQuote.changePercent)}%)"
     }
-    val riskProgress = (dailyRisk.usedDailyRiskPct / dailyRisk.maxDailyRiskPct.coerceAtLeast(0.1)).toFloat().coerceIn(0f, 1f)
     val badgeText = when {
-        isPrivateTestingBlocked -> "PRIVATE OWNER TESTING"
+        isPrivateTestingBlocked -> "PRIVATE OWNER MODE"
         isEnginePaused -> "ENGINE PAUSED"
         autoScanOutcome.isAutoPausedByProtection -> autoScanOutcome.status.label
-        !isLegalReady -> "COMPLIANCE GATE PENDING"
+        !isLegalReady -> "COMPLIANCE PENDING"
         isLicensedFeed -> "LICENSED LIVE ENGINE"
         else -> "DELAYED PUBLIC FEED"
     }
@@ -498,9 +866,8 @@ private fun MarketOverviewCompactCard(
         modifier = Modifier
             .fillMaxWidth()
             .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
-            .testTag("daily_loss_protection_card")
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -514,7 +881,7 @@ private fun MarketOverviewCompactCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "MARKET OVERVIEW & ENGINE",
+                            text = "SMART AUTO SCAN • MARKET BREADTH",
                             style = MaterialTheme.typography.labelSmall,
                             color = PureWhite.copy(alpha = 0.85f),
                             fontWeight = FontWeight.Bold
@@ -545,155 +912,23 @@ private fun MarketOverviewCompactCard(
                 }
             }
 
-            Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Daily Risk Cap (${fmt(dailyRisk.usedDailyRiskPct)}% / ${fmt(dailyRisk.maxDailyRiskPct)}%)",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (dailyRisk.isDailyCapReached) ext.sell else ext.buy
-                    )
-                    Text(
-                        text = "Cap ₹${String.format(Locale.US, "%,.0f", dailyRisk.userCapitalInr)}",
-                        style = SignaloraMonoSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                LinearProgressIndicator(
-                    progress = { riskProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = if (dailyRisk.isDailyCapReached) ext.sell else ext.buy
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "SL Hits Today: ${dailyRisk.stopLossHitsTodayCount} • Event Shield: ${eventShield.riskLevel.name}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "Performance ›",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ext.electricBlue,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable(onClick = onViewHistory).padding(2.dp).testTag("home_history_tile")
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun ResearchPreviewCard(
-    insight: NextBestOptionInsight,
-    outcome: AutomaticScanOutcome,
-    fallbackSignal: TradingSignal?,
-    onOpenResearch: () -> Unit,
-    onInspectSymbol: (String) -> Unit
-) {
-    val ext = LocalSignaloraColors.current
-    val activeSignal = outcome.bestOpportunity ?: fallbackSignal ?: insight.validatedSignal
-
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
-            .testTag("next_best_option_card")
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (activeSignal != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "VALIDATED BEST OPPORTUNITY",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ext.electricBlue,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = activeSignal.actionHeadline(),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "${activeSignal.instrument.segment.displayName} • ${activeSignal.timeframe.label} • Conf ${activeSignal.confidenceScore}%",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    SignalBadge(activeSignal.signalType)
-                }
                 Text(
-                    text = "Entry ₹${activeSignal.entryLow}–₹${activeSignal.entryHigh}  |  SL ₹${activeSignal.stopLoss}  |  T1 ₹${activeSignal.target1}  |  R:R 1:${activeSignal.riskReward}",
-                    style = SignaloraMonoSmall,
-                    color = ext.buy,
-                    fontWeight = FontWeight.SemiBold
+                    text = "SL Hits Today: ${dailyRisk.stopLossHitsTodayCount} • Event Shield: ${eventShield.riskLevel.name}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = { onInspectSymbol(activeSignal.instrument.symbol) },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Open Chart")
-                    }
-                    OutlinedButton(
-                        onClick = onOpenResearch,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f).testTag("open_12_point_breakdown_button")
-                    ) {
-                        Text("View Research")
-                    }
-                }
-            } else {
-                val isError = outcome.isAutoPausedByProtection || insight.status == DashboardOptionStatus.RISK_REJECTED
-                Surface(
-                    color = if (isError) ext.sellContainer else ext.warningContainer,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("home_no_trade_card")
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = AutomaticSignalEngine.EXACT_NO_TRADE_MESSAGE,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isError) ext.sell else ext.warning
-                        )
-                        Text(
-                            text = outcome.noTradeReason ?: insight.statusReason,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-                OutlinedButton(
-                    onClick = onOpenResearch,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("open_12_point_breakdown_button")
-                ) {
-                    Text("Inspect Equity, Derivative & Option Breakdown")
-                }
+                Text(
+                    text = "History ›",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.electricBlue,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable(onClick = onViewHistory).padding(2.dp)
+                )
             }
         }
     }
@@ -720,7 +955,7 @@ private fun WatchlistPreviewCard(
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (symbolsToShow.isEmpty()) {
                 Text(
-                    text = "No symbols pinned to your watchlist yet. Add NSE/BSE stocks or indices in the Watchlist tab.",
+                    text = "No symbols pinned to your watchlist yet. Add NSE/BSE stocks or indices in Watchlists.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -729,7 +964,7 @@ private fun WatchlistPreviewCard(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Create Watchlist")
+                    Text("Open Watchlists")
                 }
             } else {
                 Text(

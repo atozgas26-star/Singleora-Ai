@@ -1,5 +1,6 @@
 package com.example.data.market
 
+import com.example.BuildConfig
 import com.example.domain.model.BuildupType
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.FuturesContract
@@ -17,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -25,6 +27,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 interface MarketDataProvider {
@@ -35,13 +38,15 @@ interface MarketDataProvider {
     suspend fun fetchMarketEvents(): List<NewsEventItem>
     fun getTelemetry(): ProviderTelemetry
     fun updateProviderConfig(mode: String, baseUrl: String)
+    fun getReconnectAttemptCount(): Int = 0
+    suspend fun reconnectFeed() {}
 }
 
 /**
  * Provider-independent Indian Market Data Engine.
  * - Connects to Admin-configured Licensed Backend Proxy when active (REAL_TIME).
  * - Otherwise fetches genuine delayed exchange OHLCV data from public NSE/BSE feed endpoints (DELAYED).
- * - Never fabricates random live prices or synthetic option chains; clearly labels DEMO / UNAVAILABLE.
+ * - Never fabricates random live prices or synthetic option chains; clearly labels DEMO / UNAVAILABLE / DATA PROVIDER NOT CONFIGURED.
  */
 class HybridIndianMarketDataProvider(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -55,7 +60,10 @@ class HybridIndianMarketDataProvider(
 
     private val totalRequests = AtomicInteger(0)
     private val failedRequests = AtomicInteger(0)
+    private val reconnectAttempts = AtomicInteger(0)
     private val lastLatencyMs = AtomicLong(0L)
+    private val rateLimitCooldownUntilMs = AtomicLong(0L)
+    private val rateLimitRemainingRef = AtomicReference<String?>(null)
     private val lastErrorRef = AtomicReference<String?>(null)
     private val lastUpdatedIstRef = AtomicReference<String>("Not fetched yet")
 
@@ -63,6 +71,36 @@ class HybridIndianMarketDataProvider(
         providerMode = mode
         licensedProxyBaseUrl = baseUrl.trim().trimEnd('/')
     }
+
+    override fun getReconnectAttemptCount(): Int = reconnectAttempts.get()
+
+    override suspend fun reconnectFeed() {
+        val attempt = reconnectAttempts.incrementAndGet()
+        val backoffMs = 500L * (1L shl min(attempt - 1, 4))
+        delay(backoffMs)
+        rateLimitCooldownUntilMs.set(0L)
+        lastErrorRef.set(null)
+        IndianMarketCatalog.findBySymbol("NIFTY50")?.let { nifty ->
+            fetchQuote(nifty, Timeframe.M15)
+        }
+    }
+
+    private fun Request.Builder.applyLicensedHeaders(): Request.Builder {
+        val apiKey = runCatching { BuildConfig.MARKET_DATA_API_KEY }.getOrDefault("").trim()
+            .takeUnless { it == "MARKET_DATA_API_KEY_DEFAULT_VALUE" }.orEmpty()
+        val apiSecret = runCatching { BuildConfig.MARKET_DATA_API_SECRET }.getOrDefault("").trim()
+            .takeUnless { it == "MARKET_DATA_API_SECRET_DEFAULT_VALUE" }.orEmpty()
+        if (apiKey.isNotEmpty()) {
+            header("X-Api-Key", apiKey)
+            header("Authorization", "Bearer $apiKey")
+        }
+        if (apiSecret.isNotEmpty()) {
+            header("X-Api-Secret", apiSecret)
+        }
+        return this
+    }
+
+    private fun isRateLimitedNow(): Boolean = System.currentTimeMillis() < rateLimitCooldownUntilMs.get()
 
     override suspend fun fetchQuote(instrument: Instrument, timeframe: Timeframe): MarketQuote =
         withContext(Dispatchers.IO) {
@@ -76,7 +114,22 @@ class HybridIndianMarketDataProvider(
                 )
             }
 
-            if (providerMode == "LICENSED_PROXY" && licensedProxyBaseUrl.startsWith("https://")) {
+            if (isRateLimitedNow()) {
+                return@withContext unavailableQuote(
+                    instrument,
+                    nowIst,
+                    "Rate limit cooldown active (HTTP 429). Reconnecting automatically."
+                )
+            }
+
+            if (providerMode == "LICENSED_PROXY") {
+                if (!licensedProxyBaseUrl.startsWith("https://")) {
+                    return@withContext unavailableQuote(
+                        instrument,
+                        nowIst,
+                        "DATA PROVIDER NOT CONFIGURED: Set HTTPS Licensed Proxy URL in Owner Control Centre."
+                    )
+                }
                 val proxyResult = fetchFromLicensedProxy(instrument, timeframe, nowIst)
                 if (proxyResult != null) return@withContext proxyResult
             }
@@ -100,19 +153,49 @@ class HybridIndianMarketDataProvider(
             val spotPrice = spotQuote?.lastPrice
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
 
-            if (providerMode == "LICENSED_PROXY" && licensedProxyBaseUrl.startsWith("https://")) {
+            if (providerMode == "LICENSED_PROXY" && !licensedProxyBaseUrl.startsWith("https://")) {
+                return@withContext OptionChainSnapshot(
+                    underlyingSymbol = symbol,
+                    spotPrice = spotPrice,
+                    expiryDateIst = IndianMarketClock.getNextExpiryIst(symbol),
+                    pcr = null,
+                    maxPainStrike = null,
+                    indiaVix = null,
+                    buildupSummary = BuildupType.NEUTRAL,
+                    strikes = emptyList(),
+                    freshness = DataFreshness.UNAVAILABLE,
+                    timestampIst = spotQuote?.exchangeTimestampIst ?: nowIst,
+                    statusMessage = "DATA PROVIDER NOT CONFIGURED: Add authorized HTTPS option-chain feed endpoint in Owner Control Centre."
+                )
+            }
+
+            if (providerMode == "LICENSED_PROXY" && licensedProxyBaseUrl.startsWith("https://") && !isRateLimitedNow()) {
                 val url = "$licensedProxyBaseUrl/api/v1/options/$symbol"
+                val start = System.currentTimeMillis()
+                totalRequests.incrementAndGet()
                 try {
-                    val req = Request.Builder().url(url).get().build()
+                    val req = Request.Builder().url(url).applyLicensedHeaders().get().build()
                     httpClient.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) {
+                        lastLatencyMs.set(System.currentTimeMillis() - start)
+                        resp.header("X-RateLimit-Remaining")?.let { rateLimitRemainingRef.set(it) }
+                        if (resp.code == 429) {
+                            failedRequests.incrementAndGet()
+                            rateLimitCooldownUntilMs.set(System.currentTimeMillis() + 30_000L)
+                            lastErrorRef.set("Option-Chain HTTP 429 Rate Limited")
+                        } else if (resp.isSuccessful) {
                             val body = resp.body?.string()
                             if (!body.isNullOrBlank()) {
+                                lastUpdatedIstRef.set(nowIst)
+                                lastErrorRef.set(null)
                                 return@withContext parseOptionChainJson(symbol, spotPrice, body, nowIst)
                             }
+                        } else {
+                            failedRequests.incrementAndGet()
+                            lastErrorRef.set("Option-Chain HTTP ${resp.code}")
                         }
                     }
                 } catch (e: Exception) {
+                    failedRequests.incrementAndGet()
                     lastErrorRef.set("F&O Proxy error: ${e.message}")
                 }
             }
@@ -120,7 +203,7 @@ class HybridIndianMarketDataProvider(
             OptionChainSnapshot(
                 underlyingSymbol = symbol,
                 spotPrice = spotPrice,
-                expiryDateIst = "Next Weekly Expiry (Thu 15:30 IST)",
+                expiryDateIst = IndianMarketClock.getNextExpiryIst(symbol),
                 pcr = null,
                 maxPainStrike = null,
                 indiaVix = null,
@@ -128,7 +211,7 @@ class HybridIndianMarketDataProvider(
                 strikes = emptyList(),
                 freshness = DataFreshness.UNAVAILABLE,
                 timestampIst = spotQuote?.exchangeTimestampIst ?: nowIst,
-                statusMessage = "DEMO MODE (No Licensed Option-Chain Provider): Live NSE/BSE CE/PE option chain, OI, IV, Bid/Ask, PCR, India VIX & Max Pain require an authorized backend feed in Super Admin. Spot direction bias is computed from verified index candles without fabricating option prices."
+                statusMessage = "DEMO MODE (No Licensed Option-Chain Provider): Live NSE/BSE CE/PE option chain, OI, IV, Greeks, Bid/Ask, PCR, India VIX & Max Pain require an authorized backend feed in Owner Control Centre. Option prices are never fabricated."
             )
         }
 
@@ -161,7 +244,19 @@ class HybridIndianMarketDataProvider(
                         putVolume = item.optLong("putVolume", -1L).takeIf { it >= 0 },
                         putIv = item.optDouble("putIv", Double.NaN).takeIf { !it.isNaN() },
                         putBid = item.optDouble("putBid", Double.NaN).takeIf { !it.isNaN() },
-                        putAsk = item.optDouble("putAsk", Double.NaN).takeIf { !it.isNaN() }
+                        putAsk = item.optDouble("putAsk", Double.NaN).takeIf { !it.isNaN() },
+                        callDelta = item.optDouble("callDelta", Double.NaN).takeIf { !it.isNaN() },
+                        callGamma = item.optDouble("callGamma", Double.NaN).takeIf { !it.isNaN() },
+                        callTheta = item.optDouble("callTheta", Double.NaN).takeIf { !it.isNaN() },
+                        callVega = item.optDouble("callVega", Double.NaN).takeIf { !it.isNaN() },
+                        putDelta = item.optDouble("putDelta", Double.NaN).takeIf { !it.isNaN() },
+                        putGamma = item.optDouble("putGamma", Double.NaN).takeIf { !it.isNaN() },
+                        putTheta = item.optDouble("putTheta", Double.NaN).takeIf { !it.isNaN() },
+                        putVega = item.optDouble("putVega", Double.NaN).takeIf { !it.isNaN() },
+                        callBidQty = item.optLong("callBidQty", -1L).takeIf { it >= 0 },
+                        callAskQty = item.optLong("callAskQty", -1L).takeIf { it >= 0 },
+                        putBidQty = item.optLong("putBidQty", -1L).takeIf { it >= 0 },
+                        putAskQty = item.optLong("putAskQty", -1L).takeIf { it >= 0 }
                     )
                 )
             }
@@ -170,22 +265,34 @@ class HybridIndianMarketDataProvider(
             .firstOrNull { it.name == json.optString("buildupSummary", "NEUTRAL") }
             ?: BuildupType.NEUTRAL
 
+        val epochSec = json.optLong("timestampEpochSec", 0L).takeIf { it > 0L }
+        val lotSize = json.optInt("lotSize", -1).takeIf { it > 0 }
+            ?: json.optInt("contractLotSize", -1).takeIf { it > 0 }
+        val tickSize = json.optDouble("tickSize", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
+        val tsIst = json.optString("timestampIst", "").ifBlank {
+            epochSec?.let { IndianMarketClock.formatIstShort(it * 1000L) } ?: nowIst
+        }
+
         return OptionChainSnapshot(
             underlyingSymbol = symbol,
             spotPrice = json.optDouble("spotPrice", fallbackSpot ?: Double.NaN).takeIf { !it.isNaN() },
-            expiryDateIst = json.optString("expiryIst", "Weekly Expiry"),
+            expiryDateIst = json.optString("expiryIst", IndianMarketClock.getNextExpiryIst(symbol)),
             pcr = json.optDouble("pcr", Double.NaN).takeIf { !it.isNaN() },
             maxPainStrike = json.optDouble("maxPain", Double.NaN).takeIf { !it.isNaN() },
             indiaVix = json.optDouble("indiaVix", Double.NaN).takeIf { !it.isNaN() },
             buildupSummary = buildup,
             strikes = parsedStrikes,
             freshness = if (parsedStrikes.isNotEmpty()) DataFreshness.REAL_TIME else DataFreshness.UNAVAILABLE,
-            timestampIst = json.optString("timestampIst", nowIst),
+            timestampIst = tsIst,
             statusMessage = if (parsedStrikes.isNotEmpty()) {
                 "Connected to Licensed F&O Backend Proxy (${parsedStrikes.size} strikes)"
             } else {
                 "Licensed proxy returned no active strikes for $symbol."
-            }
+            },
+            exchangeTimestampEpochSec = epochSec,
+            contractLotSize = lotSize,
+            tickSize = tickSize,
+            activeContractsCount = parsedStrikes.size * 2
         )
     }
 
@@ -194,6 +301,29 @@ class HybridIndianMarketDataProvider(
             val inst = IndianMarketCatalog.findBySymbol(symbol)
             val spotQuote = inst?.let { fetchQuote(it, Timeframe.M15) }
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
+
+            if (providerMode == "LICENSED_PROXY" && licensedProxyBaseUrl.startsWith("https://") && !isRateLimitedNow()) {
+                val url = "$licensedProxyBaseUrl/api/v1/futures/$symbol"
+                totalRequests.incrementAndGet()
+                try {
+                    val req = Request.Builder().url(url).applyLicensedHeaders().get().build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val body = resp.body?.string()
+                            if (!body.isNullOrBlank()) {
+                                lastUpdatedIstRef.set(nowIst)
+                                return@withContext parseFuturesJson(symbol, spotQuote?.lastPrice, body, nowIst)
+                            }
+                        } else {
+                            failedRequests.incrementAndGet()
+                            lastErrorRef.set("Futures Proxy HTTP ${resp.code}")
+                        }
+                    }
+                } catch (e: Exception) {
+                    failedRequests.incrementAndGet()
+                    lastErrorRef.set("Futures Proxy error: ${e.message}")
+                }
+            }
 
             FuturesContract(
                 symbol = "$symbol-FUT",
@@ -206,9 +336,61 @@ class HybridIndianMarketDataProvider(
                 buildup = BuildupType.NEUTRAL,
                 freshness = DataFreshness.UNAVAILABLE,
                 timestampIst = spotQuote?.exchangeTimestampIst ?: nowIst,
-                statusMessage = "DEMO MODE: Futures contract OI, basis & premium/discount require a licensed exchange derivatives feed. Spot reference is live-fetched from public feed when available."
+                statusMessage = if (providerMode == "LICENSED_PROXY" && !licensedProxyBaseUrl.startsWith("https://")) {
+                    "DATA PROVIDER NOT CONFIGURED: Futures contract OI, basis & premium/discount require a licensed exchange derivatives endpoint."
+                } else {
+                    "DEMO MODE: Futures contract OI, basis & premium/discount require a licensed exchange derivatives feed. Spot reference is fetched from public feed when available."
+                }
             )
         }
+
+    internal fun parseFuturesJson(
+        symbol: String,
+        fallbackSpot: Double?,
+        jsonBody: String,
+        nowIst: String
+    ): FuturesContract {
+        val json = JSONObject(jsonBody)
+        val spot = json.optDouble("spotPrice", fallbackSpot ?: Double.NaN).takeIf { !it.isNaN() }
+        val futPrice = json.optDouble("contractPrice", Double.NaN).takeIf { !it.isNaN() }
+            ?: json.optDouble("ltp", Double.NaN).takeIf { !it.isNaN() }
+        val basis = json.optDouble("basis", Double.NaN).takeIf { !it.isNaN() }
+            ?: if (spot != null && futPrice != null) ((futPrice - spot) * 100.0).roundToInt() / 100.0 else null
+        val buildup = enumValues<BuildupType>()
+            .firstOrNull { it.name == json.optString("buildup", "NEUTRAL") }
+            ?: BuildupType.NEUTRAL
+        val epochSec = json.optLong("timestampEpochSec", 0L).takeIf { it > 0L }
+        val lotSize = json.optInt("lotSize", -1).takeIf { it > 0 }
+            ?: json.optInt("contractLotSize", -1).takeIf { it > 0 }
+        val tsIst = json.optString("timestampIst", "").ifBlank {
+            epochSec?.let { IndianMarketClock.formatIstShort(it * 1000L) } ?: nowIst
+        }
+
+        return FuturesContract(
+            symbol = json.optString("symbol", "$symbol-FUT"),
+            expiryIst = json.optString("expiryIst", "Monthly Expiry (Last Thu 15:30 IST)"),
+            contractPrice = futPrice,
+            spotPrice = spot,
+            basis = basis,
+            openInterest = json.optLong("openInterest", -1L).takeIf { it >= 0 },
+            volume = json.optLong("volume", -1L).takeIf { it >= 0 },
+            buildup = buildup,
+            freshness = if (futPrice != null) DataFreshness.REAL_TIME else DataFreshness.UNAVAILABLE,
+            timestampIst = tsIst,
+            statusMessage = if (futPrice != null) {
+                "Connected to Licensed Futures Feed"
+            } else {
+                "Licensed futures contract price unavailable."
+            },
+            changeInOi = json.optLong("changeInOi", Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE },
+            exchangeTimestampEpochSec = epochSec,
+            contractLotSize = lotSize,
+            bidPrice = json.optDouble("bidPrice", Double.NaN).takeIf { !it.isNaN() },
+            askPrice = json.optDouble("askPrice", Double.NaN).takeIf { !it.isNaN() },
+            bidQty = json.optLong("bidQty", -1L).takeIf { it >= 0 },
+            askQty = json.optLong("askQty", -1L).takeIf { it >= 0 }
+        )
+    }
 
     override suspend fun fetchMarketEvents(): List<NewsEventItem> =
         withContext(Dispatchers.IO) {
@@ -217,7 +399,7 @@ class HybridIndianMarketDataProvider(
             }
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
             try {
-                val req = Request.Builder().url("$licensedProxyBaseUrl/api/v1/events").get().build()
+                val req = Request.Builder().url("$licensedProxyBaseUrl/api/v1/events").applyLicensedHeaders().get().build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext emptyList()
                     val body = resp.body?.string() ?: return@withContext emptyList()
@@ -251,15 +433,19 @@ class HybridIndianMarketDataProvider(
     override fun getTelemetry(): ProviderTelemetry {
         val total = totalRequests.get()
         val failed = failedRequests.get()
+        val remaining = rateLimitRemainingRef.get()
+            ?: if (providerMode == "LICENSED_PROXY") "Managed by Backend" else "Public Delayed Feed"
         return ProviderTelemetry(
             providerMode = providerMode,
             endpointConfigured = licensedProxyBaseUrl.startsWith("https://"),
             totalRequests = total,
             failedRequests = failed,
             lastLatencyMs = lastLatencyMs.get(),
-            rateLimitRemaining = if (providerMode == "LICENSED_PROXY") "Managed by Backend" else "Public Delayed Feed",
+            rateLimitRemaining = remaining,
             lastUpdatedIst = lastUpdatedIstRef.get(),
             connectionStatus = when {
+                providerMode == "LICENSED_PROXY" && !licensedProxyBaseUrl.startsWith("https://") -> "Not Configured"
+                isRateLimitedNow() -> "Rate-Limited (Cooldown)"
                 total == 0 -> "Idle (Awaiting First Sync)"
                 failed < total -> "Connected (${total - failed}/$total OK)"
                 else -> "Degraded / Offline"
@@ -277,9 +463,16 @@ class HybridIndianMarketDataProvider(
         totalRequests.incrementAndGet()
         val url = "$licensedProxyBaseUrl/api/v1/quote?symbol=${instrument.symbol}&exchange=${instrument.exchange.name}&interval=${timeframe.apiInterval}"
         return try {
-            val req = Request.Builder().url(url).get().build()
+            val req = Request.Builder().url(url).applyLicensedHeaders().get().build()
             httpClient.newCall(req).execute().use { resp ->
                 lastLatencyMs.set(System.currentTimeMillis() - start)
+                resp.header("X-RateLimit-Remaining")?.let { rateLimitRemainingRef.set(it) }
+                if (resp.code == 429) {
+                    failedRequests.incrementAndGet()
+                    rateLimitCooldownUntilMs.set(System.currentTimeMillis() + 30_000L)
+                    lastErrorRef.set("Proxy HTTP 429 Rate Limited")
+                    return null
+                }
                 if (!resp.isSuccessful) {
                     failedRequests.incrementAndGet()
                     lastErrorRef.set("Proxy HTTP ${resp.code}")

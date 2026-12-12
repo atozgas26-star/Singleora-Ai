@@ -104,7 +104,12 @@ fun ProfileScreen(
                                 Text("Role: ${profile?.role ?: "FREE_USER"}", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                             }
                             Surface(color = ext.buyContainer, shape = RoundedCornerShape(8.dp)) {
-                                Text("FREE PUBLIC ACCESS (ALL USERS EQUAL)", style = MaterialTheme.typography.labelSmall, color = ext.buy, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                Text(
+                                    text = if (com.example.domain.config.SignaloraFeatureFlags.PRIVATE_MODE) "PRIVATE PERSONAL MODE" else "FREE PUBLIC ACCESS",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.buy,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
                             }
                         }
                     }

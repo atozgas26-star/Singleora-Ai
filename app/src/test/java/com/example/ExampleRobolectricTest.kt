@@ -6,10 +6,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.domain.analysis.TechnicalIndicatorEngine
 import com.example.domain.model.DataFreshness
@@ -136,7 +138,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `stoxkart top header and 5-tab bottom navigation render required trading tabs`() {
+    fun `stoxkart top header and 4-tab bottom navigation render required trading tabs`() {
         composeTestRule.setContent {
             SignaloraTheme(themeMode = AppThemeMode.LIGHT) {
                 Column {
@@ -155,14 +157,110 @@ class ExampleRobolectricTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("SIGNALORA AI").assertIsDisplayed()
+        composeTestRule.onNodeWithText("ADVANCED MARKET INTELLIGENCE").assertIsDisplayed()
         composeTestRule.onNodeWithTag("header_search_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("alerts_bell_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("header_profile_button").assertIsDisplayed()
         composeTestRule.onNodeWithText("Home").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Watchlist").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Portfolio").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Orders").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Research").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Trade").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Analytics").assertIsDisplayed()
+        composeTestRule.onNodeWithText("More").assertIsDisplayed()
+    }
+
+    @Test
+    fun `trade review screen displays strict evidence score, zero-broker disclaimer, and confirm button`() {
+        val sampleOpportunity = com.example.domain.model.NextBestTradeOpportunity(
+            actionType = com.example.domain.model.TradeActionType.BUY_CE,
+            confirmationStage = com.example.domain.model.SignalConfirmationStage.ENTER_WINDOW,
+            displayTitle = "BUY NIFTY 24200 CE",
+            instrumentSymbol = "NIFTY50",
+            tradingSymbol = "NIFTY50 24200 CE",
+            exchange = com.example.domain.model.Exchange.NSE,
+            segment = com.example.domain.model.MarketSegment.INDEX_OPTIONS,
+            timeframe = com.example.domain.model.Timeframe.M15,
+            regime = com.example.domain.model.MarketRegimeType.STRONG_UPTREND,
+            evidenceBreakdown = com.example.domain.model.EvidenceScoreBreakdown(
+                totalScore = 99,
+                thresholdForEnter = 99,
+                categories = listOf(
+                    com.example.domain.model.EvidenceCategoryScore("Trend & MTF Alignment", 10, 10, "Verified")
+                ),
+                passedChecks = listOf("Trend & MTF Aligned"),
+                failedChecks = emptyList(),
+                missingInformation = emptyList(),
+                rejectionReasons = emptyList(),
+                explanationNote = "Evidence Quality Score (99/100) — NOT a win-probability."
+            ),
+            entryZoneLow = 142.0,
+            entryZoneHigh = 145.0,
+            maxAcceptableEntry = 147.0,
+            currentMarketPrice = 144.0,
+            stopLoss = 122.0,
+            target1 = 178.0,
+            target2 = 205.0,
+            target3 = 235.0,
+            verifiedLotSize = 75,
+            suggestedQuantity = 75,
+            maxLossInr = 1650.0,
+            grossRewardInr = 2550.0,
+            netRewardAfterCostsInr = 2460.0,
+            estimatedChargesAndSlippageInr = 90.0,
+            netRiskReward = 1.49,
+            invalidationRule = "Invalidate below SL ₹122.0",
+            setupTimestampIst = "12 May 2026, 10:30 IST",
+            triggerTimestampIst = "12 May 2026, 10:31 IST",
+            marketDataTimestampIst = "12 May 2026, 10:31 IST",
+            expiresAtIst = "12 May 2026, 12:30 IST",
+            expiryCountdownSeconds = 3600L,
+            isMissedEntry = false,
+            dataFreshness = DataFreshness.REAL_TIME,
+            linkedSignal = null,
+            orderFlow = com.example.domain.model.OrderFlowTelemetry(
+                isAvailable = false,
+                statusLabel = "ORDER FLOW DATA UNAVAILABLE",
+                bidQty = null,
+                askQty = null,
+                imbalanceRatio = null,
+                aggressiveDelta = null,
+                volumeDelta = null,
+                vwapDistancePct = null,
+                liquiditySweepDetected = false,
+                absorptionZoneLabel = null,
+                interpretation = "Level-2 order flow not supplied."
+            ),
+            statusHeadline = "ENTER WINDOW • BUY NIFTY 24200 CE",
+            statusExplanation = "Strict 99/100 checks passed."
+        )
+        val cpStatus = com.example.domain.model.CapitalProtectionStatus(
+            config = com.example.domain.model.CapitalProtectionConfig(),
+            isRiskLocked = false,
+            lockReason = null,
+            dailyLossUsedPct = 0.0,
+            dailyLossUsedInr = 0.0,
+            tradesTakenToday = 0,
+            consecutiveLosses = 0,
+            maxAllowedRiskPerTradeInr = 500.0,
+            maxPositionValueInr = 25_000.0,
+            safeguardSummary = "Protected: Max risk ₹500/trade"
+        )
+
+        composeTestRule.setContent {
+            SignaloraTheme(themeMode = AppThemeMode.DARK) {
+                com.example.ui.screens.TradeReviewScreen(
+                    opportunity = sampleOpportunity,
+                    protectionStatus = cpStatus,
+                    onBack = {},
+                    onConfirmReview = { _, _, _, _ -> }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("TRADE REVIEW & CONFIRM").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("trade_review_disclaimer").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("trade_review_list")
+            .performScrollToNode(hasTestTag("trade_review_confirm_button"))
+        composeTestRule.onNodeWithTag("trade_review_confirm_button")
+            .assertIsDisplayed()
     }
 
     @Test

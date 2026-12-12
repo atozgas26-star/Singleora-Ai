@@ -13,20 +13,22 @@ object IndianMarketCatalog {
         "BANKNIFTY",
         "FINNIFTY",
         "MIDCPNIFTY",
-        "SENSEX"
+        "SENSEX",
+        "BANKEX"
     )
 
     val instruments: List<Instrument> = listOf(
-        // Major Indian Indices & Index Options Underlyings
+        // Major Indian Indices & Index Options Underlyings (NSE & BSE)
         Instrument("NIFTY50", "NIFTY 50 Index", Exchange.NSE, MarketSegment.INDEX_OPTIONS, "Indices", MarketCapCategory.INDEX, "^NSEI", isIndex = true, isFnoEligible = true, indexGroup = "NIFTY 50"),
         Instrument("BANKNIFTY", "NIFTY Bank Index", Exchange.NSE, MarketSegment.INDEX_OPTIONS, "Banking Index", MarketCapCategory.INDEX, "^NSEBANK", isIndex = true, isFnoEligible = true, indexGroup = "BANK NIFTY"),
         Instrument("FINNIFTY", "NIFTY Financial Services", Exchange.NSE, MarketSegment.INDEX_OPTIONS, "Financials Index", MarketCapCategory.INDEX, "NIFTY_FIN_SERVICE.NS", isIndex = true, isFnoEligible = true, indexGroup = "FINNIFTY"),
         Instrument("MIDCPNIFTY", "NIFTY Midcap Select", Exchange.NSE, MarketSegment.INDEX_OPTIONS, "Midcap Index", MarketCapCategory.MID_CAP, "NIFTY_MID_SELECT.NS", isIndex = true, isFnoEligible = true, indexGroup = "MIDCPNIFTY"),
         Instrument("SENSEX", "BSE SENSEX 30", Exchange.BSE, MarketSegment.INDEX_OPTIONS, "Indices", MarketCapCategory.INDEX, "^BSESN", isIndex = true, isFnoEligible = true, indexGroup = "SENSEX"),
+        Instrument("BANKEX", "BSE BANKEX Index", Exchange.BSE, MarketSegment.INDEX_OPTIONS, "Banking Index", MarketCapCategory.INDEX, "^BSEBANK", isIndex = true, isFnoEligible = true, indexGroup = "BANKEX"),
         Instrument("NIFTYMIDCAP100", "NIFTY Midcap 100", Exchange.NSE, MarketSegment.EQUITY_DELIVERY, "Midcap Index", MarketCapCategory.MID_CAP, "^CRSMID", isIndex = true, isFnoEligible = false, indexGroup = "NIFTY 200"),
         Instrument("NIFTYSMLCAP100", "NIFTY Smallcap 100", Exchange.NSE, MarketSegment.EQUITY_DELIVERY, "Smallcap Index", MarketCapCategory.SMALL_CAP, "NIFTY_SMLCAP_100.NS", isIndex = true, isFnoEligible = false, indexGroup = "NIFTY 500"),
 
-        // NIFTY 50 & BANK NIFTY Constituents
+        // NIFTY 50, BANK NIFTY & F&O Eligible Equities
         Instrument("RELIANCE", "Reliance Industries Ltd", Exchange.NSE, MarketSegment.EQUITY_INTRADAY, "Energy", MarketCapCategory.LARGE_CAP, "RELIANCE.NS", isFnoEligible = true, indexGroup = "NIFTY 50"),
         Instrument("TCS", "Tata Consultancy Services", Exchange.NSE, MarketSegment.EQUITY_DELIVERY, "IT Services", MarketCapCategory.LARGE_CAP, "TCS.NS", isFnoEligible = true, indexGroup = "NIFTY 50"),
         Instrument("HDFCBANK", "HDFC Bank Ltd", Exchange.NSE, MarketSegment.EQUITY_INTRADAY, "Banking", MarketCapCategory.LARGE_CAP, "HDFCBANK.NS", isFnoEligible = true, indexGroup = "BANK NIFTY"),
@@ -56,7 +58,11 @@ object IndianMarketCatalog {
         Instrument("GOLD", "Gold Commodity Reference", Exchange.BSE, MarketSegment.COMMODITY_DERIVATIVES, "Commodities", MarketCapCategory.DERIVATIVE, "GC=F", isFnoEligible = true, indexGroup = "COMMODITY")
     )
 
-    val defaultBenchmarks: List<String> = listOf("NIFTY50", "BANKNIFTY", "SENSEX", "FINNIFTY", "MIDCPNIFTY")
+    val defaultBenchmarks: List<String> = listOf("NIFTY50", "BANKNIFTY", "FINNIFTY", "SENSEX", "BANKEX", "MIDCPNIFTY")
+
+    val fnoEquityUnderlyings: List<String> = instruments
+        .filter { !it.isIndex && it.isFnoEligible && it.segment != MarketSegment.CURRENCY_DERIVATIVES && it.segment != MarketSegment.COMMODITY_DERIVATIVES }
+        .map { it.symbol }
 
     fun findBySymbol(symbol: String): Instrument? =
         instruments.firstOrNull { it.symbol.equals(symbol, ignoreCase = true) }
@@ -70,10 +76,27 @@ object IndianMarketCatalog {
         }
     }
 
-    fun strikeStepFor(indexSymbol: String): Int = when (indexSymbol.uppercase()) {
-        "BANKNIFTY" -> 100
-        "SENSEX" -> 100
+    fun strikeStepFor(indexSymbol: String, spotPrice: Double? = null): Int = when (indexSymbol.uppercase()) {
+        "BANKNIFTY", "SENSEX", "BANKEX" -> 100
         "MIDCPNIFTY" -> 25
-        else -> 50 // NIFTY50 & FINNIFTY
+        "NIFTY50", "FINNIFTY" -> 50
+        else -> {
+            // Equity F&O dynamic strike step estimation only as fallback when strike grid unavailable
+            val s = spotPrice ?: 1000.0
+            when {
+                s < 250.0 -> 5
+                s < 1000.0 -> 10
+                s < 2500.0 -> 20
+                s < 5000.0 -> 50
+                else -> 100
+            }
+        }
     }
+
+    /**
+     * Never hardcodes dynamic exchange lot sizes when live contract master is absent;
+     * uses provider-supplied lot size when verified (> 0).
+     */
+    fun verifiedLotSizeOrNull(providerLotSize: Int?): Int? =
+        providerLotSize?.takeIf { it > 0 }
 }

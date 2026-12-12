@@ -4,16 +4,22 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.model.CapitalProtectionConfig
+import com.example.domain.model.ManualReviewedTradeRecord
 import com.example.ui.theme.AppThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.signaloraDataStore by preferencesDataStore(name = "signalora_prefs")
 
 data class LocalAppPreferences(
-    val themeMode: AppThemeMode = AppThemeMode.LIGHT,
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
     val hasSeenOnboarding: Boolean = false,
     val savedScannerPreset: String = "ALL",
     val userCapitalInr: Double = 100_000.0,
@@ -27,7 +33,9 @@ data class LocalAppPreferences(
     val alertExpiredSignals: Boolean = true,
     val alertMarketSession: Boolean = true,
     val alertSystemPause: Boolean = true,
-    val alertNoTradeUpdates: Boolean = true
+    val alertNoTradeUpdates: Boolean = true,
+    val capitalProtectionConfig: CapitalProtectionConfig = CapitalProtectionConfig(),
+    val manualReviewedTrades: List<ManualReviewedTradeRecord> = emptyList()
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -48,16 +56,46 @@ class PreferencesRepository(private val context: Context) {
         val ALERT_SESSION = booleanPreferencesKey("alert_market_session")
         val ALERT_SYSTEM_PAUSE = booleanPreferencesKey("alert_system_pause")
         val ALERT_NO_TRADE = booleanPreferencesKey("alert_no_trade_updates")
+
+        // Capital Protection Guardian keys
+        val CP_RISK_PER_TRADE_PCT = doublePreferencesKey("cp_risk_per_trade_pct")
+        val CP_MAX_DAILY_LOSS_PCT = doublePreferencesKey("cp_max_daily_loss_pct")
+        val CP_MAX_TRADES_PER_DAY = intPreferencesKey("cp_max_trades_per_day")
+        val CP_MAX_CONSECUTIVE_LOSSES = intPreferencesKey("cp_max_consecutive_losses")
+        val CP_MAX_POSITION_SIZE_PCT = doublePreferencesKey("cp_max_position_size_pct")
+        val CP_MIN_LIQUIDITY_VOLUME = longPreferencesKey("cp_min_liquidity_volume")
+        val CP_MAX_SPREAD_PCT = doublePreferencesKey("cp_max_spread_pct")
+        val CP_SLIPPAGE_PCT = doublePreferencesKey("cp_slippage_pct")
+        val CP_BROKERAGE_INR = doublePreferencesKey("cp_brokerage_inr")
+        val CP_EMERGENCY_STOP = booleanPreferencesKey("cp_emergency_stop")
+
+        val MANUAL_REVIEWED_TRADES_JSON = stringPreferencesKey("manual_reviewed_trades_json")
     }
 
     val preferencesFlow: Flow<LocalAppPreferences> = context.signaloraDataStore.data.map { prefs ->
-        val themeStr = prefs[Keys.THEME_MODE] ?: AppThemeMode.LIGHT.name
-        val theme = enumValues<AppThemeMode>().firstOrNull { it.name == themeStr } ?: AppThemeMode.LIGHT
+        val themeStr = prefs[Keys.THEME_MODE] ?: AppThemeMode.DARK.name
+        val theme = enumValues<AppThemeMode>().firstOrNull { it.name == themeStr } ?: AppThemeMode.DARK
+        val capital = (prefs[Keys.USER_CAPITAL_INR] ?: 100_000.0).coerceIn(1_000.0, 100_000_000.0)
+        val cp = CapitalProtectionConfig(
+            capitalInr = capital,
+            riskPerTradePct = (prefs[Keys.CP_RISK_PER_TRADE_PCT] ?: 0.5).coerceIn(0.1, 5.0),
+            maxDailyLossPct = (prefs[Keys.CP_MAX_DAILY_LOSS_PCT] ?: 1.5).coerceIn(0.2, 10.0),
+            maxTradesPerDay = (prefs[Keys.CP_MAX_TRADES_PER_DAY] ?: 3).coerceIn(1, 20),
+            maxConsecutiveLosses = (prefs[Keys.CP_MAX_CONSECUTIVE_LOSSES] ?: 2).coerceIn(1, 10),
+            maxPositionSizePct = (prefs[Keys.CP_MAX_POSITION_SIZE_PCT] ?: 25.0).coerceIn(5.0, 100.0),
+            minLiquidityVolume = (prefs[Keys.CP_MIN_LIQUIDITY_VOLUME] ?: 5_000L).coerceAtLeast(100L),
+            maxSpreadPct = (prefs[Keys.CP_MAX_SPREAD_PCT] ?: 3.5).coerceIn(0.2, 15.0),
+            slippagePct = (prefs[Keys.CP_SLIPPAGE_PCT] ?: 0.15).coerceIn(0.0, 3.0),
+            brokeragePerOrderInr = (prefs[Keys.CP_BROKERAGE_INR] ?: 20.0).coerceIn(0.0, 500.0),
+            emergencyStopActive = prefs[Keys.CP_EMERGENCY_STOP] ?: false
+        )
+        val reviewedTrades = decodeManualTrades(prefs[Keys.MANUAL_REVIEWED_TRADES_JSON])
+
         LocalAppPreferences(
             themeMode = theme,
             hasSeenOnboarding = prefs[Keys.HAS_SEEN_ONBOARDING] ?: false,
             savedScannerPreset = prefs[Keys.SAVED_SCANNER_PRESET] ?: "ALL",
-            userCapitalInr = (prefs[Keys.USER_CAPITAL_INR] ?: 100_000.0).coerceIn(1_000.0, 100_000_000.0),
+            userCapitalInr = capital,
             alertBuySignals = prefs[Keys.ALERT_BUY] ?: true,
             alertSellSignals = prefs[Keys.ALERT_SELL] ?: true,
             alertCeBuySignals = prefs[Keys.ALERT_CE_BUY] ?: true,
@@ -68,7 +106,9 @@ class PreferencesRepository(private val context: Context) {
             alertExpiredSignals = prefs[Keys.ALERT_EXPIRED] ?: true,
             alertMarketSession = prefs[Keys.ALERT_SESSION] ?: true,
             alertSystemPause = prefs[Keys.ALERT_SYSTEM_PAUSE] ?: true,
-            alertNoTradeUpdates = prefs[Keys.ALERT_NO_TRADE] ?: true
+            alertNoTradeUpdates = prefs[Keys.ALERT_NO_TRADE] ?: true,
+            capitalProtectionConfig = cp,
+            manualReviewedTrades = reviewedTrades
         )
     }
 
@@ -87,6 +127,41 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setUserCapitalInr(capitalInr: Double) {
         context.signaloraDataStore.edit {
             it[Keys.USER_CAPITAL_INR] = capitalInr.coerceIn(1_000.0, 100_000_000.0)
+        }
+    }
+
+    suspend fun saveCapitalProtectionConfig(config: CapitalProtectionConfig) {
+        context.signaloraDataStore.edit {
+            it[Keys.USER_CAPITAL_INR] = config.capitalInr.coerceIn(1_000.0, 100_000_000.0)
+            it[Keys.CP_RISK_PER_TRADE_PCT] = config.riskPerTradePct.coerceIn(0.1, 5.0)
+            it[Keys.CP_MAX_DAILY_LOSS_PCT] = config.maxDailyLossPct.coerceIn(0.2, 10.0)
+            it[Keys.CP_MAX_TRADES_PER_DAY] = config.maxTradesPerDay.coerceIn(1, 20)
+            it[Keys.CP_MAX_CONSECUTIVE_LOSSES] = config.maxConsecutiveLosses.coerceIn(1, 10)
+            it[Keys.CP_MAX_POSITION_SIZE_PCT] = config.maxPositionSizePct.coerceIn(5.0, 100.0)
+            it[Keys.CP_MIN_LIQUIDITY_VOLUME] = config.minLiquidityVolume.coerceAtLeast(100L)
+            it[Keys.CP_MAX_SPREAD_PCT] = config.maxSpreadPct.coerceIn(0.2, 15.0)
+            it[Keys.CP_SLIPPAGE_PCT] = config.slippagePct.coerceIn(0.0, 3.0)
+            it[Keys.CP_BROKERAGE_INR] = config.brokeragePerOrderInr.coerceIn(0.0, 500.0)
+            it[Keys.CP_EMERGENCY_STOP] = config.emergencyStopActive
+        }
+    }
+
+    suspend fun setEmergencyStop(active: Boolean) {
+        context.signaloraDataStore.edit {
+            it[Keys.CP_EMERGENCY_STOP] = active
+        }
+    }
+
+    suspend fun addOrUpdateManualReviewedTrade(record: ManualReviewedTradeRecord) {
+        context.signaloraDataStore.edit { prefs ->
+            val current = decodeManualTrades(prefs[Keys.MANUAL_REVIEWED_TRADES_JSON]).toMutableList()
+            val idx = current.indexOfFirst { it.id == record.id }
+            if (idx >= 0) {
+                current[idx] = record
+            } else {
+                current.add(0, record)
+            }
+            prefs[Keys.MANUAL_REVIEWED_TRADES_JSON] = encodeManualTrades(current.take(200))
         }
     }
 
@@ -116,5 +191,56 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.ALERT_SYSTEM_PAUSE] = systemPause
             it[Keys.ALERT_NO_TRADE] = noTrade
         }
+    }
+
+    private fun decodeManualTrades(jsonStr: String?): List<ManualReviewedTradeRecord> {
+        if (jsonStr.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(jsonStr)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        ManualReviewedTradeRecord(
+                            id = obj.optString("id", "tr_$i"),
+                            symbol = obj.optString("symbol", ""),
+                            tradingSymbol = obj.optString("tradingSymbol", ""),
+                            actionLabel = obj.optString("actionLabel", ""),
+                            plannedEntry = obj.optDouble("plannedEntry", 0.0),
+                            plannedStopLoss = obj.optDouble("plannedStopLoss", 0.0),
+                            plannedTarget1 = obj.optDouble("plannedTarget1", 0.0),
+                            evidenceScore = obj.optInt("evidenceScore", 0),
+                            reviewedAtIst = obj.optString("reviewedAtIst", ""),
+                            actualManualEntryPrice = obj.optDouble("actualManualEntryPrice", Double.NaN).takeIf { !it.isNaN() },
+                            actualManualExitPrice = obj.optDouble("actualManualExitPrice", Double.NaN).takeIf { !it.isNaN() },
+                            actualQuantity = obj.optInt("actualQuantity", -1).takeIf { it > 0 },
+                            notes = obj.optString("notes", "Reviewed in Signalora AI (No broker execution)")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeManualTrades(records: List<ManualReviewedTradeRecord>): String {
+        val arr = JSONArray()
+        records.forEach { rec ->
+            val obj = JSONObject()
+                .put("id", rec.id)
+                .put("symbol", rec.symbol)
+                .put("tradingSymbol", rec.tradingSymbol)
+                .put("actionLabel", rec.actionLabel)
+                .put("plannedEntry", rec.plannedEntry)
+                .put("plannedStopLoss", rec.plannedStopLoss)
+                .put("plannedTarget1", rec.plannedTarget1)
+                .put("evidenceScore", rec.evidenceScore)
+                .put("reviewedAtIst", rec.reviewedAtIst)
+                .put("notes", rec.notes)
+            rec.actualManualEntryPrice?.let { obj.put("actualManualEntryPrice", it) }
+            rec.actualManualExitPrice?.let { obj.put("actualManualExitPrice", it) }
+            rec.actualQuantity?.let { obj.put("actualQuantity", it) }
+            arr.put(obj)
+        }
+        return arr.toString()
     }
 }

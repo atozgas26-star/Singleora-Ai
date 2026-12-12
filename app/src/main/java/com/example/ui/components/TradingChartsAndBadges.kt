@@ -50,9 +50,13 @@ import com.example.domain.analysis.TechnicalIndicatorEngine
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.MarketStatus
 import com.example.domain.model.OhlcCandle
+import com.example.domain.model.SignalConfirmationStage
 import com.example.domain.model.SignalType
 import com.example.domain.model.TechnicalIndicators
+import com.example.domain.model.TradeActionType
+import com.example.ui.theme.HighlightCyan
 import com.example.ui.theme.LocalSignaloraColors
+import com.example.ui.theme.OptionsPurple
 import com.example.ui.theme.SignaloraMonoSmall
 import java.util.Locale
 import kotlin.math.abs
@@ -60,7 +64,7 @@ import kotlin.math.max
 
 @Composable
 fun SignaloraTopHeader(
-    subtitle: String = "NSE • BSE • F&O • SIGNALS ONLY",
+    subtitle: String = "ADVANCED MARKET INTELLIGENCE",
     unreadAlerts: Int = 0,
     onRefresh: (() -> Unit)? = null,
     onSearch: () -> Unit,
@@ -663,6 +667,83 @@ fun MacdHistogramChart(
             drawPath(macdPath, color = ext.electricBlue, style = Stroke(width = 2.2f))
             drawPath(sigPath, color = ext.warning, style = Stroke(width = 1.8f))
         }
+    }
+}
+
+@Composable
+fun ConfirmationStageChip(stage: SignalConfirmationStage, modifier: Modifier = Modifier) {
+    val ext = LocalSignaloraColors.current
+    val (bg, fg) = when (stage) {
+        SignalConfirmationStage.ENTER_WINDOW -> ext.buyContainer to ext.buy
+        SignalConfirmationStage.SETUP_DETECTED -> ext.electricBlue.copy(alpha = 0.16f) to HighlightCyan
+        SignalConfirmationStage.WAIT, SignalConfirmationStage.NO_TRADE -> ext.warningContainer to ext.warning
+        SignalConfirmationStage.MISSED_ENTRY, SignalConfirmationStage.EXPIRED -> ext.holdContainer to ext.hold
+        SignalConfirmationStage.REJECT,
+        SignalConfirmationStage.WAIT_EVENT_RISK,
+        SignalConfirmationStage.DATA_UNAVAILABLE -> ext.sellContainer to ext.sell
+    }
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier.border(1.dp, fg.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+    ) {
+        Text(
+            text = stage.label,
+            style = MaterialTheme.typography.labelSmall,
+            color = fg,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+fun TradeActionChip(actionType: TradeActionType, modifier: Modifier = Modifier) {
+    val ext = LocalSignaloraColors.current
+    val (bg, fg) = when (actionType) {
+        TradeActionType.BUY_CE, TradeActionType.BUY_PE -> OptionsPurple.copy(alpha = 0.18f) to OptionsPurple
+        TradeActionType.SELL_CE, TradeActionType.SELL_PE -> ext.sellContainer to ext.sell
+        TradeActionType.BUY_FUTURES, TradeActionType.BUY_EQUITY -> ext.buyContainer to ext.buy
+        TradeActionType.SELL_FUTURES, TradeActionType.SELL_EQUITY -> ext.sellContainer to ext.sell
+        TradeActionType.NO_TRADE -> ext.warningContainer to ext.warning
+    }
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier.border(1.dp, fg.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+    ) {
+        Text(
+            text = actionType.label,
+            style = MaterialTheme.typography.labelSmall,
+            color = fg,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+fun EvidenceScoreChip(score: Int, threshold: Int = 99, modifier: Modifier = Modifier) {
+    val ext = LocalSignaloraColors.current
+    val passes = score >= threshold
+    val bg = if (passes) ext.buyContainer else ext.warningContainer
+    val fg = if (passes) ext.buy else ext.warning
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier.border(1.dp, fg.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+    ) {
+        Text(
+            text = "Score $score/100",
+            style = SignaloraMonoSmall,
+            color = fg,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
     }
 }
 

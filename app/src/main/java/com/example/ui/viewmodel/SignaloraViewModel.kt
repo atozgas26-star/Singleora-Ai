@@ -14,29 +14,39 @@ import com.example.data.market.IndianMarketCatalog
 import com.example.data.market.MarketDataProvider
 import com.example.domain.analysis.AutomaticExitUpdate
 import com.example.domain.analysis.AutomaticSignalEngine
+import com.example.domain.analysis.BacktestAndValidationEngine
+import com.example.domain.analysis.FuturesAndOptionsIntelligenceEngine
+import com.example.domain.analysis.LiveDataValidationEngine
 import com.example.domain.analysis.NewsEventShieldEngine
 import com.example.domain.analysis.OptionSignalExplainer
 import com.example.domain.analysis.PerformanceAnalyticsEngine
 import com.example.domain.analysis.PerformanceReport
 import com.example.domain.analysis.SignalGeneratorEngine
+import com.example.domain.analysis.StrictEvidenceScoringEngine
 import com.example.domain.analysis.TechnicalIndicatorEngine
 import com.example.domain.model.AdminRoleDoc
 import com.example.domain.model.AlertItemDoc
 import com.example.domain.model.AuditLogDoc
 import com.example.domain.model.AutomaticScanOutcome
 import com.example.domain.model.AutomaticScanStatus
+import com.example.domain.model.CapitalProtectionConfig
+import com.example.domain.model.CapitalProtectionStatus
 import com.example.domain.model.DailyRiskStatus
 import com.example.domain.model.DashboardOptionStatus
 import com.example.domain.model.DetectedSignalError
 import com.example.domain.model.ErrorLogDoc
 import com.example.domain.model.EventShieldStatus
 import com.example.domain.model.Exchange
+import com.example.domain.model.FeedConnectionDashboardState
 import com.example.domain.model.FuturesContract
+import com.example.domain.model.FuturesIntelligenceReport
 import com.example.domain.model.IndexOptionEvaluation
+import com.example.domain.model.ManualReviewedTradeRecord
 import com.example.domain.model.MarketQuote
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.MarketStatus
 import com.example.domain.model.NextBestOptionInsight
+import com.example.domain.model.NextBestTradeOpportunity
 import com.example.domain.model.OptionChainSnapshot
 import com.example.domain.model.OptionContractType
 import com.example.domain.model.ProviderTelemetry
@@ -55,6 +65,7 @@ import com.example.domain.model.TradingSignal
 import com.example.domain.model.TwelvePointOptionExplanation
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
+import com.example.domain.model.WalkForwardBacktestReport
 import com.example.domain.model.WatchlistDoc
 import com.example.domain.time.IndianMarketClock
 import com.example.notifications.SignalAlertChannel
@@ -235,6 +246,31 @@ class SignaloraViewModel(
         AutomaticSignalEngine.computeDailyRiskStatus(emptyList())
     )
 
+    val capitalProtectionStatus: StateFlow<CapitalProtectionStatus> = combine(
+        signalHistoryState,
+        localPreferences
+    ) { histState, prefs ->
+        val records = (histState as? UiState.Success)?.data.orEmpty()
+        val now = System.currentTimeMillis()
+        val todayManual = prefs.manualReviewedTrades.count {
+            IndianMarketClock.isTodayIst(it.reviewedAtIst, now)
+        }
+        StrictEvidenceScoringEngine.evaluateCapitalProtectionStatus(
+            config = prefs.capitalProtectionConfig,
+            records = records,
+            manualTradesTodayCount = todayManual,
+            nowEpochMillis = now
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        StrictEvidenceScoringEngine.evaluateCapitalProtectionStatus(CapitalProtectionConfig(), emptyList())
+    )
+
+    val manualReviewedTrades: StateFlow<List<ManualReviewedTradeRecord>> = localPreferences
+        .map { it.manualReviewedTrades }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
     // Market Data & Automatic Signal Engine State
     private val _marketQuotes = MutableStateFlow<List<MarketQuote>>(emptyList())
     val marketQuotes: StateFlow<List<MarketQuote>> = _marketQuotes.asStateFlow()
@@ -269,6 +305,25 @@ class SignaloraViewModel(
     private val _allOptionChains = MutableStateFlow<Map<String, OptionChainSnapshot>>(emptyMap())
     val allOptionChains: StateFlow<Map<String, OptionChainSnapshot>> = _allOptionChains.asStateFlow()
 
+    private val _allFuturesContracts = MutableStateFlow<Map<String, FuturesContract>>(emptyMap())
+    val allFuturesContracts: StateFlow<Map<String, FuturesContract>> = _allFuturesContracts.asStateFlow()
+
+    private val _futuresReports = MutableStateFlow<Map<String, FuturesIntelligenceReport>>(emptyMap())
+    val futuresReports: StateFlow<Map<String, FuturesIntelligenceReport>> = _futuresReports.asStateFlow()
+
+    private val _feedConnectionState = MutableStateFlow(
+        LiveDataValidationEngine.buildConnectionDashboardState(
+            providerMode = systemConfig.value.providerMode,
+            endpointConfigured = marketDataProvider.getTelemetry().endpointConfigured,
+            telemetry = marketDataProvider.getTelemetry(),
+            quotes = emptyList(),
+            optionChains = emptyMap(),
+            futuresMap = emptyMap(),
+            reconnectAttempts = marketDataProvider.getReconnectAttemptCount()
+        )
+    )
+    val feedConnectionState: StateFlow<FeedConnectionDashboardState> = _feedConnectionState.asStateFlow()
+
     private val _eventShieldStatus = MutableStateFlow(NewsEventShieldEngine.evaluateEventRisk(emptyList()))
     val eventShieldStatus: StateFlow<EventShieldStatus> = _eventShieldStatus.asStateFlow()
 
@@ -276,6 +331,15 @@ class SignaloraViewModel(
         AutomaticSignalEngine.buildNextBestOptionInsight(emptyList(), isScanning = true)
     )
     val nextBestOptionInsight: StateFlow<NextBestOptionInsight> = _nextBestOptionInsight.asStateFlow()
+
+    private val _nextBestTradeOpportunity = MutableStateFlow<NextBestTradeOpportunity?>(null)
+    val nextBestTradeOpportunity: StateFlow<NextBestTradeOpportunity?> = _nextBestTradeOpportunity.asStateFlow()
+
+    private val _selectedOpportunityForReview = MutableStateFlow<NextBestTradeOpportunity?>(null)
+    val selectedOpportunityForReview: StateFlow<NextBestTradeOpportunity?> = _selectedOpportunityForReview.asStateFlow()
+
+    private val _walkForwardBacktestReport = MutableStateFlow<WalkForwardBacktestReport?>(null)
+    val walkForwardBacktestReport: StateFlow<WalkForwardBacktestReport?> = _walkForwardBacktestReport.asStateFlow()
 
     private val _lastDetectedErrors = MutableStateFlow<List<DetectedSignalError>>(emptyList())
     val lastDetectedErrors: StateFlow<List<DetectedSignalError>> = _lastDetectedErrors.asStateFlow()
@@ -440,7 +504,7 @@ class SignaloraViewModel(
                 _marketQuotes.value = quotes
                 _providerTelemetry.value = marketDataProvider.getTelemetry()
 
-                // Fetch option chains for all supported Indian index option underlyings
+                // Fetch option chains & futures contracts for all supported Indian indices
                 val chainsMap = coroutineScope {
                     IndianMarketCatalog.optionIndices.map { sym ->
                         async { sym to marketDataProvider.fetchOptionChain(sym) }
@@ -449,11 +513,47 @@ class SignaloraViewModel(
                 _allOptionChains.value = chainsMap
                 _optionChain.value = chainsMap[_selectedDerivativesSymbol.value] ?: _optionChain.value
 
-                runAutomaticEngines(quotes, chainsMap)
+                val futuresMap = coroutineScope {
+                    IndianMarketCatalog.optionIndices.map { sym ->
+                        async { sym to marketDataProvider.fetchFuturesContract(sym) }
+                    }.awaitAll().toMap()
+                }
+                _allFuturesContracts.value = futuresMap
+                _futuresContract.value = futuresMap[_selectedDerivativesSymbol.value] ?: _futuresContract.value
+
+                val quoteMap = quotes.associateBy { it.instrument.symbol }
+                _futuresReports.value = futuresMap.mapValues { (sym, fut) ->
+                    FuturesAndOptionsIntelligenceEngine.analyzeFuturesContract(fut, quoteMap[sym])
+                }
+
+                runAutomaticEngines(quotes, chainsMap, futuresMap)
                 rebuildScannerResults(quotes)
+
+                val selectedQuote = quoteMap[_selectedSymbol.value] ?: quotes.firstOrNull()
+                if (selectedQuote != null) {
+                    val costPct = localPreferences.value.capitalProtectionConfig.slippagePct * 2.0 + 0.1
+                    _walkForwardBacktestReport.value = withContext(Dispatchers.Default) {
+                        BacktestAndValidationEngine.runWalkForwardBacktest(
+                            quote = selectedQuote,
+                            timeframe = _selectedTimeframe.value,
+                            costAndSlippageRoundTripPct = costPct
+                        )
+                    }
+                }
             } finally {
                 _isRefreshingMarket.value = false
             }
+        }
+    }
+
+    fun reconnectMarketFeed() {
+        viewModelScope.launch {
+            _isRefreshingMarket.value = true
+            marketDataProvider.reconnectFeed()
+            _providerTelemetry.value = marketDataProvider.getTelemetry()
+            _feedbackMessage.value = "Reconnection attempt #${marketDataProvider.getReconnectAttemptCount()} completed."
+            _isRefreshingMarket.value = false
+            refreshMarketData()
         }
     }
 
@@ -467,7 +567,8 @@ class SignaloraViewModel(
 
     private suspend fun runAutomaticEngines(
         quotes: List<MarketQuote>,
-        chainsMap: Map<String, OptionChainSnapshot>
+        chainsMap: Map<String, OptionChainSnapshot>,
+        futuresMap: Map<String, FuturesContract> = _allFuturesContracts.value
     ) {
         val cfg = systemConfig.value
         val now = System.currentTimeMillis()
@@ -654,6 +755,45 @@ class SignaloraViewModel(
         _autoScanOutcome.value = scanOutcome
         _autoStockSignals.value = scanOutcome.candidateSignals
         _indexOptionEvaluations.value = optionEvals
+
+        val feedState = LiveDataValidationEngine.buildConnectionDashboardState(
+            providerMode = cfg.providerMode,
+            endpointConfigured = cfg.providerBaseUrl.startsWith("https://"),
+            telemetry = marketDataProvider.getTelemetry(),
+            quotes = quotes,
+            optionChains = chainsMap,
+            futuresMap = futuresMap,
+            reconnectAttempts = marketDataProvider.getReconnectAttemptCount(),
+            nowEpochMillis = now
+        )
+        _feedConnectionState.value = feedState
+
+        val todayManualCount = prefs.manualReviewedTrades.count {
+            IndianMarketClock.isTodayIst(it.reviewedAtIst, now)
+        }
+        val cpStatus = StrictEvidenceScoringEngine.evaluateCapitalProtectionStatus(
+            config = prefs.capitalProtectionConfig,
+            records = currentRecords,
+            manualTradesTodayCount = todayManualCount,
+            nowEpochMillis = now
+        )
+        val candidatePool = (optionEvals.mapNotNull { it.validatedSignal } + scanOutcome.candidateSignals)
+            .distinctBy { it.tradingSymbol }
+
+        _nextBestTradeOpportunity.value = withContext(Dispatchers.Default) {
+            FuturesAndOptionsIntelligenceEngine.selectNextBestOpportunity(
+                quotes = quotes,
+                optionEvaluations = optionEvals,
+                optionChains = chainsMap,
+                futuresMap = futuresMap,
+                candidateSignals = candidatePool,
+                eventShield = shield,
+                protectionStatus = cpStatus,
+                feedState = feedState,
+                activeOpenSignalsCount = activeRecords.size,
+                nowEpochMillis = now
+            )
+        }
         if (exitUpdates.isNotEmpty()) {
             _autoExitAlerts.value = (exitUpdates + _autoExitAlerts.value).distinctBy { "${it.recordId}_${it.newStatus.name}" }.take(25)
         }
@@ -1044,7 +1184,80 @@ class SignaloraViewModel(
     fun setUserCapitalInr(capitalInr: Double) {
         viewModelScope.launch {
             prefsRepository.setUserCapitalInr(capitalInr)
+            val updated = localPreferences.value.capitalProtectionConfig.copy(capitalInr = capitalInr)
+            prefsRepository.saveCapitalProtectionConfig(updated)
             _feedbackMessage.value = "Capital risk baseline updated to ₹${String.format(Locale.US, "%,.0f", capitalInr.coerceIn(1_000.0, 100_000_000.0))}."
+        }
+    }
+
+    fun updateCapitalProtectionConfig(config: CapitalProtectionConfig) {
+        viewModelScope.launch {
+            prefsRepository.saveCapitalProtectionConfig(config)
+            _feedbackMessage.value = "Capital Protection Guardian rules saved."
+        }
+    }
+
+    fun toggleEmergencyStop() {
+        viewModelScope.launch {
+            val next = !localPreferences.value.capitalProtectionConfig.emergencyStopActive
+            prefsRepository.setEmergencyStop(next)
+            _feedbackMessage.value = if (next) {
+                "EMERGENCY STOP ACTIVATED — New trade setups locked."
+            } else {
+                "Emergency Stop released — Guardian resumed monitoring."
+            }
+        }
+    }
+
+    fun openTradeReview(opportunity: NextBestTradeOpportunity) {
+        _selectedOpportunityForReview.value = opportunity
+    }
+
+    fun submitTradeReviewAndConfirm(
+        opportunity: NextBestTradeOpportunity,
+        actualManualEntryPrice: Double? = null,
+        actualManualExitPrice: Double? = null,
+        actualQuantity: Int? = null,
+        notes: String = ""
+    ) {
+        val now = System.currentTimeMillis()
+        val nowIst = IndianMarketClock.formatIstShort(now)
+        val entryPlanned = opportunity.entryZoneLow ?: opportunity.currentMarketPrice ?: 0.0
+        val record = ManualReviewedTradeRecord(
+            id = "REV_${opportunity.tradingSymbol}_$now",
+            symbol = opportunity.instrumentSymbol,
+            tradingSymbol = opportunity.tradingSymbol,
+            actionLabel = opportunity.actionType.label,
+            plannedEntry = entryPlanned,
+            plannedStopLoss = opportunity.stopLoss ?: 0.0,
+            plannedTarget1 = opportunity.target1 ?: 0.0,
+            evidenceScore = opportunity.evidenceBreakdown.totalScore,
+            reviewedAtIst = nowIst,
+            actualManualEntryPrice = actualManualEntryPrice,
+            actualManualExitPrice = actualManualExitPrice,
+            actualQuantity = actualQuantity ?: opportunity.suggestedQuantity,
+            notes = notes.ifBlank { "Reviewed & Confirmed in Signalora AI (No broker order execution)." }
+        )
+        viewModelScope.launch {
+            prefsRepository.addOrUpdateManualReviewedTrade(record)
+            _feedbackMessage.value = "Trade Review saved (${record.actionLabel} • ${record.tradingSymbol}). No broker order executed."
+        }
+    }
+
+    fun runWalkForwardBacktest(symbol: String = _selectedSymbol.value, timeframe: Timeframe = _selectedTimeframe.value) {
+        viewModelScope.launch {
+            val inst = IndianMarketCatalog.findBySymbol(symbol) ?: return@launch
+            val quote = _marketQuotes.value.firstOrNull {
+                it.instrument.symbol == symbol && timeframe == Timeframe.DAILY && it.candles.size >= 40
+            } ?: marketDataProvider.fetchQuote(inst, timeframe)
+            val costPct = localPreferences.value.capitalProtectionConfig.slippagePct * 2.0 + 0.1
+            _walkForwardBacktestReport.value = withContext(Dispatchers.Default) {
+                BacktestAndValidationEngine.runWalkForwardBacktest(
+                    quote = quote,
+                    timeframe = timeframe,
+                    costAndSlippageRoundTripPct = costPct
+                )
+            }
         }
     }
 

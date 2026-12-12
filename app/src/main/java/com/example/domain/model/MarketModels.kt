@@ -286,7 +286,19 @@ data class OptionChainStrike(
     val putVolume: Long?,
     val putIv: Double?,
     val putBid: Double?,
-    val putAsk: Double?
+    val putAsk: Double?,
+    val callDelta: Double? = null,
+    val callGamma: Double? = null,
+    val callTheta: Double? = null,
+    val callVega: Double? = null,
+    val putDelta: Double? = null,
+    val putGamma: Double? = null,
+    val putTheta: Double? = null,
+    val putVega: Double? = null,
+    val callBidQty: Long? = null,
+    val callAskQty: Long? = null,
+    val putBidQty: Long? = null,
+    val putAskQty: Long? = null
 )
 
 data class OptionChainSnapshot(
@@ -300,7 +312,11 @@ data class OptionChainSnapshot(
     val strikes: List<OptionChainStrike>,
     val freshness: DataFreshness,
     val timestampIst: String,
-    val statusMessage: String
+    val statusMessage: String,
+    val exchangeTimestampEpochSec: Long? = null,
+    val contractLotSize: Int? = null,
+    val tickSize: Double? = null,
+    val activeContractsCount: Int = strikes.size * 2
 )
 
 data class FuturesContract(
@@ -314,7 +330,14 @@ data class FuturesContract(
     val buildup: BuildupType,
     val freshness: DataFreshness,
     val timestampIst: String,
-    val statusMessage: String
+    val statusMessage: String,
+    val changeInOi: Long? = null,
+    val exchangeTimestampEpochSec: Long? = null,
+    val contractLotSize: Int? = null,
+    val bidPrice: Double? = null,
+    val askPrice: Double? = null,
+    val bidQty: Long? = null,
+    val askQty: Long? = null
 )
 
 data class IndexOptionEvaluation(

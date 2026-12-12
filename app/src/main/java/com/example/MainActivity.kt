@@ -8,7 +8,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,17 +24,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
-import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Analytics
-import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Analytics
-import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +59,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -84,15 +90,24 @@ import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOut
 import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.AiAssistantAndStudioScreen
+import com.example.ui.screens.CapitalGuardianSettingsScreen
+import com.example.ui.screens.ConnectionDashboardScreen
 import com.example.ui.screens.HomeDashboardScreen
+import com.example.ui.screens.MoreHubScreen
 import com.example.ui.screens.OrdersScreen
 import com.example.ui.screens.PortfolioScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ResearchScreen
 import com.example.ui.screens.ScannerAndDerivativesScreen
 import com.example.ui.screens.SignalsAndChartScreen
+import com.example.ui.screens.TradeReviewScreen
 import com.example.ui.screens.WatchlistAndAlertsScreen
 import com.example.ui.theme.AppThemeMode
+import com.example.ui.theme.CharcoalBg
+import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.HighlightCyan
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.RoyalIndigo
 import com.example.ui.theme.SignaloraTheme
 import com.example.ui.viewmodel.SignaloraViewModel
 import com.google.firebase.Firebase
@@ -100,6 +115,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
 
 object SignaloraRoutes {
     const val HOME = "home"
@@ -107,6 +123,10 @@ object SignaloraRoutes {
     const val PORTFOLIO = "portfolio"
     const val ORDERS = "orders"
     const val RESEARCH = "research"
+    const val MORE = "more"
+    const val TRADE_REVIEW = "trade_review"
+    const val CONNECTION_DASHBOARD = "connection_dashboard"
+    const val CAPITAL_GUARDIAN = "capital_guardian"
     const val SIGNALS = "signals"
     const val SIGNALS_HISTORY = "signals_history"
     const val SCANNER = "scanner"
@@ -127,10 +147,9 @@ data class MainNavTab(
 
 val SIGNALORA_MAIN_TABS = listOf(
     MainNavTab(SignaloraRoutes.HOME, "Home", Icons.Filled.Home, Icons.Outlined.Home),
-    MainNavTab(SignaloraRoutes.WATCHLIST, "Watchlist", Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder),
-    MainNavTab(SignaloraRoutes.PORTFOLIO, "Portfolio", Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
-    MainNavTab(SignaloraRoutes.ORDERS, "Orders", Icons.AutoMirrored.Filled.ReceiptLong, Icons.AutoMirrored.Outlined.ReceiptLong),
-    MainNavTab(SignaloraRoutes.RESEARCH, "Research", Icons.Filled.Analytics, Icons.Outlined.Analytics)
+    MainNavTab(SignaloraRoutes.ORDERS, "Trade", Icons.AutoMirrored.Filled.ReceiptLong, Icons.AutoMirrored.Outlined.ReceiptLong),
+    MainNavTab(SignaloraRoutes.RESEARCH, "Analytics", Icons.Filled.Analytics, Icons.Outlined.Analytics),
+    MainNavTab(SignaloraRoutes.MORE, "More", Icons.Filled.Apps, Icons.Outlined.Apps)
 )
 
 class MainActivity : ComponentActivity() {
@@ -142,7 +161,67 @@ class MainActivity : ComponentActivity() {
         configureAppCheck(this, intent)
 
         setContent {
-            SignaloraRootApp()
+            var showSplash by remember { mutableStateOf(true) }
+            LaunchedEffect(Unit) {
+                delay(750)
+                showSplash = false
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
+                SignaloraRootApp()
+                AnimatedVisibility(
+                    visible = showSplash,
+                    exit = fadeOut()
+                ) {
+                    SignaloraSplashOverlay()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignaloraSplashOverlay() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(CharcoalBg, RoyalIndigo.copy(alpha = 0.85f), CharcoalBg)
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(24.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(RoyalIndigo, ElectricBlue))),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ShowChart,
+                    contentDescription = "Signalora AI",
+                    tint = HighlightCyan,
+                    modifier = Modifier.size(38.dp)
+                )
+            }
+            Text(
+                text = "SIGNALORA AI",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = PureWhite
+            )
+            Text(
+                text = "ADVANCED MARKET INTELLIGENCE",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = HighlightCyan
+            )
         }
     }
 }
@@ -353,12 +432,19 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                             onNavigateSearch = { navController.navigate(SignaloraRoutes.SCANNER) },
                             onNavigateProfile = { navController.navigate(SignaloraRoutes.PROFILE) },
                             onNavigateResearch = { navigateTopTab(SignaloraRoutes.RESEARCH) },
-                            onNavigateWatchlist = { navigateTopTab(SignaloraRoutes.WATCHLIST) },
+                            onNavigateWatchlist = { navController.navigate(SignaloraRoutes.WATCHLIST) },
                             onNavigateAiAssistant = { navController.navigate(SignaloraRoutes.AI_ASSISTANT) },
                             onNavigateVisualStudio = { navController.navigate(SignaloraRoutes.VISUAL_STUDIO) },
                             onNavigateHistory = { navController.navigate(SignaloraRoutes.SIGNALS_HISTORY) },
                             onNavigateAlerts = { navController.navigate(SignaloraRoutes.ALERTS) },
-                            onNavigateScanner = { navController.navigate(SignaloraRoutes.SCANNER) }
+                            onNavigateScanner = { navController.navigate(SignaloraRoutes.SCANNER) },
+                            onNavigatePortfolio = { navController.navigate(SignaloraRoutes.PORTFOLIO) },
+                            onNavigateConnectionDashboard = { navController.navigate(SignaloraRoutes.CONNECTION_DASHBOARD) },
+                            onNavigateCapitalGuardian = { navController.navigate(SignaloraRoutes.CAPITAL_GUARDIAN) },
+                            onOpenTradeReview = { opp ->
+                                viewModel.openTradeReview(opp)
+                                navController.navigate(SignaloraRoutes.TRADE_REVIEW)
+                            }
                         )
                     }
                     composable(SignaloraRoutes.WATCHLIST) {
@@ -386,7 +472,8 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                             onOpenSymbol = { sym ->
                                 viewModel.loadInstrumentDetail(sym)
                                 navController.navigate(SignaloraRoutes.SIGNALS)
-                            }
+                            },
+                            onOpenPortfolio = { navController.navigate(SignaloraRoutes.PORTFOLIO) }
                         )
                     }
                     composable(SignaloraRoutes.RESEARCH) {
@@ -397,6 +484,50 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                                 navController.navigate(SignaloraRoutes.SIGNALS)
                             },
                             onOpenOptionChain = { navController.navigate(SignaloraRoutes.DERIVATIVES) }
+                        )
+                    }
+                    composable(SignaloraRoutes.MORE) {
+                        MoreHubScreen(
+                            viewModel = viewModel,
+                            onNavigateWatchlist = { navController.navigate(SignaloraRoutes.WATCHLIST) },
+                            onNavigatePortfolio = { navController.navigate(SignaloraRoutes.PORTFOLIO) },
+                            onNavigateConnectionDashboard = { navController.navigate(SignaloraRoutes.CONNECTION_DASHBOARD) },
+                            onNavigateCapitalGuardian = { navController.navigate(SignaloraRoutes.CAPITAL_GUARDIAN) },
+                            onNavigateScanner = { navController.navigate(SignaloraRoutes.SCANNER) },
+                            onNavigateDerivatives = { navController.navigate(SignaloraRoutes.DERIVATIVES) },
+                            onNavigateAlerts = { navController.navigate(SignaloraRoutes.ALERTS) },
+                            onNavigateAiAssistant = { navController.navigate(SignaloraRoutes.AI_ASSISTANT) },
+                            onNavigateVisualStudio = { navController.navigate(SignaloraRoutes.VISUAL_STUDIO) },
+                            onNavigateProfile = { navController.navigate(SignaloraRoutes.PROFILE) },
+                            onNavigateAdminPanel = { navController.navigate(SignaloraRoutes.ADMIN_PANEL) }
+                        )
+                    }
+                    composable(SignaloraRoutes.TRADE_REVIEW) {
+                        val selectedOpp by viewModel.selectedOpportunityForReview.collectAsStateWithLifecycle()
+                        val cpStatus by viewModel.capitalProtectionStatus.collectAsStateWithLifecycle()
+                        TradeReviewScreen(
+                            opportunity = selectedOpp,
+                            protectionStatus = cpStatus,
+                            onBack = { navController.popBackStack() },
+                            onConfirmReview = { entry, exit, qty, notes ->
+                                selectedOpp?.let {
+                                    viewModel.submitTradeReviewAndConfirm(it, entry, exit, qty, notes)
+                                }
+                                navController.popBackStack()
+                            }
+                        )
+                    }
+                    composable(SignaloraRoutes.CONNECTION_DASHBOARD) {
+                        ConnectionDashboardScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenAdminPanel = { navController.navigate(SignaloraRoutes.ADMIN_PANEL) }
+                        )
+                    }
+                    composable(SignaloraRoutes.CAPITAL_GUARDIAN) {
+                        CapitalGuardianSettingsScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() }
                         )
                     }
                     composable(SignaloraRoutes.SIGNALS) {

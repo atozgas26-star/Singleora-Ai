@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.model.ManualReviewedTradeRecord
 import com.example.domain.model.SignalRecordDoc
 import com.example.domain.model.SignalStatus
 import com.example.ui.components.SignalBadge
@@ -51,13 +52,15 @@ import java.util.Locale
 @Composable
 fun OrdersScreen(
     viewModel: SignaloraViewModel,
-    onOpenSymbol: (String) -> Unit
+    onOpenSymbol: (String) -> Unit,
+    onOpenPortfolio: () -> Unit = {}
 ) {
     val historyState by viewModel.signalHistoryState.collectAsStateWithLifecycle()
     val alerts by viewModel.alerts.collectAsStateWithLifecycle()
+    val manualReviewed by viewModel.manualReviewedTrades.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
     var selectedFilter by remember { mutableIntStateOf(0) }
-    val filters = listOf("All", "Active", "Closed", "Alerts & Exits")
+    val filters = listOf("All Signals", "Reviewed Trades", "Active", "Closed", "Alerts & Exits")
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
@@ -70,15 +73,24 @@ fun OrdersScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp)
                     .testTag("orders_no_broker_banner")
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "TRADE REVIEW & PAPER LOGS ONLY",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ext.warning,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Paper Portfolio ›",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.electricBlue,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable(onClick = onOpenPortfolio)
+                        )
+                    }
                     Text(
-                        text = "SIGNALS & PAPER-TRACKING ACTIVITY ONLY",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ext.warning,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Signalora AI never places, routes, or simulates exchange-executed broker orders. Records below reflect signal triggers, paper-tracked outcomes, and target/SL exit alerts.",
+                        text = "Signalora AI never places, routes, or simulates exchange-executed broker orders. Records separate Manual Reviewed Trades, Paper Signals, and Exit Alerts cleanly.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -97,8 +109,28 @@ fun OrdersScreen(
                 }
             }
 
-            if (selectedFilter == 3) {
-                LazyColumn(
+            when (selectedFilter) {
+                1 -> LazyColumn(
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (manualReviewed.isEmpty()) {
+                        item {
+                            Text(
+                                text = "No reviewed manual trades logged yet. Tap 'Review Trade' on an opportunity to log your decision or manual entry/exit price.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    } else {
+                        items(manualReviewed, key = { it.id }) { rec ->
+                            ManualReviewedTradeCard(rec = rec, onOpenSymbol = { onOpenSymbol(rec.symbol) })
+                        }
+                    }
+                }
+
+                4 -> LazyColumn(
                     contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -130,45 +162,82 @@ fun OrdersScreen(
                         }
                     }
                 }
-            } else {
-                when (val state = historyState) {
-                    is UiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                    is UiState.Error -> Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
-                        Text(state.message, color = MaterialTheme.colorScheme.error)
-                    }
-                    is UiState.Success -> {
-                        val filtered = remember(state.data, selectedFilter) {
-                            when (selectedFilter) {
-                                1 -> state.data.filter { !it.statusEnum().isTerminal() }
-                                2 -> state.data.filter { it.statusEnum().isTerminal() }
-                                else -> state.data
-                            }
+
+                else -> {
+                    when (val state = historyState) {
+                        is UiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                        is UiState.Error -> Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                            Text(state.message, color = MaterialTheme.colorScheme.error)
                         }
-                        if (filtered.isEmpty()) {
-                            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "No paper-tracking or signal activity in this category yet.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                        is UiState.Success -> {
+                            val filtered = remember(state.data, selectedFilter) {
+                                when (selectedFilter) {
+                                    2 -> state.data.filter { !it.statusEnum().isTerminal() }
+                                    3 -> state.data.filter { it.statusEnum().isTerminal() }
+                                    else -> state.data
+                                }
                             }
-                        } else {
-                            LazyColumn(
-                                contentPadding = PaddingValues(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                items(filtered, key = { it.id }) { rec ->
-                                    OrderSignalActivityCard(
-                                        rec = rec,
-                                        onOpenSymbol = { onOpenSymbol(rec.symbol) },
-                                        onUpdateStatus = { st -> viewModel.updateSignalStatus(rec.id, st) }
+                            if (filtered.isEmpty()) {
+                                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "No paper-tracking or signal activity in this category yet.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                            } else {
+                                LazyColumn(
+                                    contentPadding = PaddingValues(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(filtered, key = { it.id }) { rec ->
+                                        OrderSignalActivityCard(
+                                            rec = rec,
+                                            onOpenSymbol = { onOpenSymbol(rec.symbol) },
+                                            onUpdateStatus = { st -> viewModel.updateSignalStatus(rec.id, st) }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ManualReviewedTradeCard(
+    rec: ManualReviewedTradeRecord,
+    onOpenSymbol: () -> Unit
+) {
+    val ext = LocalSignaloraColors.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, ext.cardBorder, RoundedCornerShape(12.dp))
+            .clickable(onClick = onOpenSymbol)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("${rec.actionLabel} • ${rec.tradingSymbol}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Evidence ${rec.evidenceScore}/100", style = SignaloraMonoSmall, color = ext.electricBlue)
+            }
+            Text(
+                text = "Planned Entry ₹${rec.plannedEntry} | SL ₹${rec.plannedStopLoss} | T1 ₹${rec.plannedTarget1}",
+                style = SignaloraMonoSmall
+            )
+            if (rec.actualManualEntryPrice != null || rec.actualManualExitPrice != null || rec.actualQuantity != null) {
+                Text(
+                    text = "Manual Log — Entry: ${rec.actualManualEntryPrice?.let { "₹$it" } ?: "—"} | Exit: ${rec.actualManualExitPrice?.let { "₹$it" } ?: "—"} | Qty: ${rec.actualQuantity ?: "—"}",
+                    style = SignaloraMonoSmall,
+                    color = ext.buy
+                )
+            }
+            Text("Reviewed IST: ${rec.reviewedAtIst} • ${rec.notes}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
