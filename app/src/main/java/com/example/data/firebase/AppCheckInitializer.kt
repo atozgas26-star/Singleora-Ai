@@ -13,7 +13,47 @@ private const val TAG = "AppCheckInit"
 private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
+private const val APP_CHECK_META_PREFS = "signalora_appcheck_meta"
+private const val KEY_HAS_INTENT_DEBUG_TOKEN = "has_intent_debug_token"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
+
+internal enum class AppCheckProviderDecision {
+    DEBUG_PROVIDER,
+    RECAPTCHA_PROVIDER,
+    NONE
+}
+
+internal fun decideAppCheckProvider(
+    isDebugBuild: Boolean,
+    intentDebugToken: String?,
+    hasPersistedIntentDebugToken: Boolean,
+    persistedDebugSecret: String?,
+    recaptchaSiteKey: String?
+): AppCheckProviderDecision {
+    val hasIntentToken = !intentDebugToken.isNullOrBlank()
+    val hasValidPersistedIntentToken = hasPersistedIntentDebugToken && !persistedDebugSecret.isNullOrBlank()
+    val hasRecaptchaKey = !recaptchaSiteKey.isNullOrBlank()
+
+    return if (isDebugBuild) {
+        when {
+            hasIntentToken || hasValidPersistedIntentToken -> AppCheckProviderDecision.DEBUG_PROVIDER
+            hasRecaptchaKey -> AppCheckProviderDecision.RECAPTCHA_PROVIDER
+            else -> AppCheckProviderDecision.DEBUG_PROVIDER
+        }
+    } else {
+        if (hasRecaptchaKey) AppCheckProviderDecision.RECAPTCHA_PROVIDER else AppCheckProviderDecision.NONE
+    }
+}
+
+private fun resolveRecaptchaSiteKey(context: Context): String? {
+    val resId = context.resources.getIdentifier(
+        RECAPTCHA_SITE_KEY_RES,
+        "string",
+        context.packageName
+    )
+    if (resId == 0) return null
+    return runCatching { context.getString(resId).trim() }.getOrNull()?.takeIf { it.isNotBlank() }
+}
 
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
@@ -27,45 +67,53 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             return
         }
 
-        if (BuildConfig.DEBUG) {
-            val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
-            if (!debugToken.isNullOrEmpty()) {
-                val persistenceKey = app.persistenceKey
-                val prefs = context.getSharedPreferences(
-                    "$DEBUG_STORE_PREFIX$persistenceKey",
-                    Context.MODE_PRIVATE
-                )
-                // Synchronous commit() is required before DebugAppCheckProviderFactory initializes.
-                prefs.edit()
-                    .putString(DEBUG_SECRET_KEY, debugToken)
-                    .commit()
-                Log.d(TAG, "App Check debug secret configured successfully.")
-            } else {
-                Log.w(TAG, "No debug token found in Intent extra.")
-            }
+        val persistenceKey = app.persistenceKey
+        val debugStore = context.getSharedPreferences(
+            "$DEBUG_STORE_PREFIX$persistenceKey",
+            Context.MODE_PRIVATE
+        )
+        val metaPrefs = context.getSharedPreferences(
+            APP_CHECK_META_PREFS,
+            Context.MODE_PRIVATE
+        )
 
-            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                DebugAppCheckProviderFactory.getInstance()
-            )
-            Log.d(TAG, "DebugAppCheckProviderFactory installed.")
-        } else {
-            val resId = context.resources.getIdentifier(
-                RECAPTCHA_SITE_KEY_RES,
-                "string",
-                context.packageName
-            )
-            if (resId != 0) {
-                val siteKey = context.getString(resId)
-                if (siteKey.isNotBlank()) {
-                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
-                    )
-                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
-                } else {
-                    Log.e(TAG, "recaptcha_site_key resource string is blank.")
-                }
-            } else {
-                Log.e(TAG, "recaptcha_site_key string resource not found in package.")
+        val intentDebugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)?.trim()
+        if (BuildConfig.DEBUG && !intentDebugToken.isNullOrEmpty()) {
+            // CRITICAL: Synchronous commit() is required before DebugAppCheckProviderFactory reads it.
+            debugStore.edit()
+                .putString(DEBUG_SECRET_KEY, intentDebugToken)
+                .commit()
+            metaPrefs.edit()
+                .putBoolean(KEY_HAS_INTENT_DEBUG_TOKEN, true)
+                .commit()
+            Log.d(TAG, "App Check debug secret from launch intent persisted synchronously.")
+        }
+
+        val siteKey = resolveRecaptchaSiteKey(context)
+        val decision = decideAppCheckProvider(
+            isDebugBuild = BuildConfig.DEBUG,
+            intentDebugToken = intentDebugToken,
+            hasPersistedIntentDebugToken = metaPrefs.getBoolean(KEY_HAS_INTENT_DEBUG_TOKEN, false),
+            persistedDebugSecret = debugStore.getString(DEBUG_SECRET_KEY, null),
+            recaptchaSiteKey = siteKey
+        )
+
+        when (decision) {
+            AppCheckProviderDecision.DEBUG_PROVIDER -> {
+                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                    DebugAppCheckProviderFactory.getInstance()
+                )
+                Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+            }
+            AppCheckProviderDecision.RECAPTCHA_PROVIDER -> {
+                val resolvedKey = requireNotNull(siteKey)
+                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                    RecaptchaAppCheckProviderFactory.getInstance(resolvedKey)
+                )
+                Log.d(TAG, "RecaptchaAppCheckProviderFactory installed (device attestation active).")
+            }
+            AppCheckProviderDecision.NONE -> {
+                Log.e(TAG, "recaptcha_site_key string resource not found or blank in release build.")
             }
         }
     } catch (t: Throwable) {

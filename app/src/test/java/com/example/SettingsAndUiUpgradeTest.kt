@@ -480,4 +480,52 @@ class SettingsAndUiUpgradeTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("home_nifty50_card").assertIsDisplayed()
     }
+
+    @Test
+    fun `decideAppCheckProvider selects Debug for emulator intent token and Recaptcha for sideloaded debug or release APKs`() {
+        // 1. Streaming emulator / test harness passing FIREBASE_APPCHECK_DEBUG_TOKEN
+        assertEquals(
+            com.example.data.firebase.AppCheckProviderDecision.DEBUG_PROVIDER,
+            com.example.data.firebase.decideAppCheckProvider(
+                isDebugBuild = true,
+                intentDebugToken = "11111111-2222-3333-4444-555555555555",
+                hasPersistedIntentDebugToken = false,
+                persistedDebugSecret = null,
+                recaptchaSiteKey = "6LdMAUUuAAAAAK4y5HD9oE9-IwOVHeeuCytu8J7p"
+            )
+        )
+        // 2. Same emulator session relaunch without intent extra
+        assertEquals(
+            com.example.data.firebase.AppCheckProviderDecision.DEBUG_PROVIDER,
+            com.example.data.firebase.decideAppCheckProvider(
+                isDebugBuild = true,
+                intentDebugToken = null,
+                hasPersistedIntentDebugToken = true,
+                persistedDebugSecret = "11111111-2222-3333-4444-555555555555",
+                recaptchaSiteKey = "6LdMAUUuAAAAAK4y5HD9oE9-IwOVHeeuCytu8J7p"
+            )
+        )
+        // 3. Sideloaded Debug APK on physical Android phone (even if DebugAppCheckProviderFactory previously stored a random UUID)
+        assertEquals(
+            com.example.data.firebase.AppCheckProviderDecision.RECAPTCHA_PROVIDER,
+            com.example.data.firebase.decideAppCheckProvider(
+                isDebugBuild = true,
+                intentDebugToken = null,
+                hasPersistedIntentDebugToken = false,
+                persistedDebugSecret = "random-unregistered-uuid",
+                recaptchaSiteKey = "6LdMAUUuAAAAAK4y5HD9oE9-IwOVHeeuCytu8J7p"
+            )
+        )
+        // 4. Release APK
+        assertEquals(
+            com.example.data.firebase.AppCheckProviderDecision.RECAPTCHA_PROVIDER,
+            com.example.data.firebase.decideAppCheckProvider(
+                isDebugBuild = false,
+                intentDebugToken = null,
+                hasPersistedIntentDebugToken = false,
+                persistedDebugSecret = null,
+                recaptchaSiteKey = "6LdMAUUuAAAAAK4y5HD9oE9-IwOVHeeuCytu8J7p"
+            )
+        )
+    }
 }
