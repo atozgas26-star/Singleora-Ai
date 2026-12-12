@@ -2,20 +2,26 @@ name: SIGNALORA AI Android Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.0)'
-        required: true
-        default: 'v1.0.0'
+        description: 'Release tag (leave blank to auto-generate v<version>-build.<run>)'
+        required: false
+        default: ''
         type: string
       create_tag:
         description: 'Create Git tag if not already present (for manual dispatch)'
         required: false
         default: true
         type: boolean
+
+concurrency:
+  group: signalora-android-release
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -37,26 +43,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            TAG="${{ github.ref_name }}"
-          else
-            TAG="${{ inputs.tag }}"
-          fi
-
-          if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$'; then
-            echo "::error::Invalid release tag '$TAG'. Expected format like v1.0.0."
-            exit 1
-          fi
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "::error::GitHub Release '$TAG' already exists. Refusing to overwrite existing release."
-            exit 1
-          fi
-
           VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           VERSION_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
           APP_ID=$(grep -E 'applicationId\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           IS_PRIVATE=$(gh api "repos/${{ github.repository }}" --jq '.private' || echo "unknown")
+
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="v${VERSION_NAME:-1.0.0}-build.${{ github.run_number }}"
+          fi
+
+          if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$'; then
+            echo "::error::Invalid release tag '$TAG'. Expected format like v1.0.0 or v1.0.6-build.12."
+            exit 1
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "${{ github.ref_type }}" = "tag" ]; then
+              echo "::error::GitHub Release '$TAG' already exists. Refusing to overwrite existing release."
+              exit 1
+            else
+              TAG="v${VERSION_NAME:-1.0.0}-build.${{ github.run_number }}.${{ github.run_attempt }}"
+            fi
+          fi
 
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME:-1.0.0}" >> "$GITHUB_OUTPUT"
@@ -195,11 +207,12 @@ jobs:
 
           if [ -n "$missing" ]; then
             cp app/build/outputs/apk/debug/app-debug.apk "release-assets/SIGNALORA-AI-${TAG}.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "release-assets/SIGNALORA-AI-latest.apk"
             echo "apk_type=debug_fallback" >> "$GITHUB_OUTPUT"
-            echo "signed_status=Unsigned Debug APK (Signed release skipped — missing secrets:$missing)" >> "$GITHUB_OUTPUT"
+            echo "signed_status=Debug APK (Signed release skipped — missing secrets:$missing)" >> "$GITHUB_OUTPUT"
             echo "aab_status=Skipped (missing signing secrets:$missing)" >> "$GITHUB_OUTPUT"
             echo "has_aab=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Release signing secrets missing ($missing). Built Debug APK and skipped signed Release APK/AAB."
+            echo "::warning::Release signing secrets missing ($missing). Built installable Debug APK and skipped signed Release APK/AAB."
             exit 0
           fi
 
@@ -216,6 +229,7 @@ jobs:
           ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
 
           cp app/build/outputs/apk/release/app-release.apk "release-assets/SIGNALORA-AI-${TAG}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "release-assets/SIGNALORA-AI-latest.apk"
           cp app/build/outputs/bundle/release/app-release.aab "release-assets/SIGNALORA-AI-${TAG}.aab"
           echo "apk_type=signed_release" >> "$GITHUB_OUTPUT"
           echo "signed_status=Signed Release APK" >> "$GITHUB_OUTPUT"
@@ -253,8 +267,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Create Git Tag (manual dispatch if missing)
-        if: github.ref_type != 'tag' && inputs.create_tag
+      - name: Create Git Tag (auto or manual dispatch if missing)
+        if: github.ref_type != 'tag' && (github.event_name == 'push' || inputs.create_tag)
         run: |
           TAG="${{ steps.release_meta.outputs.tag }}"
           if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
@@ -262,11 +276,11 @@ jobs:
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -a "$TAG" -m "SIGNALORA AI ${TAG} – Initial Release"
+            git tag -a "$TAG" -m "SIGNALORA AI ${TAG} – Automated APK Release"
             git push origin "$TAG"
           fi
 
-      - name: Create GitHub Release (Private Pre-release)
+      - name: Create GitHub Release with Direct APK Download
         id: gh_release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -278,11 +292,12 @@ jobs:
           fi
 
           cat <<EOF > /tmp/release-notes.md
-          **Release Type:** Initial Private Testing Release
+          **Release Type:** Private Testing Release (Automatic APK Build)
           **App Version:** \`${{ steps.release_meta.outputs.version_name }}\` (versionCode \`${{ steps.release_meta.outputs.version_code }}\`)
           **Application ID:** \`${{ steps.release_meta.outputs.app_id }}\`
           **APK Artifact Status:** ${{ steps.release_build.outputs.signed_status }}
           **AAB Status:** ${{ steps.release_build.outputs.aab_status }}
+          **Direct Latest APK Download:** \`https://github.com/${{ github.repository }}/releases/latest/download/SIGNALORA-AI-latest.apk\`
 
           SIGNALORA AI is an AI-powered Indian market analysis and automatic trading signal application.
 
@@ -300,22 +315,24 @@ jobs:
           ### IMPORTANT
           This application generates signals only. It does not automatically execute broker orders or trades.
 
-          This is an initial private testing release. Live data and features depend on successful authorized provider integration.
+          This is a private testing release. Live data and features depend on successful authorized provider integration.
           EOF
 
-          ASSETS=("release-assets/SIGNALORA-AI-${TAG}.apk")
+          ASSETS=(
+            "release-assets/SIGNALORA-AI-${TAG}.apk"
+            "release-assets/SIGNALORA-AI-latest.apk"
+          )
           if [ "${{ steps.release_build.outputs.has_aab }}" = "true" ]; then
             ASSETS+=("release-assets/SIGNALORA-AI-${TAG}.aab")
           fi
 
           gh release create "$TAG" "${ASSETS[@]}" \
-            --title "SIGNALORA AI ${TAG} – Initial Release" \
+            --title "SIGNALORA AI ${TAG}" \
             --notes-file /tmp/release-notes.md \
-            --prerelease \
-            --latest=false
+            --latest
 
           RELEASE_URL=$(gh release view "$TAG" --json url --jq '.url')
-          APK_URL=$(gh release view "$TAG" --json assets --jq ".assets[] | select(.name == \"SIGNALORA-AI-${TAG}.apk\") | .url")
+          APK_URL=$(gh release view "$TAG" --json assets --jq '.assets[] | select(.name == "SIGNALORA-AI-latest.apk") | .url')
           echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
           echo "apk_url=$APK_URL" >> "$GITHUB_OUTPUT"
 

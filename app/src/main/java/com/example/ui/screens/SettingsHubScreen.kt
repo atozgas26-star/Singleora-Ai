@@ -283,7 +283,7 @@ fun SettingsHubScreen(
                                             else -> "HEALTHY"
                                         }
                                 SettingsSectionId.ABOUT_SIGNALORA ->
-                                    (if (systemConfig.legalComplianceVerified && systemConfig.sebiApprovalActive) InstitutionalFeedBadgeKind.LIVE else InstitutionalFeedBadgeKind.NOT_CONFIGURED) to "v1.0.6"
+                                    (if (systemConfig.legalComplianceVerified && systemConfig.sebiApprovalActive) InstitutionalFeedBadgeKind.LIVE else InstitutionalFeedBadgeKind.NOT_CONFIGURED) to "v${com.example.BuildConfig.VERSION_NAME}"
                             }
 
                             Card(

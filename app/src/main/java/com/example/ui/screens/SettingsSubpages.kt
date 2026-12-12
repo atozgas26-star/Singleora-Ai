@@ -700,7 +700,7 @@ private fun AboutSignaloraSubpage(viewModel: SignaloraViewModel) {
         systemConfig.termsReviewed &&
         systemConfig.securityTested
 
-    InstitutionalSectionCard(title = "ABOUT SIGNALORA AI", subtitle = "Version 1.0.6 • Private Indian Market Intelligence") {
+    InstitutionalSectionCard(title = "ABOUT SIGNALORA AI", subtitle = "Version ${com.example.BuildConfig.VERSION_NAME} • Private Indian Market Intelligence") {
         Text("• Analytical Signals Only: BUY CE, BUY PE, BUY STOCK, EXIT, or NO TRADE.", style = MaterialTheme.typography.bodySmall)
         Text("• Zero Profit Guarantees: No promises of assured returns or loss-free trading.", style = MaterialTheme.typography.bodySmall)
         Text("• Zero Auto-Execution: Automatic broker order placement is permanently disabled.", style = MaterialTheme.typography.bodySmall)
