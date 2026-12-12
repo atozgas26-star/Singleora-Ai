@@ -35,7 +35,10 @@ data class LocalAppPreferences(
     val alertSystemPause: Boolean = true,
     val alertNoTradeUpdates: Boolean = true,
     val capitalProtectionConfig: CapitalProtectionConfig = CapitalProtectionConfig(),
-    val manualReviewedTrades: List<ManualReviewedTradeRecord> = emptyList()
+    val manualReviewedTrades: List<ManualReviewedTradeRecord> = emptyList(),
+    val selectedMarketProvider: String = "PUBLIC_DELAYED_FEED",
+    val growwPaidSubscriptionActive: Boolean = false,
+    val growwLiveFeedEnabled: Boolean = false
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -70,6 +73,9 @@ class PreferencesRepository(private val context: Context) {
         val CP_EMERGENCY_STOP = booleanPreferencesKey("cp_emergency_stop")
 
         val MANUAL_REVIEWED_TRADES_JSON = stringPreferencesKey("manual_reviewed_trades_json")
+        val SELECTED_MARKET_PROVIDER = stringPreferencesKey("selected_market_provider")
+        val GROWW_PAID_SUB_ACTIVE = booleanPreferencesKey("groww_paid_subscription_active")
+        val GROWW_LIVE_FEED_ENABLED = booleanPreferencesKey("groww_live_feed_enabled")
     }
 
     val preferencesFlow: Flow<LocalAppPreferences> = context.signaloraDataStore.data.map { prefs ->
@@ -108,7 +114,10 @@ class PreferencesRepository(private val context: Context) {
             alertSystemPause = prefs[Keys.ALERT_SYSTEM_PAUSE] ?: true,
             alertNoTradeUpdates = prefs[Keys.ALERT_NO_TRADE] ?: true,
             capitalProtectionConfig = cp,
-            manualReviewedTrades = reviewedTrades
+            manualReviewedTrades = reviewedTrades,
+            selectedMarketProvider = prefs[Keys.SELECTED_MARKET_PROVIDER] ?: "PUBLIC_DELAYED_FEED",
+            growwPaidSubscriptionActive = prefs[Keys.GROWW_PAID_SUB_ACTIVE] ?: false,
+            growwLiveFeedEnabled = prefs[Keys.GROWW_LIVE_FEED_ENABLED] ?: false
         )
     }
 
@@ -149,6 +158,24 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setEmergencyStop(active: Boolean) {
         context.signaloraDataStore.edit {
             it[Keys.CP_EMERGENCY_STOP] = active
+        }
+    }
+
+    suspend fun setSelectedMarketProvider(provider: String) {
+        context.signaloraDataStore.edit {
+            it[Keys.SELECTED_MARKET_PROVIDER] = provider
+        }
+    }
+
+    suspend fun setGrowwSubscriptionActive(active: Boolean) {
+        context.signaloraDataStore.edit {
+            it[Keys.GROWW_PAID_SUB_ACTIVE] = active
+        }
+    }
+
+    suspend fun setGrowwLiveFeedEnabled(enabled: Boolean) {
+        context.signaloraDataStore.edit {
+            it[Keys.GROWW_LIVE_FEED_ENABLED] = enabled
         }
     }
 

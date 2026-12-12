@@ -1,0 +1,14 @@
+{
+  "name": "signalora-groww-proxy",
+  "version": "1.0.5",
+  "private": true,
+  "type": "module",
+  "description": "Private server-side HTTPS market-data proxy for Signalora AI using Official Groww Trading API v1 (Read-Only Market Data; Order Execution Disabled).",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/server.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

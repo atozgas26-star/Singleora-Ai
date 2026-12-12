@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.market.IndianMarketCatalog
 import com.example.domain.model.Exchange
+import com.example.domain.model.FeedConnectionStatus
 import com.example.domain.model.IndexOptionEvaluation
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.OptionChainStrike
@@ -228,11 +230,14 @@ private fun ScannerResultCard(item: ScannerResult, onClick: () -> Unit) {
 @Composable
 private fun DerivativesAnalysisTab(viewModel: SignaloraViewModel) {
     val selectedSym by viewModel.selectedDerivativesSymbol.collectAsStateWithLifecycle()
+    val selectedExpiry by viewModel.selectedOptionExpiry.collectAsStateWithLifecycle()
+    val feedState by viewModel.feedConnectionState.collectAsStateWithLifecycle()
     val optionChain by viewModel.optionChain.collectAsStateWithLifecycle()
     val futures by viewModel.futuresContract.collectAsStateWithLifecycle()
     val futuresReports by viewModel.futuresReports.collectAsStateWithLifecycle()
     val optionEvals by viewModel.indexOptionEvaluations.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
+    var strikeFilter by remember { mutableStateOf("ALL") }
 
     val fnoSymbols = (IndianMarketCatalog.optionIndices + IndianMarketCatalog.fnoEquityUnderlyings + listOf("USDINR", "GOLD")).distinct()
     val selectedEval = optionEvals.firstOrNull { it.indexSymbol == selectedSym }
@@ -287,6 +292,19 @@ private fun DerivativesAnalysisTab(viewModel: SignaloraViewModel) {
                     else oc.strikes.minByOrNull { abs(it.strikePrice - spot) }
                 }
                 val atmStrike = atmStrikeObj?.strikePrice
+                val displayedStrikes = remember(oc.strikes, atmStrike, strikeFilter) {
+                    when (strikeFilter) {
+                        "ATM" -> if (atmStrike == null) oc.strikes.take(5) else {
+                            val idx = oc.strikes.indexOfFirst { it.strikePrice == atmStrike }.coerceAtLeast(0)
+                            val from = (idx - 2).coerceAtLeast(0)
+                            val to = (idx + 3).coerceAtMost(oc.strikes.size)
+                            oc.strikes.subList(from, to)
+                        }
+                        "ITM" -> if (atmStrike == null) oc.strikes else oc.strikes.filter { it.strikePrice <= atmStrike }
+                        "OTM" -> if (atmStrike == null) oc.strikes else oc.strikes.filter { it.strikePrice >= atmStrike }
+                        else -> oc.strikes
+                    }.take(15)
+                }
                 val hScroll = rememberScrollState()
 
                 Card(
@@ -309,21 +327,74 @@ private fun DerivativesAnalysisTab(viewModel: SignaloraViewModel) {
                             }
                             DataFreshnessChip(oc.freshness)
                         }
+                        if (oc.availableExpiries.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(oc.availableExpiries) { exp ->
+                                    val active = (selectedExpiry ?: oc.expiryDateIst) == exp
+                                    FilterChip(
+                                        selected = active,
+                                        onClick = { viewModel.selectOptionChainExpiry(exp) },
+                                        label = { Text(exp) }
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("ALL", "ITM", "ATM", "OTM").forEach { mode ->
+                                    FilterChip(
+                                        selected = strikeFilter == mode,
+                                        onClick = { strikeFilter = mode },
+                                        label = { Text(mode) }
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = ext.electricBlue.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.testTag("option_greeks_source_badge")
+                            ) {
+                                Text(
+                                    text = "Greeks: ${oc.greeksSource.label}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.electricBlue,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = "Spot: ${oc.spotPrice?.let { "₹${String.format(Locale.US, "%,.2f", it)}" } ?: "UNAVAILABLE"}  |  PCR: ${oc.pcr ?: "N/A"}  |  Max Pain: ${oc.maxPainStrike ?: "N/A"}  |  VIX: ${oc.indiaVix ?: "N/A"}  |  Lot: ${oc.contractLotSize ?: "N/A"}",
                             style = SignaloraMonoSmall
                         )
                         if (atmStrikeObj != null && (atmStrikeObj.callDelta != null || atmStrikeObj.putDelta != null)) {
                             Text(
-                                text = "ATM Greeks (${atmStrikeObj.strikePrice.toInt()}): CE Δ=${atmStrikeObj.callDelta ?: "N/A"} Θ=${atmStrikeObj.callTheta ?: "N/A"} | PE Δ=${atmStrikeObj.putDelta ?: "N/A"} Θ=${atmStrikeObj.putTheta ?: "N/A"}",
+                                text = "ATM Greeks (${atmStrikeObj.strikePrice.toInt()} • ${atmStrikeObj.greeksSource.label}): CE Δ=${atmStrikeObj.callDelta ?: "N/A"} Θ=${atmStrikeObj.callTheta ?: "N/A"} ρ=${atmStrikeObj.callRho ?: "N/A"} | PE Δ=${atmStrikeObj.putDelta ?: "N/A"} Θ=${atmStrikeObj.putTheta ?: "N/A"} ρ=${atmStrikeObj.putRho ?: "N/A"}",
                                 style = SignaloraMonoSmall,
                                 color = ext.electricBlue
                             )
                         }
 
                         if (oc.strikes.isEmpty()) {
-                            Surface(color = ext.warningContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                Text(oc.statusMessage, style = MaterialTheme.typography.bodySmall, color = ext.warning, modifier = Modifier.padding(12.dp))
+                            val isBlockedSubOrAuth = oc.statusMessage.startsWith("SUBSCRIPTION REQUIRED") ||
+                                oc.statusMessage.startsWith("AUTHENTICATION FAILED") ||
+                                feedState.connectionStatus == FeedConnectionStatus.SUBSCRIPTION_REQUIRED ||
+                                feedState.connectionStatus == FeedConnectionStatus.AUTHENTICATION_FAILED
+                            Surface(
+                                color = if (isBlockedSubOrAuth) ext.sellContainer else ext.warningContainer,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = oc.statusMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isBlockedSubOrAuth) ext.sell else ext.warning,
+                                    modifier = Modifier.padding(12.dp)
+                                )
                             }
                         } else {
                             Column(modifier = Modifier.horizontalScroll(hScroll)) {
@@ -349,7 +420,7 @@ private fun DerivativesAnalysisTab(viewModel: SignaloraViewModel) {
                                     ChainHeaderCell("PE VOL", 68)
                                 }
                                 HorizontalDivider()
-                                oc.strikes.take(15).forEach { st ->
+                                displayedStrikes.forEach { st ->
                                     val isAtm = atmStrike != null && st.strikePrice == atmStrike
                                     OptionChainStrikeRow(strike = st, isAtm = isAtm)
                                     HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.45f))

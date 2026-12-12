@@ -271,6 +271,12 @@ enum class BuildupType(val label: String) {
     NEUTRAL("Neutral")
 }
 
+enum class GreeksSource(val label: String) {
+    PROVIDER_SUPPLIED("Provider Greeks"),
+    CALCULATED_ESTIMATE("Calculated Estimate"),
+    UNAVAILABLE("Unavailable")
+}
+
 data class OptionChainStrike(
     val strikePrice: Double,
     val callLtp: Double?,
@@ -298,7 +304,10 @@ data class OptionChainStrike(
     val callBidQty: Long? = null,
     val callAskQty: Long? = null,
     val putBidQty: Long? = null,
-    val putAskQty: Long? = null
+    val putAskQty: Long? = null,
+    val callRho: Double? = null,
+    val putRho: Double? = null,
+    val greeksSource: GreeksSource = GreeksSource.UNAVAILABLE
 )
 
 data class OptionChainSnapshot(
@@ -316,7 +325,9 @@ data class OptionChainSnapshot(
     val exchangeTimestampEpochSec: Long? = null,
     val contractLotSize: Int? = null,
     val tickSize: Double? = null,
-    val activeContractsCount: Int = strikes.size * 2
+    val activeContractsCount: Int = strikes.size * 2,
+    val availableExpiries: List<String> = emptyList(),
+    val greeksSource: GreeksSource = GreeksSource.UNAVAILABLE
 )
 
 data class FuturesContract(

@@ -67,8 +67,19 @@ object IndianMarketCatalog {
     fun findBySymbol(symbol: String): Instrument? =
         instruments.firstOrNull { it.symbol.equals(symbol, ignoreCase = true) }
 
-    fun getSegmentAvailability(segment: MarketSegment, providerMode: String): SegmentAvailabilityStatus {
+    fun getSegmentAvailability(
+        segment: MarketSegment,
+        providerMode: String,
+        growwPaidSubscriptionActive: Boolean = false
+    ): SegmentAvailabilityStatus {
         if (providerMode == "LICENSED_PROXY") return SegmentAvailabilityStatus.LIVE_LICENSED
+        if (providerMode == "GROWW_API_PROXY") {
+            return if (growwPaidSubscriptionActive) {
+                SegmentAvailabilityStatus.LIVE_LICENSED
+            } else {
+                SegmentAvailabilityStatus.PENDING_LICENSED_FEED
+            }
+        }
         return when (segment) {
             MarketSegment.EQUITY_DELIVERY,
             MarketSegment.EQUITY_INTRADAY -> SegmentAvailabilityStatus.DELAYED_PUBLIC

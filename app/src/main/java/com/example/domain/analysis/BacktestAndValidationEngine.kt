@@ -65,6 +65,10 @@ object BacktestAndValidationEngine {
         var currentLossStreak = 0
         var maxLossStreak = 0
 
+        var sumMfePct = 0.0
+        var sumMaePct = 0.0
+        var sumHoldBars = 0
+
         var idx = 20
         while (idx < candles.size - 3) {
             val window = candles.subList(0, idx + 1)
@@ -92,11 +96,17 @@ object BacktestAndValidationEngine {
 
             var exitPx = candles[minOf(candles.lastIndex, idx + 5)].close
             var resolvedAt = minOf(candles.lastIndex, idx + 5)
+            var tradeMfePct = 0.0
+            var tradeMaePct = 0.0
 
             // Forward bar-by-bar evaluation (conservative: Stop-Loss checked BEFORE target if both hit in same candle)
             for (fwd in (idx + 1)..minOf(candles.lastIndex, idx + 8)) {
                 val bar = candles[fwd]
                 if (isLong) {
+                    val fav = ((bar.high - entry) / entry) * 100.0
+                    val adv = ((entry - bar.low) / entry) * 100.0
+                    if (fav > tradeMfePct) tradeMfePct = fav
+                    if (adv > tradeMaePct) tradeMaePct = adv
                     if (bar.low <= sl) {
                         exitPx = sl
                         resolvedAt = fwd
@@ -108,6 +118,10 @@ object BacktestAndValidationEngine {
                         break
                     }
                 } else {
+                    val fav = ((entry - bar.low) / entry) * 100.0
+                    val adv = ((bar.high - entry) / entry) * 100.0
+                    if (fav > tradeMfePct) tradeMfePct = fav
+                    if (adv > tradeMaePct) tradeMaePct = adv
                     if (bar.high >= sl) {
                         exitPx = sl
                         resolvedAt = fwd
@@ -120,6 +134,10 @@ object BacktestAndValidationEngine {
                     }
                 }
             }
+
+            sumMfePct += max(0.0, tradeMfePct)
+            sumMaePct += max(0.0, tradeMaePct)
+            sumHoldBars += max(1, resolvedAt - idx)
 
             val rawPct = if (isLong) ((exitPx - entry) / entry) * 100.0 else ((entry - exitPx) / entry) * 100.0
             val netPct = rawPct - costAndSlippageRoundTripPct
@@ -152,6 +170,9 @@ object BacktestAndValidationEngine {
         val expectancy = if (total > 0) sumRMultiple / total else 0.0
         val profitFactor = if (grossLossPct > 0.0) grossProfitPct / grossLossPct else if (grossProfitPct > 0.0) 9.99 else 0.0
         val netReturnPct = equityCurve - 100.0
+        val avgMfe = if (total > 0) sumMfePct / total else 0.0
+        val avgMae = if (total > 0) sumMaePct / total else 0.0
+        val avgHold = if (total > 0) sumHoldBars.toDouble() / total else 0.0
 
         return WalkForwardBacktestReport(
             symbol = quote.instrument.symbol,
@@ -173,7 +194,10 @@ object BacktestAndValidationEngine {
             costsAndSlippageAssumedPct = costAndSlippageRoundTripPct,
             methodologySummary = "Simulated 60% In-Sample ($inSampleTrades trades) / 40% Out-of-Sample ($outSampleTrades trades) walk-forward on ${candles.size} fetched OHLC bars. Conservative SL-first tie-break & ${costAndSlippageRoundTripPct}% brokerage/STT/slippage applied. Separate from live & paper records.",
             isInsufficientHistory = false,
-            evaluatedAtIst = nowIst
+            evaluatedAtIst = nowIst,
+            maxFavorableExcursionPct = round2(avgMfe),
+            maxAdverseExcursionPct = round2(avgMae),
+            avgHoldBars = round2(avgHold)
         )
     }
 

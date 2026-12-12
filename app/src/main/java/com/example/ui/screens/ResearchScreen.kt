@@ -340,6 +340,10 @@ private fun WalkForwardBacktestReportCard(report: WalkForwardBacktestReport?) {
                         style = SignaloraMonoSmall
                     )
                     Text(
+                        text = "MFE: +${report.maxFavorableExcursionPct}% | MAE: ${report.maxAdverseExcursionPct}% | Avg Hold: ${report.avgHoldBars} bars",
+                        style = SignaloraMonoSmall
+                    )
+                    Text(
                         text = "Net Simulated Return (after ${report.costsAndSlippageAssumedPct}% costs): ${report.totalNetReturnPct}%",
                         style = SignaloraMonoSmall,
                         color = if (report.totalNetReturnPct >= 0) ext.buy else ext.sell

@@ -287,7 +287,8 @@ fun HomeDashboardScreen(
                     lastScanIst = lastAutoScanIst,
                     isEnginePaused = systemConfig.signalEnginePaused,
                     isPrivateTestingBlocked = systemConfig.privateOwnerTestingMode && !isOwnerVerified,
-                    isLicensedFeed = telemetry.providerMode == "LICENSED_PROXY" && telemetry.endpointConfigured,
+                    isLicensedFeed = feedConnection.connectionStatus == FeedConnectionStatus.LIVE ||
+                        (telemetry.providerMode == "LICENSED_PROXY" && telemetry.endpointConfigured),
                     isLegalReady = systemConfig.legalComplianceVerified &&
                         systemConfig.sebiApprovalActive &&
                         systemConfig.privacyPolicyReviewed &&
@@ -374,6 +375,7 @@ private fun ConnectionHealthMiniStrip(
     val (bg, fg) = when (feedState.connectionStatus) {
         FeedConnectionStatus.LIVE -> ext.buyContainer to ext.buy
         FeedConnectionStatus.DELAYED -> ext.warningContainer to ext.warning
+        FeedConnectionStatus.MARKET_CLOSED -> ext.electricBlue.copy(alpha = 0.16f) to ext.electricBlue
         else -> ext.sellContainer to ext.sell
     }
     Surface(

@@ -109,15 +109,17 @@ object FuturesAndOptionsIntelligenceEngine {
         val config = protectionStatus.config
         val quoteMap = quotes.associateBy { it.instrument.symbol }
 
-        // 1. Feed Disconnect / Provider Not Configured / Capital Lock / Active Position Gates
+        // 1. Feed Disconnect / Provider Not Configured / Subscription Required / Auth Failed / Capital Lock / Active Position Gates
         if (feedState.connectionStatus == FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED ||
-            feedState.connectionStatus == FeedConnectionStatus.FEED_DISCONNECTED
+            feedState.connectionStatus == FeedConnectionStatus.FEED_DISCONNECTED ||
+            feedState.connectionStatus == FeedConnectionStatus.SUBSCRIPTION_REQUIRED ||
+            feedState.connectionStatus == FeedConnectionStatus.AUTHENTICATION_FAILED
         ) {
             return buildHoldOpportunity(
                 stage = SignalConfirmationStage.DATA_UNAVAILABLE,
                 headline = feedState.connectionStatus.label,
                 explanation = feedState.feedErrors.firstOrNull()
-                    ?: "Market data feed unavailable. Live setups withheld to protect capital.",
+                    ?: "Market data feed unavailable (${feedState.connectionStatus.label}). Live setups withheld to protect capital.",
                 freshness = DataFreshness.UNAVAILABLE,
                 nowIst = nowIst
             )
@@ -264,9 +266,25 @@ object FuturesAndOptionsIntelligenceEngine {
 
             val greeks = if (isOption && matchedStrike != null) {
                 if (sig.optionType == OptionContractType.CE) {
-                    OptionGreeksSnapshot(matchedStrike.callDelta, matchedStrike.callGamma, matchedStrike.callTheta, matchedStrike.callVega, matchedStrike.callIv)
+                    OptionGreeksSnapshot(
+                        delta = matchedStrike.callDelta,
+                        gamma = matchedStrike.callGamma,
+                        theta = matchedStrike.callTheta,
+                        vega = matchedStrike.callVega,
+                        iv = matchedStrike.callIv,
+                        rho = matchedStrike.callRho,
+                        source = matchedStrike.greeksSource
+                    )
                 } else {
-                    OptionGreeksSnapshot(matchedStrike.putDelta, matchedStrike.putGamma, matchedStrike.putTheta, matchedStrike.putVega, matchedStrike.putIv)
+                    OptionGreeksSnapshot(
+                        delta = matchedStrike.putDelta,
+                        gamma = matchedStrike.putGamma,
+                        theta = matchedStrike.putTheta,
+                        vega = matchedStrike.putVega,
+                        iv = matchedStrike.putIv,
+                        rho = matchedStrike.putRho,
+                        source = matchedStrike.greeksSource
+                    )
                 }
             } else null
 

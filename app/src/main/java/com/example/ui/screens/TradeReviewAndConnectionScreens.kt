@@ -294,7 +294,7 @@ fun TradeReviewScreen(
                         Text("Order Flow: ${opportunity.orderFlow.statusLabel} — ${opportunity.orderFlow.interpretation}", style = MaterialTheme.typography.bodySmall)
                         opportunity.optionGreeks?.let { g ->
                             Text(
-                                text = "Greeks: Δ=${g.delta ?: "N/A"} | Γ=${g.gamma ?: "N/A"} | Θ=${g.theta ?: "N/A"} | ν=${g.vega ?: "N/A"} | IV=${g.iv ?: "N/A"}%",
+                                text = "Greeks [${g.source.label}]: Δ=${g.delta ?: "N/A"} | Γ=${g.gamma ?: "N/A"} | Θ=${g.theta ?: "N/A"} | ν=${g.vega ?: "N/A"} | ρ=${g.rho ?: "N/A"} | IV=${g.iv ?: "N/A"}%",
                                 style = SignaloraMonoSmall
                             )
                         }
@@ -379,12 +379,14 @@ fun ConnectionDashboardScreen(
     onOpenAdminPanel: () -> Unit
 ) {
     val state by viewModel.feedConnectionState.collectAsStateWithLifecycle()
+    val feedHealthLogs by viewModel.feedHealthLogs.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshingMarket.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
 
     val (badgeBg, badgeFg) = when (state.connectionStatus) {
         FeedConnectionStatus.LIVE -> ext.buyContainer to ext.buy
         FeedConnectionStatus.DELAYED -> ext.warningContainer to ext.warning
+        FeedConnectionStatus.MARKET_CLOSED -> ext.electricBlue.copy(alpha = 0.16f) to ext.electricBlue
         else -> ext.sellContainer to ext.sell
     }
 
@@ -421,6 +423,42 @@ fun ConnectionDashboardScreen(
                 item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
             }
 
+            if (state.connectionStatus == FeedConnectionStatus.SUBSCRIPTION_REQUIRED ||
+                state.connectionStatus == FeedConnectionStatus.AUTHENTICATION_FAILED ||
+                state.connectionStatus == FeedConnectionStatus.MARKET_CLOSED
+            ) {
+                item {
+                    val calloutBg = if (state.connectionStatus == FeedConnectionStatus.MARKET_CLOSED) {
+                        ext.electricBlue.copy(alpha = 0.12f)
+                    } else {
+                        ext.sellContainer
+                    }
+                    val calloutFg = if (state.connectionStatus == FeedConnectionStatus.MARKET_CLOSED) {
+                        ext.electricBlue
+                    } else {
+                        ext.sell
+                    }
+                    val calloutBody = when (state.connectionStatus) {
+                        FeedConnectionStatus.SUBSCRIPTION_REQUIRED ->
+                            "SUBSCRIPTION REQUIRED: Groww live market stream is gated in Stage A Free Trial or proxy returned HTTP 402. Activate Stage B Paid Subscription in Owner Control Centre once active."
+                        FeedConnectionStatus.AUTHENTICATION_FAILED ->
+                            "AUTHENTICATION FAILED: Backend proxy rejected Groww credentials or access token (HTTP 401/403). Run Refresh Auth in Owner Control Centre."
+                        FeedConnectionStatus.MARKET_CLOSED ->
+                            "MARKET CLOSED: Indian exchanges (NSE/BSE) are closed right now. Live signals wait until the next market session."
+                        else -> ""
+                    }
+                    Surface(color = calloutBg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = calloutBody,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = calloutFg,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
+
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -431,6 +469,9 @@ fun ConnectionDashboardScreen(
                         Text("PROVIDER TELEMETRY & DATA INTEGRITY", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue, fontWeight = FontWeight.Bold)
                         TelemetryRow("Provider Name", state.providerName)
                         TelemetryRow("Connection Status", state.connectionStatus.label)
+                        TelemetryRow("Subscription Stage", state.subscriptionStage.label)
+                        TelemetryRow("Live Feed Toggle", if (state.liveFeedEnabled) "Enabled" else "Paused")
+                        TelemetryRow("Instrument Master", "${state.instrumentMasterCount} contracts")
                         TelemetryRow("Last Successful Update", state.lastSuccessfulUpdateIst)
                         TelemetryRow("Exchange Data Timestamp", state.dataTimestampIst)
                         TelemetryRow("Exchange Market Status", state.marketStatus.label)
@@ -471,6 +512,32 @@ fun ConnectionDashboardScreen(
                             }
                             OutlinedButton(onClick = onOpenAdminPanel, modifier = Modifier.weight(1f)) {
                                 Text("Configure Proxy")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+                        .testTag("feed_health_logs_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("FEED HEALTH TRANSITION LOGS (${feedHealthLogs.size})", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue, fontWeight = FontWeight.Bold)
+                        if (feedHealthLogs.isEmpty()) {
+                            Text("No feed transitions logged in this session yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            feedHealthLogs.take(12).forEach { entry ->
+                                Text(
+                                    text = "[${entry.timestampIst}] ${entry.status.label} • ${entry.providerName}: ${entry.message}",
+                                    style = SignaloraMonoSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                         }
                     }

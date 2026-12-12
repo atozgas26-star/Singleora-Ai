@@ -23,7 +23,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -46,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.market.IndianMarketCatalog
+import com.example.domain.model.GrowwSubscriptionStage
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.StrikeMoneyness
 import com.example.domain.model.UserRole
@@ -61,6 +64,9 @@ fun AdminPanelScreen(
 ) {
     val telemetry by viewModel.providerTelemetry.collectAsStateWithLifecycle()
     val systemConfig by viewModel.systemConfig.collectAsStateWithLifecycle()
+    val prefs by viewModel.localPreferences.collectAsStateWithLifecycle()
+    val diag by viewModel.growwDiagnosticsState.collectAsStateWithLifecycle()
+    val feedState by viewModel.feedConnectionState.collectAsStateWithLifecycle()
     val admins by viewModel.adminsList.collectAsStateWithLifecycle()
     val users by viewModel.allUsersList.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogsList.collectAsStateWithLifecycle()
@@ -71,7 +77,14 @@ fun AdminPanelScreen(
 
     var tab by remember { mutableIntStateOf(0) }
 
-    var providerMode by remember(systemConfig) { mutableStateOf(systemConfig.providerMode) }
+    var providerMode by remember(systemConfig, prefs.selectedMarketProvider) {
+        val active = if (prefs.selectedMarketProvider in listOf("GROWW_API_PROXY", "LICENSED_PROXY", "OFFLINE_REFERENCE")) {
+            prefs.selectedMarketProvider
+        } else {
+            systemConfig.providerMode
+        }
+        mutableStateOf(active)
+    }
     var proxyUrl by remember(systemConfig) { mutableStateOf(systemConfig.providerBaseUrl) }
     var minConf by remember(systemConfig) { mutableStateOf(systemConfig.minConfidenceThreshold.toString()) }
     var minRr by remember(systemConfig) { mutableStateOf(systemConfig.minRiskReward.toString()) }
@@ -131,7 +144,11 @@ fun AdminPanelScreen(
             }
 
             when (tab) {
-                0 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                0 -> LazyColumn(
+                    modifier = Modifier.testTag("admin_controls_list"),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     // Telemetry, Emergency Shutdown & Validated Restart Card
                     item {
                         Card(
@@ -178,6 +195,143 @@ fun AdminPanelScreen(
                         }
                     }
 
+                    // Groww Trading API (Stage A / Stage B) & Diagnostics Card
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+                                .testTag("groww_owner_diagnostics_card")
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("GROWW TRADING API & FEED DIAGNOSTICS (STAGE A / STAGE B)", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue, fontWeight = FontWeight.Bold)
+                                Text("Select Market Data Provider (Device + Owner Control):", style = MaterialTheme.typography.labelSmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(
+                                        "PUBLIC_DELAYED_FEED" to "Public",
+                                        "GROWW_API_PROXY" to "Groww API",
+                                        "LICENSED_PROXY" to "Proxy",
+                                        "OFFLINE_REFERENCE" to "Offline"
+                                    ).forEach { (modeKey, labelText) ->
+                                        FilterChip(
+                                            selected = prefs.selectedMarketProvider == modeKey || (prefs.selectedMarketProvider == "PUBLIC_DELAYED_FEED" && providerMode == modeKey),
+                                            onClick = {
+                                                providerMode = modeKey
+                                                viewModel.setSelectedMarketProvider(modeKey)
+                                            },
+                                            label = { Text(labelText) }
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(color = ext.cardBorder)
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Stage B Paid Subscription Active", fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = if (prefs.growwPaidSubscriptionActive) {
+                                                "Stage B enabled: live Groww proxy endpoints unlocked (requires valid backend token)."
+                                            } else {
+                                                "Stage A Free Trial: paid live quote/option-chain streams stay blocked with SUBSCRIPTION REQUIRED."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (prefs.growwPaidSubscriptionActive) ext.buy else ext.warning
+                                        )
+                                    }
+                                    Switch(
+                                        checked = prefs.growwPaidSubscriptionActive,
+                                        onCheckedChange = { viewModel.setGrowwSubscriptionActive(it) },
+                                        modifier = Modifier.testTag("groww_subscription_stage_switch")
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Groww Live Feed Enabled", fontWeight = FontWeight.SemiBold)
+                                        Text("Controls live polling when Stage B is active.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(
+                                        checked = prefs.growwLiveFeedEnabled,
+                                        onCheckedChange = { viewModel.setGrowwLiveFeedEnabled(it) },
+                                        modifier = Modifier.testTag("groww_live_feed_switch")
+                                    )
+                                }
+
+                                if (diag.subscriptionStage == GrowwSubscriptionStage.FREE_TRIAL_STAGE_A) {
+                                    Surface(color = ext.warningContainer, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Text(
+                                            text = "STAGE A NOTICE: Subscription not active yet — live quotes, option chains, and futures show SUBSCRIPTION REQUIRED without inventing prices.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ext.warning,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
+
+                                if (diag.isRunningCheck) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+
+                                Text("Subscription Stage: ${diag.subscriptionStage.label}", style = SignaloraMonoSmall)
+                                Text("Feed Status: ${feedState.connectionStatus.label}", style = SignaloraMonoSmall)
+                                Text("Credentials Status: ${diag.credentialsStatus}", style = SignaloraMonoSmall)
+                                Text("Auth Status: ${diag.authStatus}", style = SignaloraMonoSmall)
+                                Text("Token Expiry: ${diag.tokenExpiryIst ?: "Unavailable"}", style = SignaloraMonoSmall)
+                                Text("Instrument Master Count: ${diag.instrumentMasterCount} contracts", style = SignaloraMonoSmall)
+                                Text("Last Diagnostic (${diag.lastCheckedIst}): ${diag.lastDiagnosticMessage}", style = MaterialTheme.typography.bodySmall, color = ext.electricBlue)
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.testGrowwApiConnection() },
+                                        enabled = !diag.isRunningCheck,
+                                        modifier = Modifier.weight(1f).testTag("groww_test_connection_btn")
+                                    ) { Text("Test API Connection") }
+                                    OutlinedButton(
+                                        onClick = { viewModel.validateGrowwCredentials() },
+                                        enabled = !diag.isRunningCheck,
+                                        modifier = Modifier.weight(1f).testTag("groww_validate_creds_btn")
+                                    ) { Text("Validate Credentials") }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.refreshGrowwAuthentication() },
+                                        enabled = !diag.isRunningCheck,
+                                        modifier = Modifier.weight(1f).testTag("groww_refresh_auth_btn")
+                                    ) { Text("Refresh Auth") }
+                                    OutlinedButton(
+                                        onClick = { viewModel.checkFeedHealthDiagnostics() },
+                                        enabled = !diag.isRunningCheck,
+                                        modifier = Modifier.weight(1f).testTag("groww_check_health_btn")
+                                    ) { Text("Check Feed Health") }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.syncGrowwInstrumentMaster() },
+                                        enabled = !diag.isRunningCheck,
+                                        modifier = Modifier.weight(1f).testTag("groww_sync_instruments_btn")
+                                    ) { Text("Sync Instruments") }
+                                    Button(
+                                        onClick = { viewModel.runFullGrowwDiagnostics() },
+                                        enabled = !diag.isRunningCheck,
+                                        colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
+                                        modifier = Modifier.weight(1f).testTag("groww_full_diagnostics_btn")
+                                    ) { Text("Run Full Diagnostics") }
+                                }
+                            }
+                        }
+                    }
+
                     // Segment Live Status Matrix
                     item {
                         Card(
@@ -188,7 +342,7 @@ fun AdminPanelScreen(
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("SEGMENT FEED AVAILABILITY", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
                                 MarketSegment.entries.forEach { seg ->
-                                    val status = IndianMarketCatalog.getSegmentAvailability(seg, providerMode)
+                                    val status = IndianMarketCatalog.getSegmentAvailability(seg, providerMode, prefs.growwPaidSubscriptionActive)
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text(seg.displayName, style = MaterialTheme.typography.bodySmall)
                                         Text(status.label, style = MaterialTheme.typography.labelSmall, color = ext.electricBlue)
@@ -208,8 +362,16 @@ fun AdminPanelScreen(
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("CAPITAL PROTECTION & COMPLIANCE GATE", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf("PUBLIC_DELAYED_FEED", "LICENSED_PROXY", "OFFLINE_REFERENCE").forEach { m ->
-                                        FilterChip(selected = providerMode == m, onClick = { providerMode = m }, label = { Text(m.substringBefore("_")) })
+                                    listOf("PUBLIC_DELAYED_FEED", "GROWW_API_PROXY", "LICENSED_PROXY", "OFFLINE_REFERENCE").forEach { m ->
+                                        val label = if (m == "GROWW_API_PROXY") "GROWW" else m.substringBefore("_")
+                                        FilterChip(
+                                            selected = providerMode == m,
+                                            onClick = {
+                                                providerMode = m
+                                                viewModel.setSelectedMarketProvider(m)
+                                            },
+                                            label = { Text(label) }
+                                        )
                                     }
                                 }
                                 OutlinedTextField(value = proxyUrl, onValueChange = { proxyUrl = it }, label = { Text("Licensed Backend Proxy HTTPS URL (No Keys Here)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -304,9 +466,14 @@ fun AdminPanelScreen(
 
                                 Button(
                                     onClick = {
+                                        val firestoreProviderMode = if (providerMode == "GROWW_API_PROXY") {
+                                            "LICENSED_PROXY"
+                                        } else {
+                                            providerMode
+                                        }
                                         viewModel.saveSystemConfigAsSuperAdmin(
                                             systemConfig.copy(
-                                                providerMode = providerMode,
+                                                providerMode = firestoreProviderMode,
                                                 providerBaseUrl = proxyUrl,
                                                 refreshIntervalSec = (refreshSec.toLongOrNull() ?: 30L).coerceIn(5L, 3600L),
                                                 minConfidenceThreshold = (minConf.toLongOrNull() ?: 65L).coerceIn(40L, 95L),

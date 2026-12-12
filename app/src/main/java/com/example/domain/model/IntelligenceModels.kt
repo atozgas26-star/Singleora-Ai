@@ -9,7 +9,7 @@ enum class TradeActionType(val label: String, val isLongDirection: Boolean, val 
     SELL_FUTURES("SELL FUTURES", false),
     BUY_EQUITY("BUY EQUITY", true),
     SELL_EQUITY("SELL EQUITY (INTRADAY SHORT ONLY)", false, isIntradayShortOnly = true),
-    NO_TRADE("WAIT — NO TRADE", true)
+    NO_TRADE("NO TRADE – WAIT FOR CONFIRMATION", true)
 }
 
 enum class MarketRegimeType(val label: String, val description: String) {
@@ -30,27 +30,58 @@ enum class SignalConfirmationStage(val label: String) {
     ENTER_WINDOW("ENTER WINDOW"),
     REJECT("REJECT"),
     EXPIRED("EXPIRED"),
-    NO_TRADE("WAIT — NO TRADE"),
+    NO_TRADE("NO TRADE – WAIT FOR CONFIRMATION"),
     DATA_UNAVAILABLE("DATA UNAVAILABLE"),
     WAIT_EVENT_RISK("WAIT — EVENT RISK"),
     MISSED_ENTRY("MISSED ENTRY")
 }
 
 enum class FeedConnectionStatus(val label: String) {
-    LIVE("LIVE"),
+    LIVE("CONNECTED"),
     DELAYED("DELAYED"),
-    STALE_OPTION_CHAIN("STALE_OPTION_CHAIN"),
-    FEED_DISCONNECTED("FEED DISCONNECTED"),
-    DATA_PROVIDER_NOT_CONFIGURED("DATA PROVIDER NOT CONFIGURED"),
+    STALE_OPTION_CHAIN("STALE"),
+    FEED_DISCONNECTED("DISCONNECTED"),
+    DATA_PROVIDER_NOT_CONFIGURED("NOT CONFIGURED"),
+    SUBSCRIPTION_REQUIRED("SUBSCRIPTION REQUIRED"),
+    AUTHENTICATION_FAILED("AUTHENTICATION FAILED"),
+    MARKET_CLOSED("MARKET CLOSED"),
     DEMO_MODE("DEMO MODE")
 }
+
+enum class GrowwSubscriptionStage(val label: String) {
+    FREE_TRIAL_STAGE_A("Stage A: Free Trial (SUBSCRIPTION REQUIRED)"),
+    PAID_ACTIVE_STAGE_B("Stage B: Paid Trading API Active")
+}
+
+data class FeedHealthLogEntry(
+    val id: String,
+    val timestampIst: String,
+    val status: FeedConnectionStatus,
+    val providerName: String,
+    val message: String
+)
+
+data class GrowwDiagnosticsState(
+    val providerSelected: String = "PUBLIC_DELAYED_FEED",
+    val subscriptionStage: GrowwSubscriptionStage = GrowwSubscriptionStage.FREE_TRIAL_STAGE_A,
+    val liveFeedEnabled: Boolean = false,
+    val credentialsStatus: String = "Server-side proxy credentials not verified yet",
+    val authStatus: String = "Not authenticated",
+    val tokenExpiryIst: String? = null,
+    val instrumentMasterCount: Int = 0,
+    val lastDiagnosticMessage: String = "Awaiting Owner diagnostic test",
+    val lastCheckedIst: String = "Not checked yet",
+    val isRunningCheck: Boolean = false
+)
 
 data class OptionGreeksSnapshot(
     val delta: Double?,
     val gamma: Double?,
     val theta: Double?,
     val vega: Double?,
-    val iv: Double?
+    val iv: Double?,
+    val rho: Double? = null,
+    val source: GreeksSource = GreeksSource.UNAVAILABLE
 )
 
 data class EvidenceCategoryScore(
@@ -127,7 +158,10 @@ data class FeedConnectionDashboardState(
     val reconnectAttemptCount: Int,
     val rateLimitRemaining: String,
     val lastLatencyMs: Long,
-    val feedErrors: List<String>
+    val feedErrors: List<String>,
+    val subscriptionStage: GrowwSubscriptionStage = GrowwSubscriptionStage.FREE_TRIAL_STAGE_A,
+    val liveFeedEnabled: Boolean = false,
+    val instrumentMasterCount: Int = 0
 )
 
 data class CapitalProtectionConfig(
@@ -231,7 +265,10 @@ data class WalkForwardBacktestReport(
     val costsAndSlippageAssumedPct: Double,
     val methodologySummary: String,
     val isInsufficientHistory: Boolean,
-    val evaluatedAtIst: String
+    val evaluatedAtIst: String,
+    val maxFavorableExcursionPct: Double = 0.0,
+    val maxAdverseExcursionPct: Double = 0.0,
+    val avgHoldBars: Double = 0.0
 )
 
 data class ManualReviewedTradeRecord(
