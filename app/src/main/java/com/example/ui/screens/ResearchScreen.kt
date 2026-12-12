@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -43,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -116,11 +124,16 @@ fun ResearchScreen(
                 Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Closed") })
             }
 
-            when (selectedTab) {
-                0 -> LazyColumn(
-                    contentPadding = PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
+            AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) },
+                label = "research_tab_transition"
+            ) { tabIdx ->
+                when (tabIdx) {
+                    0 -> LazyColumn(
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                     item {
                         if (bestEquitySignal != null) {
                             SingleBestRecommendationCard(
@@ -305,6 +318,7 @@ fun ResearchScreen(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -365,6 +379,17 @@ private fun SingleBestRecommendationCard(
     onOpenChart: () -> Unit
 ) {
     val ext = LocalSignaloraColors.current
+    val riskLabel = when {
+        signal.confidenceScore >= 80 && signal.riskReward >= 2.0 -> "LOW / CONTROLLED"
+        signal.confidenceScore >= 65 -> "MODERATE"
+        else -> "ELEVATED"
+    }
+    val riskColor = when (riskLabel) {
+        "LOW / CONTROLLED" -> ext.buy
+        "MODERATE" -> ext.warning
+        else -> ext.sell
+    }
+
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(16.dp),
@@ -373,69 +398,85 @@ private fun SingleBestRecommendationCard(
             .border(1.5.dp, ext.royalIndigo.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
             .testTag("research_single_best_card")
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(categoryTitle, style = MaterialTheme.typography.labelSmall, color = ext.electricBlue, fontWeight = FontWeight.Bold)
-                    Text(signal.actionHeadline(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("${signal.instrument.name} • ${signal.instrument.exchange.name} • ${signal.instrument.segment.displayName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                SignalBadge(signal.signalType)
-            }
-
-            if (signal.strikePrice != null && signal.expiryDateIst != null) {
-                Text("Contract: ${signal.strikePrice.toInt()} ${signal.optionType.label} (${signal.moneyness?.label ?: "ATM"}) • Expiry ${signal.expiryDateIst}", style = SignaloraMonoSmall, fontWeight = FontWeight.Bold)
-            }
-
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.horizontalGradient(listOf(ext.heroGradientStart, ext.heroGradientEnd)))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Entry Zone: ₹${signal.entryLow} – ₹${signal.entryHigh}", style = SignaloraMonoSmall, fontWeight = FontWeight.Bold)
-                    Text("Stop-Loss: ₹${signal.stopLoss}", style = SignaloraMonoSmall, color = ext.sell, fontWeight = FontWeight.Bold)
-                    Text("Target 1: ₹${signal.target1}  •  Target 2: ₹${signal.target2}  •  Target 3: ₹${signal.target3}", style = SignaloraMonoSmall, color = ext.buy, fontWeight = FontWeight.Bold)
-                    Text("Risk / Reward: 1:${signal.riskReward}  |  Confidence: ${signal.confidenceScore}%", style = SignaloraMonoSmall, color = ext.electricBlue)
-                    Text("Timeframe: ${signal.timeframe.label}  |  Valid Until: ${signal.expiresAtIst}", style = SignaloraMonoSmall)
-                }
+                Text(
+                    text = categoryTitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = PureWhite,
+                    fontWeight = FontWeight.ExtraBold
+                )
             }
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(signal.actionHeadline(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("${signal.instrument.name} • ${signal.instrument.exchange.name} • ${signal.instrument.segment.displayName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    SignalBadge(signal.signalType)
+                }
 
-            Text("AI & TECHNICAL EXPLANATION", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue, fontWeight = FontWeight.Bold)
-            Text(signal.technicalExplanation, style = MaterialTheme.typography.bodySmall)
-            signal.aiInterpretation?.let { interp ->
-                Text(interp, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+                if (signal.strikePrice != null && signal.expiryDateIst != null) {
+                    Text("Contract: ${signal.strikePrice.toInt()} ${signal.optionType.label} (${signal.moneyness?.label ?: "ATM"}) • Expiry ${signal.expiryDateIst}", style = SignaloraMonoSmall, fontWeight = FontWeight.Bold)
+                }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(onClick = onExplainWithAi, shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Default.AutoAwesome, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("AI Explain")
-                }
-                OutlinedButton(onClick = onSaveRecord, shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
-                    Text("Paper Track")
-                }
-                OutlinedButton(onClick = onOpenChart, shape = RoundedCornerShape(10.dp)) {
-                    Text("Chart")
-                }
-            }
+                SignalTelemetryGrid(
+                    entryText = "₹${signal.entryLow}–₹${signal.entryHigh}",
+                    stopLossText = "₹${signal.stopLoss}",
+                    targetsText = "₹${signal.target1} / ₹${signal.target2} / ₹${signal.target3}",
+                    expiryText = signal.expiryDateIst ?: signal.expiresAtIst,
+                    timestampText = signal.generatedAtIst,
+                    riskLevelText = riskLabel,
+                    riskLevelColor = riskColor
+                )
 
-            when (aiExplanationState) {
-                is UiState.Loading -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(modifier = Modifier.height(16.dp).width(16.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Generating Gemini research breakdown...", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    text = "Risk / Reward: 1:${signal.riskReward}  |  Confidence: ${signal.confidenceScore}%  |  Timeframe: ${signal.timeframe.label}",
+                    style = SignaloraMonoSmall,
+                    color = ext.electricBlue
+                )
+
+                Text("AI & TECHNICAL EXPLANATION", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue, fontWeight = FontWeight.Bold)
+                Text(signal.technicalExplanation, style = MaterialTheme.typography.bodySmall)
+                signal.aiInterpretation?.let { interp ->
+                    Text(interp, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                is UiState.Success -> if (aiExplanationState.data.isNotBlank()) {
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp)) {
-                        Text(aiExplanationState.data, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = onExplainWithAi, shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("AI Explain")
+                    }
+                    OutlinedButton(onClick = onSaveRecord, shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                        Text("Paper Track")
+                    }
+                    OutlinedButton(onClick = onOpenChart, shape = RoundedCornerShape(10.dp), modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("Chart")
                     }
                 }
-                is UiState.Error -> Text(aiExplanationState.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
 
-            Text(signal.riskDisclosure, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                when (aiExplanationState) {
+                    is UiState.Loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.height(16.dp).width(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Generating Gemini research breakdown...", style = MaterialTheme.typography.bodySmall)
+                    }
+                    is UiState.Success -> if (aiExplanationState.data.isNotBlank()) {
+                        Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp)) {
+                            Text(aiExplanationState.data, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
+                        }
+                    }
+                    is UiState.Error -> Text(aiExplanationState.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+
+                Text(signal.riskDisclosure, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }

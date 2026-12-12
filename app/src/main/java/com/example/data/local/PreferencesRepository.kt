@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.CapitalProtectionConfig
 import com.example.domain.model.ManualReviewedTradeRecord
+import com.example.domain.validation.ConfigHistoryEntry
 import com.example.ui.theme.AppThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -38,7 +39,18 @@ data class LocalAppPreferences(
     val manualReviewedTrades: List<ManualReviewedTradeRecord> = emptyList(),
     val selectedMarketProvider: String = "PUBLIC_DELAYED_FEED",
     val growwPaidSubscriptionActive: Boolean = false,
-    val growwLiveFeedEnabled: Boolean = false
+    val growwLiveFeedEnabled: Boolean = false,
+    val preferredLanguage: String = "English (India)",
+    val aiSignalMinConfidence: Int = 65,
+    val aiPreferredHorizon: String = "Intraday & Swing",
+    val aiIncludeIndexOptions: Boolean = true,
+    val aiIncludeEquities: Boolean = true,
+    val aiIncludeFutures: Boolean = true,
+    val enabledExchanges: Set<String> = setOf("NSE", "BSE"),
+    val enabledSegments: Set<String> = setOf("EQUITY", "INDEX_OPTIONS", "FUTURES"),
+    val requireSessionLockOnSensitiveActions: Boolean = true,
+    val maskSensitiveValuesInUi: Boolean = true,
+    val configHistory: List<ConfigHistoryEntry> = emptyList()
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -76,6 +88,19 @@ class PreferencesRepository(private val context: Context) {
         val SELECTED_MARKET_PROVIDER = stringPreferencesKey("selected_market_provider")
         val GROWW_PAID_SUB_ACTIVE = booleanPreferencesKey("groww_paid_subscription_active")
         val GROWW_LIVE_FEED_ENABLED = booleanPreferencesKey("groww_live_feed_enabled")
+
+        // 12-Section Settings Hub keys
+        val PREFERRED_LANGUAGE = stringPreferencesKey("preferred_language")
+        val AI_MIN_CONFIDENCE = intPreferencesKey("ai_min_confidence")
+        val AI_PREFERRED_HORIZON = stringPreferencesKey("ai_preferred_horizon")
+        val AI_INCLUDE_INDEX_OPTIONS = booleanPreferencesKey("ai_include_index_options")
+        val AI_INCLUDE_EQUITIES = booleanPreferencesKey("ai_include_equities")
+        val AI_INCLUDE_FUTURES = booleanPreferencesKey("ai_include_futures")
+        val ENABLED_EXCHANGES = stringPreferencesKey("enabled_exchanges")
+        val ENABLED_SEGMENTS = stringPreferencesKey("enabled_segments")
+        val REQUIRE_SENSITIVE_CONFIRM = booleanPreferencesKey("require_sensitive_confirm")
+        val MASK_SENSITIVE_VALUES = booleanPreferencesKey("mask_sensitive_values")
+        val CONFIG_HISTORY_JSON = stringPreferencesKey("config_history_json")
     }
 
     val preferencesFlow: Flow<LocalAppPreferences> = context.signaloraDataStore.data.map { prefs ->
@@ -96,6 +121,12 @@ class PreferencesRepository(private val context: Context) {
             emergencyStopActive = prefs[Keys.CP_EMERGENCY_STOP] ?: false
         )
         val reviewedTrades = decodeManualTrades(prefs[Keys.MANUAL_REVIEWED_TRADES_JSON])
+        val exchSet = prefs[Keys.ENABLED_EXCHANGES]
+            ?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.toSet()
+            ?.takeIf { it.isNotEmpty() } ?: setOf("NSE", "BSE")
+        val segSet = prefs[Keys.ENABLED_SEGMENTS]
+            ?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.toSet()
+            ?.takeIf { it.isNotEmpty() } ?: setOf("EQUITY", "INDEX_OPTIONS", "FUTURES")
 
         LocalAppPreferences(
             themeMode = theme,
@@ -115,9 +146,22 @@ class PreferencesRepository(private val context: Context) {
             alertNoTradeUpdates = prefs[Keys.ALERT_NO_TRADE] ?: true,
             capitalProtectionConfig = cp,
             manualReviewedTrades = reviewedTrades,
-            selectedMarketProvider = prefs[Keys.SELECTED_MARKET_PROVIDER] ?: "PUBLIC_DELAYED_FEED",
+            selectedMarketProvider = prefs[Keys.SELECTED_MARKET_PROVIDER]
+                ?.takeUnless { it == "OFFLINE_REFERENCE" }
+                ?: "PUBLIC_DELAYED_FEED",
             growwPaidSubscriptionActive = prefs[Keys.GROWW_PAID_SUB_ACTIVE] ?: false,
-            growwLiveFeedEnabled = prefs[Keys.GROWW_LIVE_FEED_ENABLED] ?: false
+            growwLiveFeedEnabled = prefs[Keys.GROWW_LIVE_FEED_ENABLED] ?: false,
+            preferredLanguage = prefs[Keys.PREFERRED_LANGUAGE] ?: "English (India)",
+            aiSignalMinConfidence = (prefs[Keys.AI_MIN_CONFIDENCE] ?: 65).coerceIn(40, 95),
+            aiPreferredHorizon = prefs[Keys.AI_PREFERRED_HORIZON] ?: "Intraday & Swing",
+            aiIncludeIndexOptions = prefs[Keys.AI_INCLUDE_INDEX_OPTIONS] ?: true,
+            aiIncludeEquities = prefs[Keys.AI_INCLUDE_EQUITIES] ?: true,
+            aiIncludeFutures = prefs[Keys.AI_INCLUDE_FUTURES] ?: true,
+            enabledExchanges = exchSet,
+            enabledSegments = segSet,
+            requireSessionLockOnSensitiveActions = prefs[Keys.REQUIRE_SENSITIVE_CONFIRM] ?: true,
+            maskSensitiveValuesInUi = prefs[Keys.MASK_SENSITIVE_VALUES] ?: true,
+            configHistory = decodeConfigHistory(prefs[Keys.CONFIG_HISTORY_JSON])
         )
     }
 
@@ -176,6 +220,96 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setGrowwLiveFeedEnabled(enabled: Boolean) {
         context.signaloraDataStore.edit {
             it[Keys.GROWW_LIVE_FEED_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setPreferredLanguage(language: String) {
+        context.signaloraDataStore.edit {
+            it[Keys.PREFERRED_LANGUAGE] = language.trim().ifBlank { "English (India)" }
+        }
+    }
+
+    suspend fun saveAiSignalPreferences(
+        minConfidence: Int,
+        horizon: String,
+        includeIndexOptions: Boolean,
+        includeEquities: Boolean,
+        includeFutures: Boolean
+    ) {
+        context.signaloraDataStore.edit {
+            it[Keys.AI_MIN_CONFIDENCE] = minConfidence.coerceIn(40, 95)
+            it[Keys.AI_PREFERRED_HORIZON] = horizon.trim().ifBlank { "Intraday & Swing" }
+            it[Keys.AI_INCLUDE_INDEX_OPTIONS] = includeIndexOptions
+            it[Keys.AI_INCLUDE_EQUITIES] = includeEquities
+            it[Keys.AI_INCLUDE_FUTURES] = includeFutures
+        }
+    }
+
+    suspend fun saveTradingInstrumentsPrefs(
+        exchanges: Set<String>,
+        segments: Set<String>
+    ) {
+        context.signaloraDataStore.edit {
+            it[Keys.ENABLED_EXCHANGES] = exchanges.ifEmpty { setOf("NSE") }.joinToString(",")
+            it[Keys.ENABLED_SEGMENTS] = segments.ifEmpty { setOf("EQUITY") }.joinToString(",")
+        }
+    }
+
+    suspend fun saveSecurityPrivacyPrefs(
+        requireConfirm: Boolean,
+        maskSensitiveValues: Boolean
+    ) {
+        context.signaloraDataStore.edit {
+            it[Keys.REQUIRE_SENSITIVE_CONFIRM] = requireConfirm
+            it[Keys.MASK_SENSITIVE_VALUES] = maskSensitiveValues
+        }
+    }
+
+    suspend fun appendConfigHistory(entry: ConfigHistoryEntry) {
+        context.signaloraDataStore.edit { prefs ->
+            val current = decodeConfigHistory(prefs[Keys.CONFIG_HISTORY_JSON]).toMutableList()
+            current.add(0, entry)
+            prefs[Keys.CONFIG_HISTORY_JSON] = encodeConfigHistory(current.take(60))
+        }
+    }
+
+    suspend fun resetUserSettingsToDefault() {
+        val defaults = LocalAppPreferences()
+        val defCp = defaults.capitalProtectionConfig
+        context.signaloraDataStore.edit {
+            it[Keys.THEME_MODE] = defaults.themeMode.name
+            it[Keys.USER_CAPITAL_INR] = defCp.capitalInr
+            it[Keys.CP_RISK_PER_TRADE_PCT] = defCp.riskPerTradePct
+            it[Keys.CP_MAX_DAILY_LOSS_PCT] = defCp.maxDailyLossPct
+            it[Keys.CP_MAX_TRADES_PER_DAY] = defCp.maxTradesPerDay
+            it[Keys.CP_MAX_CONSECUTIVE_LOSSES] = defCp.maxConsecutiveLosses
+            it[Keys.CP_MAX_POSITION_SIZE_PCT] = defCp.maxPositionSizePct
+            it[Keys.CP_MIN_LIQUIDITY_VOLUME] = defCp.minLiquidityVolume
+            it[Keys.CP_MAX_SPREAD_PCT] = defCp.maxSpreadPct
+            it[Keys.CP_SLIPPAGE_PCT] = defCp.slippagePct
+            it[Keys.CP_BROKERAGE_INR] = defCp.brokeragePerOrderInr
+            it[Keys.CP_EMERGENCY_STOP] = false
+            it[Keys.ALERT_BUY] = true
+            it[Keys.ALERT_SELL] = true
+            it[Keys.ALERT_CE_BUY] = true
+            it[Keys.ALERT_PE_BUY] = true
+            it[Keys.ALERT_TARGET] = true
+            it[Keys.ALERT_SL] = true
+            it[Keys.ALERT_EXIT] = true
+            it[Keys.ALERT_EXPIRED] = true
+            it[Keys.ALERT_SESSION] = true
+            it[Keys.ALERT_SYSTEM_PAUSE] = true
+            it[Keys.ALERT_NO_TRADE] = true
+            it[Keys.PREFERRED_LANGUAGE] = defaults.preferredLanguage
+            it[Keys.AI_MIN_CONFIDENCE] = defaults.aiSignalMinConfidence
+            it[Keys.AI_PREFERRED_HORIZON] = defaults.aiPreferredHorizon
+            it[Keys.AI_INCLUDE_INDEX_OPTIONS] = true
+            it[Keys.AI_INCLUDE_EQUITIES] = true
+            it[Keys.AI_INCLUDE_FUTURES] = true
+            it[Keys.ENABLED_EXCHANGES] = defaults.enabledExchanges.joinToString(",")
+            it[Keys.ENABLED_SEGMENTS] = defaults.enabledSegments.joinToString(",")
+            it[Keys.REQUIRE_SENSITIVE_CONFIRM] = true
+            it[Keys.MASK_SENSITIVE_VALUES] = true
         }
     }
 
@@ -267,6 +401,42 @@ class PreferencesRepository(private val context: Context) {
             rec.actualManualExitPrice?.let { obj.put("actualManualExitPrice", it) }
             rec.actualQuantity?.let { obj.put("actualQuantity", it) }
             arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun decodeConfigHistory(jsonStr: String?): List<ConfigHistoryEntry> {
+        if (jsonStr.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(jsonStr)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        ConfigHistoryEntry(
+                            id = obj.optString("id", "cfg_$i"),
+                            timestampIst = obj.optString("timestampIst", ""),
+                            section = obj.optString("section", "Settings"),
+                            actorEmail = obj.optString("actorEmail", "Trader"),
+                            summary = obj.optString("summary", "")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeConfigHistory(entries: List<ConfigHistoryEntry>): String {
+        val arr = JSONArray()
+        entries.forEach { e ->
+            arr.put(
+                JSONObject()
+                    .put("id", e.id)
+                    .put("timestampIst", e.timestampIst)
+                    .put("section", e.section)
+                    .put("actorEmail", e.actorEmail)
+                    .put("summary", e.summary)
+            )
         }
         return arr.toString()
     }

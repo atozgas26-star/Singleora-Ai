@@ -671,3 +671,131 @@ test("4-Role RBAC isolation: Owner mixed-case self-repair, Admin engine-only upd
   await assertFails(staffDb.collection("error_logs").where("severity", "in", ["ERROR"]).get());
 });
 
+test("Bootstrapped owner UID A8YGz7ssjVTMdJMzMroGtIeuo153 can create profile, seed default watchlist, and repair legacy docs; non-owner cannot escalate or tamper createdAt", async () => {
+  const OWNER_PROD_UID = "A8YGz7ssjVTMdJMzMroGtIeuo153";
+  const ownerDb = testEnv.authenticatedContext(OWNER_PROD_UID, {
+    email: SUPER_ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+
+  // 1. Fresh owner profile creation with SUPER_ADMIN role + default watchlist creation
+  await assertSucceeds(
+    ownerDb.collection("users").doc(OWNER_PROD_UID).set({
+      userId: OWNER_PROD_UID,
+      displayName: "Signalora Owner",
+      email: SUPER_ADMIN_EMAIL,
+      role: "SUPER_ADMIN",
+      subscriptionTier: "FREE",
+      subscriptionStatus: "INACTIVE",
+      sebiRiskAcknowledged: false,
+      notificationsEnabled: true,
+      preferredTheme: "DARK",
+      createdAt: pastDate(5000),
+      updatedAt: pastDate(5000),
+    })
+  );
+
+  const defaultWlRef = ownerDb
+    .collection("users")
+    .doc(OWNER_PROD_UID)
+    .collection("watchlists")
+    .doc("default_nse_core");
+
+  await assertSucceeds(
+    defaultWlRef.set({
+      userId: OWNER_PROD_UID,
+      name: "NSE Core Watchlist",
+      symbols: ["NIFTY50", "BANKNIFTY", "RELIANCE", "TCS", "HDFCBANK", "INFY"],
+      createdAt: pastDate(4000),
+      updatedAt: pastDate(4000),
+    })
+  );
+
+  // 2. Seed a legacy owner document missing userId, createdAt, preferredTheme, and with FREE_USER role
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminBypassDb = ctx.firestore();
+    await adminBypassDb.collection("users").doc(OWNER_PROD_UID).set({
+      displayName: "Legacy Owner",
+      email: "legacy@example.com",
+      role: "FREE_USER",
+      subscriptionTier: "FREE",
+      subscriptionStatus: "INACTIVE",
+      sebiRiskAcknowledged: false,
+      notificationsEnabled: true,
+      updatedAt: pastDate(9000),
+    });
+  });
+
+  // Bootstrapped verified owner can repair all missing legacy fields + elevate role to SUPER_ADMIN
+  await assertSucceeds(
+    ownerDb.collection("users").doc(OWNER_PROD_UID).update({
+      userId: OWNER_PROD_UID,
+      email: SUPER_ADMIN_EMAIL,
+      role: "SUPER_ADMIN",
+      preferredTheme: "DARK",
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // 3. Regular user with legacy doc missing createdAt/preferredTheme can backfill safely,
+  //    but cannot escalate role/tier or alter createdAt once present.
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminBypassDb = ctx.firestore();
+    await adminBypassDb.collection("users").doc(ALICE_UID).set({
+      displayName: "Legacy Alice",
+      email: "alice@example.com",
+      role: "FREE_USER",
+      subscriptionTier: "FREE",
+      subscriptionStatus: "INACTIVE",
+      sebiRiskAcknowledged: false,
+      notificationsEnabled: true,
+      updatedAt: pastDate(9000),
+    });
+  });
+
+  // Escalation during legacy repair must fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      userId: ALICE_UID,
+      role: "SUPER_ADMIN",
+      preferredTheme: "DARK",
+      createdAt: pastDate(3000),
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Legitimate legacy backfill for regular user succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      userId: ALICE_UID,
+      preferredTheme: "DARK",
+      createdAt: pastDate(3000),
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Once createdAt exists, tampering with createdAt must fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // 4. Super Admin can list users, audit_logs, and error_logs cleanly; regular users cannot
+  await assertSucceeds(ownerDb.collection("users").get());
+  await assertSucceeds(ownerDb.collection("audit_logs").get());
+  await assertSucceeds(ownerDb.collection("error_logs").get());
+  await assertFails(aliceDb.collection("users").get());
+  await assertFails(aliceDb.collection("audit_logs").get());
+  await assertFails(aliceDb.collection("error_logs").get());
+  await assertSucceeds(aliceDb.collection("published_signals").doc("nonexistent_sig").get());
+});
+
+
+

@@ -590,4 +590,87 @@ class GrowwAndFeedUpgradeTest {
         composeTestRule.onNodeWithText("Restricted: Protected Owner Controls (Read-Only Non-Owner)")
             .assertIsDisplayed()
     }
+
+    @Test
+    fun `switching from Groww proxy to Public Delayed clears stale errors and filters non-fatal public feed errors`() = runBlocking {
+        val tuesdayOpenIst = istEpoch(2026, Calendar.MAY, 12, 11, 0)
+        val nifty = IndianMarketCatalog.findBySymbol("NIFTY50")!!
+
+        val provider = HybridIndianMarketDataProvider(
+            stubHttpClient(402, """{"code":"SUBSCRIPTION_REQUIRED","message":"Groww Trading API subscription required"}""")
+        )
+        provider.updateProviderConfig("GROWW_API_PROXY", "https://proxy.signalora.example")
+        provider.updateGrowwSettings(paidSubscriptionActive = true, liveFeedEnabled = true)
+        provider.fetchQuote(nifty, Timeframe.M15)
+        assertTrue(provider.getTelemetry().lastError.orEmpty().contains("SUBSCRIPTION"))
+
+        // Switching to PUBLIC_DELAYED_FEED must clear stale proxy error and counters.
+        provider.updateProviderConfig("PUBLIC_DELAYED_FEED", "")
+        val resetTelemetry = provider.getTelemetry()
+        assertEquals(null, resetTelemetry.lastError)
+        assertEquals(0, resetTelemetry.failedRequests)
+
+        // Even if telemetry temporarily carries a stale proxy error or a single-ticker 404 while valid quotes exist,
+        // LiveDataValidationEngine in PUBLIC_DELAYED_FEED must not misreport SUBSCRIPTION_REQUIRED or surface stale errors.
+        val delayedQuote = MarketQuote(
+            instrument = nifty,
+            lastPrice = 24520.0,
+            open = 24450.0,
+            high = 24560.0,
+            low = 24410.0,
+            previousClose = 24400.0,
+            volume = 350_000L,
+            changePercent = 0.49,
+            exchangeTimestampEpochSec = tuesdayOpenIst / 1000L - 600L,
+            exchangeTimestampIst = "12 May 2026, 10:50 IST",
+            fetchedAtIst = "12 May 2026, 11:00 IST",
+            freshness = DataFreshness.DELAYED,
+            sourceLabel = "Public Delayed Feed"
+        )
+        val staleProxyLeakState = LiveDataValidationEngine.buildConnectionDashboardState(
+            providerMode = "PUBLIC_DELAYED_FEED",
+            endpointConfigured = false,
+            telemetry = ProviderTelemetry(
+                providerMode = "PUBLIC_DELAYED_FEED",
+                endpointConfigured = false,
+                totalRequests = 10,
+                failedRequests = 1,
+                lastLatencyMs = 120L,
+                rateLimitRemaining = "N/A",
+                lastUpdatedIst = "12 May 2026, 11:00 IST",
+                connectionStatus = "CONNECTED",
+                lastError = "SUBSCRIPTION_REQUIRED: Groww Stage A"
+            ),
+            quotes = listOf(delayedQuote),
+            optionChains = emptyMap(),
+            futuresMap = emptyMap(),
+            reconnectAttempts = 0,
+            nowEpochMillis = tuesdayOpenIst
+        )
+        assertEquals(FeedConnectionStatus.DELAYED, staleProxyLeakState.connectionStatus)
+        assertTrue(staleProxyLeakState.feedErrors.isEmpty())
+
+        val singleTicker404State = LiveDataValidationEngine.buildConnectionDashboardState(
+            providerMode = "PUBLIC_DELAYED_FEED",
+            endpointConfigured = false,
+            telemetry = ProviderTelemetry(
+                providerMode = "PUBLIC_DELAYED_FEED",
+                endpointConfigured = false,
+                totalRequests = 10,
+                failedRequests = 1,
+                lastLatencyMs = 120L,
+                rateLimitRemaining = "N/A",
+                lastUpdatedIst = "12 May 2026, 11:00 IST",
+                connectionStatus = "CONNECTED",
+                lastError = "Feed HTTP 404"
+            ),
+            quotes = listOf(delayedQuote),
+            optionChains = emptyMap(),
+            futuresMap = emptyMap(),
+            reconnectAttempts = 0,
+            nowEpochMillis = tuesdayOpenIst
+        )
+        assertEquals(FeedConnectionStatus.DELAYED, singleTicker404State.connectionStatus)
+        assertTrue(singleTicker404State.feedErrors.isEmpty())
+    }
 }

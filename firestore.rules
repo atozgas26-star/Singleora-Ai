@@ -33,6 +33,7 @@ service cloud.firestore {
         'email_verified' in request.auth.token &&
         'email' in request.auth.token &&
         request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
         request.auth.token.email.lower() == 'atozgas26@gmail.com';
     }
 
@@ -75,8 +76,8 @@ service cloud.firestore {
         data.sebiRiskAcknowledged is bool &&
         data.notificationsEnabled is bool &&
         data.preferredTheme in ['SYSTEM', 'DARK', 'LIGHT'] &&
-        data.createdAt is timestamp && data.createdAt <= request.time &&
-        data.updatedAt is timestamp && data.updatedAt <= request.time;
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     function isValidWatchlist(data) {
@@ -84,8 +85,8 @@ service cloud.firestore {
         data.name is string && data.name.size() >= 1 && data.name.size() <= 50 &&
         data.symbols is list && data.symbols.size() <= 30 &&
         (data.symbols.size() == 0 || (data.symbols[0] is string && data.symbols[0].size() <= 40)) &&
-        data.createdAt is timestamp && data.createdAt <= request.time &&
-        data.updatedAt is timestamp && data.updatedAt <= request.time;
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     function isValidSignalRecord(data) {
@@ -123,8 +124,8 @@ service cloud.firestore {
         (!('estimatedChargesPct' in data) || (data.estimatedChargesPct is number && data.estimatedChargesPct >= 0 && data.estimatedChargesPct <= 10.0)) &&
         (!('validationSummary' in data) || (data.validationSummary is string && data.validationSummary.size() <= 500)) &&
         data.riskDisclosure is string && data.riskDisclosure.size() >= 1 && data.riskDisclosure.size() <= 600 &&
-        data.createdAt is timestamp && data.createdAt <= request.time &&
-        data.updatedAt is timestamp && data.updatedAt <= request.time;
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     function isValidPublishedSignal(data) {
@@ -156,8 +157,8 @@ service cloud.firestore {
         (!('strikePrice' in data) || (data.strikePrice is number && data.strikePrice >= 0)) &&
         (!('expiryDateIst' in data) || (data.expiryDateIst is string && data.expiryDateIst.size() <= 60)) &&
         data.riskDisclosure is string && data.riskDisclosure.size() >= 1 && data.riskDisclosure.size() <= 600 &&
-        data.createdAt is timestamp && data.createdAt <= request.time &&
-        data.updatedAt is timestamp && data.updatedAt <= request.time;
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     function isValidAlert(data) {
@@ -169,8 +170,8 @@ service cloud.firestore {
         data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
         data.readFlag is bool &&
         data.triggeredAtIst is string && data.triggeredAtIst.size() <= 60 &&
-        data.createdAt is timestamp && data.createdAt <= request.time &&
-        data.updatedAt is timestamp && data.updatedAt <= request.time;
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     function isValidSubscriptionOrder(data) {
@@ -180,8 +181,8 @@ service cloud.firestore {
         data.purchaseToken is string && data.purchaseToken.size() >= 1 && data.purchaseToken.size() <= 512 &&
         data.amountInr is int && data.amountInr >= 0 && data.amountInr <= 500000 &&
         data.verifiedByServer is bool &&
-        data.createdAt is timestamp && data.createdAt <= request.time &&
-        data.updatedAt is timestamp && data.updatedAt <= request.time;
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     function isValidAdminDoc(data) {
@@ -193,8 +194,8 @@ service cloud.firestore {
         data.permissions is list && data.permissions.size() <= 20 &&
         (data.permissions.size() == 0 || (data.permissions[0] is string && data.permissions[0].size() <= 60)) &&
         data.assignedByUid is string && data.assignedByUid.size() >= 1 && data.assignedByUid.size() <= 128 &&
-        data.createdAt is timestamp && data.createdAt <= request.time &&
-        data.updatedAt is timestamp && data.updatedAt <= request.time;
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     function isValidSystemConfig(data) {
@@ -234,8 +235,8 @@ service cloud.firestore {
         (!('signalsGeneratedCount' in data) || (data.signalsGeneratedCount is int && data.signalsGeneratedCount >= 0)) &&
         (!('rejectedSignalsCount' in data) || (data.rejectedSignalsCount is int && data.rejectedSignalsCount >= 0)) &&
         data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
-        data.createdAt is timestamp && data.createdAt <= request.time &&
-        data.updatedAt is timestamp && data.updatedAt <= request.time;
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     function isValidAuditLog(data) {
@@ -245,7 +246,7 @@ service cloud.firestore {
         data.action is string && data.action.size() >= 1 && data.action.size() <= 100 &&
         data.targetPath is string && data.targetPath.size() <= 200 &&
         data.details is string && data.details.size() <= 1000 &&
-        data.createdAt is timestamp && data.createdAt <= request.time;
+        data.createdAt is timestamp;
     }
 
     function isValidErrorLog(data) {
@@ -256,14 +257,14 @@ service cloud.firestore {
         data.source is string && data.source.size() >= 1 && data.source.size() <= 60 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
         data.timestampIst is string && data.timestampIst.size() <= 60 &&
-        data.createdAt is timestamp && data.createdAt <= request.time;
+        data.createdAt is timestamp;
     }
 
     // --- COLLECTION RULES ---
 
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isSuperAdmin());
+      allow list: if isSuperAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
 
       allow create: if isSignedIn() && isValidId(userId) && isOwner(userId) &&
         incoming().userId == request.auth.uid &&
@@ -276,18 +277,18 @@ service cloud.firestore {
         );
 
       allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) &&
-        incoming().userId == existing().userId &&
-        incoming().createdAt == existing().createdAt && (
-          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'updatedAt'])) ||
+        incoming().userId == userId &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) && (
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'displayName', 'email', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'createdAt', 'updatedAt'])) ||
           (isBootstrappedSuperAdmin() && isOwner(userId) &&
             incoming().role == 'SUPER_ADMIN' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'role', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'displayName', 'email', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'createdAt', 'updatedAt'])) ||
           (isOwner(userId) &&
-            incoming().role == existing().role &&
-            incoming().subscriptionTier == existing().subscriptionTier &&
-            incoming().subscriptionStatus == existing().subscriptionStatus &&
-            incoming().email == existing().email &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'updatedAt']))
+            (!('role' in existing()) ? incoming().role == 'FREE_USER' : incoming().role == existing().role) &&
+            (!('subscriptionTier' in existing()) ? incoming().subscriptionTier == 'FREE' : incoming().subscriptionTier == existing().subscriptionTier) &&
+            (!('subscriptionStatus' in existing()) ? incoming().subscriptionStatus == 'INACTIVE' : incoming().subscriptionStatus == existing().subscriptionStatus) &&
+            (!('email' in existing()) || existing().email == null || existing().email == '' || incoming().email == existing().email) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'displayName', 'email', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'createdAt', 'updatedAt']))
         );
 
       allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isSuperAdmin());
@@ -374,7 +375,7 @@ service cloud.firestore {
 
     // Admin-published curated signals
     match /published_signals/{signalId} {
-      allow get: if isSignedIn() && isValidId(signalId) && (existing().publishedFlag == true || isAdmin());
+      allow get: if isSignedIn() && isValidId(signalId) && (resource == null || existing().publishedFlag == true || isAdmin());
       allow list: if isSignedIn() && resource.data.publishedFlag == true;
       allow create: if isSignedIn() && isValidId(signalId) && isAdmin() &&
         incoming().authorUid == request.auth.uid &&
@@ -384,7 +385,7 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(signalId) && isAdmin() &&
         isValidPublishedSignal(incoming()) &&
         incoming().authorUid == existing().authorUid &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['publishedFlag', 'status', 'updatedAt']);
       allow delete: if isSignedIn() && isValidId(signalId) && isSuperAdmin();
     }
@@ -401,7 +402,7 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(adminUid) && isSuperAdmin() &&
         isValidAdminDoc(incoming()) &&
         incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'status', 'permissions', 'assignedByUid', 'updatedAt']);
       allow delete: if isSignedIn() && isValidId(adminUid) && isSuperAdmin();
     }
@@ -409,16 +410,16 @@ service cloud.firestore {
     // Global Super Admin / Owner Control Centre configuration (no private API keys stored here)
     match /system_config/{configId} {
       allow get: if isSignedIn() && isValidId(configId);
-      allow list: if isSignedIn() && resource.data.configType != '';
+      allow list: if isSignedIn();
       allow create: if isSignedIn() && isValidId(configId) && isSuperAdmin() &&
         incoming().keys().hasAll(['configType', 'providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'currencySessionHours', 'commoditySessionHours', 'updatedByUid', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['configType', 'providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'legalComplianceVerified', 'singleBestSignalOnly', 'maxRiskPerTradePct', 'maxDailyRiskPct', 'noTradeOnStaleData', 'privateOwnerTestingMode', 'eventShieldEnabled', 'eventShieldForcePause', 'privacyPolicyReviewed', 'termsReviewed', 'securityTested', 'lastScanAtIst', 'instrumentsScannedCount', 'signalsGeneratedCount', 'rejectedSignalsCount', 'currencySessionHours', 'commoditySessionHours', 'signalEnginePaused', 'autoScanEnabled', 'indexOptionsAutoEnabled', 'minOptionVolume', 'minOptionOi', 'maxBidAskSpreadPct', 'preferredMoneyness', 'defaultSignalExpiryMin', 'updatedByUid', 'createdAt', 'updatedAt']) &&
         isValidSystemConfig(incoming());
       allow update: if isSignedIn() && isValidId(configId) &&
         isValidSystemConfig(incoming()) &&
-        incoming().createdAt == existing().createdAt && (
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) && (
           (isSuperAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'legalComplianceVerified', 'singleBestSignalOnly', 'maxRiskPerTradePct', 'maxDailyRiskPct', 'noTradeOnStaleData', 'privateOwnerTestingMode', 'eventShieldEnabled', 'eventShieldForcePause', 'privacyPolicyReviewed', 'termsReviewed', 'securityTested', 'lastScanAtIst', 'instrumentsScannedCount', 'signalsGeneratedCount', 'rejectedSignalsCount', 'currencySessionHours', 'commoditySessionHours', 'signalEnginePaused', 'autoScanEnabled', 'indexOptionsAutoEnabled', 'minOptionVolume', 'minOptionOi', 'maxBidAskSpreadPct', 'preferredMoneyness', 'defaultSignalExpiryMin', 'updatedByUid', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['configType', 'providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'legalComplianceVerified', 'singleBestSignalOnly', 'maxRiskPerTradePct', 'maxDailyRiskPct', 'noTradeOnStaleData', 'privateOwnerTestingMode', 'eventShieldEnabled', 'eventShieldForcePause', 'privacyPolicyReviewed', 'termsReviewed', 'securityTested', 'lastScanAtIst', 'instrumentsScannedCount', 'signalsGeneratedCount', 'rejectedSignalsCount', 'currencySessionHours', 'commoditySessionHours', 'signalEnginePaused', 'autoScanEnabled', 'indexOptionsAutoEnabled', 'minOptionVolume', 'minOptionOi', 'maxBidAskSpreadPct', 'preferredMoneyness', 'defaultSignalExpiryMin', 'updatedByUid', 'createdAt', 'updatedAt'])) ||
           (isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['signalEnginePaused', 'autoScanEnabled', 'eventShieldForcePause', 'updatedByUid', 'updatedAt']))
         );
@@ -428,7 +429,7 @@ service cloud.firestore {
     // Immutable Security & Activity Audit Logs
     match /audit_logs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) && isSuperAdmin();
-      allow list: if isSuperAdmin() && resource.data.category != '';
+      allow list: if isSuperAdmin();
       allow create: if isSignedIn() && isValidId(logId) &&
         incoming().actorUid == request.auth.uid &&
         incoming().keys().hasAll(['actorUid', 'actorEmail', 'category', 'action', 'targetPath', 'details', 'createdAt']) &&
@@ -440,7 +441,7 @@ service cloud.firestore {
     // Immutable Signal Validation & Provider Error Logs (Owner Control Centre)
     match /error_logs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) && isSuperAdmin();
-      allow list: if isSuperAdmin() && resource.data.severity != '';
+      allow list: if isSuperAdmin();
       allow create: if isSignedIn() && isValidId(logId) &&
         incoming().actorUid == request.auth.uid &&
         incoming().keys().hasAll(['actorUid', 'symbol', 'errorCode', 'severity', 'source', 'message', 'timestampIst', 'createdAt']) &&

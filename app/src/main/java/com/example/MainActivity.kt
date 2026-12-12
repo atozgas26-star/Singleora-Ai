@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -53,6 +55,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -99,6 +102,7 @@ import com.example.ui.screens.PortfolioScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ResearchScreen
 import com.example.ui.screens.ScannerAndDerivativesScreen
+import com.example.ui.screens.SettingsHubScreen
 import com.example.ui.screens.SignalsAndChartScreen
 import com.example.ui.screens.TradeReviewScreen
 import com.example.ui.screens.WatchlistAndAlertsScreen
@@ -133,6 +137,7 @@ object SignaloraRoutes {
     const val DERIVATIVES = "derivatives"
     const val ALERTS = "alerts"
     const val PROFILE = "profile"
+    const val SETTINGS = "settings"
     const val AI_ASSISTANT = "ai_assistant"
     const val VISUAL_STUDIO = "visual_studio"
     const val ADMIN_PANEL = "admin_panel"
@@ -360,24 +365,54 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
         }
     }
 
-    fun navigateTopTab(route: String) {
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
-        }
-    }
+    var homeScrollToTopTrigger by remember { mutableIntStateOf(0) }
 
     val activeMainRoute = SIGNALORA_MAIN_TABS.firstOrNull { tab ->
         currentDestination?.hierarchy?.any { it.route == tab.route } == true
     }?.route
+
+    fun navigateSingle(route: String) {
+        if (currentDestination?.route == route) return
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
+    }
+
+    fun navigateTopTab(route: String) {
+        if (route == SignaloraRoutes.HOME) {
+            if (currentDestination?.route == SignaloraRoutes.HOME) {
+                homeScrollToTopTrigger += 1
+                return
+            }
+            val poppedToHome = navController.popBackStack(SignaloraRoutes.HOME, inclusive = false)
+            if (!poppedToHome) {
+                navController.navigate(SignaloraRoutes.HOME) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        inclusive = true
+                        saveState = false
+                    }
+                    launchSingleTop = true
+                    restoreState = false
+                }
+            }
+            return
+        }
+        val preserveCurrentTabState = activeMainRoute != null && activeMainRoute != SignaloraRoutes.HOME
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = preserveCurrentTabState
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            contentWindowInsets = if (useRail) WindowInsets.safeDrawing else WindowInsets.statusBars,
             bottomBar = {
                 if (!useRail) {
                     SignaloraBottomBar(
@@ -420,30 +455,31 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                     composable(SignaloraRoutes.HOME) {
                         HomeDashboardScreen(
                             viewModel = viewModel,
+                            scrollToTopTrigger = homeScrollToTopTrigger,
                             onOpenSymbol = { sym ->
                                 viewModel.loadInstrumentDetail(sym)
-                                navController.navigate(SignaloraRoutes.SIGNALS)
+                                navigateSingle(SignaloraRoutes.SIGNALS)
                             },
-                            onNavigateOptions = { navController.navigate(SignaloraRoutes.DERIVATIVES) },
+                            onNavigateOptions = { navigateSingle(SignaloraRoutes.DERIVATIVES) },
                             onNavigateOptionsFor = { underlying ->
                                 viewModel.loadDerivatives(underlying)
-                                navController.navigate(SignaloraRoutes.DERIVATIVES)
+                                navigateSingle(SignaloraRoutes.DERIVATIVES)
                             },
-                            onNavigateSearch = { navController.navigate(SignaloraRoutes.SCANNER) },
-                            onNavigateProfile = { navController.navigate(SignaloraRoutes.PROFILE) },
+                            onNavigateSearch = { navigateSingle(SignaloraRoutes.SCANNER) },
+                            onNavigateProfile = { navigateSingle(SignaloraRoutes.SETTINGS) },
                             onNavigateResearch = { navigateTopTab(SignaloraRoutes.RESEARCH) },
-                            onNavigateWatchlist = { navController.navigate(SignaloraRoutes.WATCHLIST) },
-                            onNavigateAiAssistant = { navController.navigate(SignaloraRoutes.AI_ASSISTANT) },
-                            onNavigateVisualStudio = { navController.navigate(SignaloraRoutes.VISUAL_STUDIO) },
-                            onNavigateHistory = { navController.navigate(SignaloraRoutes.SIGNALS_HISTORY) },
-                            onNavigateAlerts = { navController.navigate(SignaloraRoutes.ALERTS) },
-                            onNavigateScanner = { navController.navigate(SignaloraRoutes.SCANNER) },
-                            onNavigatePortfolio = { navController.navigate(SignaloraRoutes.PORTFOLIO) },
-                            onNavigateConnectionDashboard = { navController.navigate(SignaloraRoutes.CONNECTION_DASHBOARD) },
-                            onNavigateCapitalGuardian = { navController.navigate(SignaloraRoutes.CAPITAL_GUARDIAN) },
+                            onNavigateWatchlist = { navigateSingle(SignaloraRoutes.WATCHLIST) },
+                            onNavigateAiAssistant = { navigateSingle(SignaloraRoutes.AI_ASSISTANT) },
+                            onNavigateVisualStudio = { navigateSingle(SignaloraRoutes.VISUAL_STUDIO) },
+                            onNavigateHistory = { navigateSingle(SignaloraRoutes.SIGNALS_HISTORY) },
+                            onNavigateAlerts = { navigateSingle(SignaloraRoutes.ALERTS) },
+                            onNavigateScanner = { navigateSingle(SignaloraRoutes.SCANNER) },
+                            onNavigatePortfolio = { navigateSingle(SignaloraRoutes.PORTFOLIO) },
+                            onNavigateConnectionDashboard = { navigateSingle(SignaloraRoutes.CONNECTION_DASHBOARD) },
+                            onNavigateCapitalGuardian = { navigateSingle(SignaloraRoutes.CAPITAL_GUARDIAN) },
                             onOpenTradeReview = { opp ->
                                 viewModel.openTradeReview(opp)
-                                navController.navigate(SignaloraRoutes.TRADE_REVIEW)
+                                navigateSingle(SignaloraRoutes.TRADE_REVIEW)
                             }
                         )
                     }
@@ -499,7 +535,8 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                             onNavigateAiAssistant = { navController.navigate(SignaloraRoutes.AI_ASSISTANT) },
                             onNavigateVisualStudio = { navController.navigate(SignaloraRoutes.VISUAL_STUDIO) },
                             onNavigateProfile = { navController.navigate(SignaloraRoutes.PROFILE) },
-                            onNavigateAdminPanel = { navController.navigate(SignaloraRoutes.ADMIN_PANEL) }
+                            onNavigateAdminPanel = { navController.navigate(SignaloraRoutes.ADMIN_PANEL) },
+                            onNavigateSettings = { navController.navigate(SignaloraRoutes.SETTINGS) }
                         )
                     }
                     composable(SignaloraRoutes.TRADE_REVIEW) {
@@ -576,6 +613,17 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                         ProfileScreen(
                             viewModel = viewModel,
                             onOpenAdminPanel = { navController.navigate(SignaloraRoutes.ADMIN_PANEL) },
+                            onSignOut = {
+                                signOut(credentialManager = credentialManager, scope = scope)
+                            }
+                        )
+                    }
+                    composable(SignaloraRoutes.SETTINGS) {
+                        SettingsHubScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenAdminPanel = { navController.navigate(SignaloraRoutes.ADMIN_PANEL) },
+                            onOpenConnectionDashboard = { navController.navigate(SignaloraRoutes.CONNECTION_DASHBOARD) },
                             onSignOut = {
                                 signOut(credentialManager = credentialManager, scope = scope)
                             }

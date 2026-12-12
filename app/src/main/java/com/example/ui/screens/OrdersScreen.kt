@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -67,10 +72,11 @@ fun OrdersScreen(
             // Explicit No-Broker-Execution Notice
             Surface(
                 color = ext.warningContainer,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .border(1.dp, ext.warning.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                     .testTag("orders_no_broker_banner")
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -109,11 +115,16 @@ fun OrdersScreen(
                 }
             }
 
-            when (selectedFilter) {
-                1 -> LazyColumn(
-                    contentPadding = PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+            AnimatedContent(
+                targetState = selectedFilter,
+                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
+                label = "orders_filter_transition"
+            ) { filterIdx ->
+                when (filterIdx) {
+                    1 -> LazyColumn(
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                     if (manualReviewed.isEmpty()) {
                         item {
                             Text(
@@ -202,6 +213,7 @@ fun OrdersScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

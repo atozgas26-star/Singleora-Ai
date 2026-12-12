@@ -25,12 +25,15 @@ data class SignaloraExtendedColors(
     val warningContainer: Color,
     val electricBlue: Color,
     val royalIndigo: Color,
+    val royalIndigoContainer: Color,
     val cyan: Color,
     val cyanContainer: Color,
     val optionsPurple: Color,
     val optionsPurpleContainer: Color,
     val cardBorder: Color,
-    val elevatedSurface: Color
+    val elevatedSurface: Color,
+    val heroGradientStart: Color,
+    val heroGradientEnd: Color
 )
 
 private val DarkExtendedColors = SignaloraExtendedColors(
@@ -43,13 +46,16 @@ private val DarkExtendedColors = SignaloraExtendedColors(
     warning = WarningAmber,
     warningContainer = WarningContainerDark,
     electricBlue = ElectricBlue,
-    royalIndigo = RoyalIndigo,
+    royalIndigo = RoyalIndigoLight,
+    royalIndigoContainer = RoyalIndigoContainerDark,
     cyan = HighlightCyan,
     cyanContainer = HighlightCyanContainer,
     optionsPurple = OptionsPurple,
     optionsPurpleContainer = OptionsPurpleContainer,
     cardBorder = CharcoalBorder,
-    elevatedSurface = CharcoalSurfaceElevated
+    elevatedSurface = CharcoalSurfaceElevated,
+    heroGradientStart = RoyalIndigoDark,
+    heroGradientEnd = Color(0xFF152A5E)
 )
 
 private val LightExtendedColors = SignaloraExtendedColors(
@@ -59,30 +65,33 @@ private val LightExtendedColors = SignaloraExtendedColors(
     sellContainer = SellRedContainerLight,
     hold = HoldGrey,
     holdContainer = HoldContainerLight,
-    warning = WarningAmber,
+    warning = WarningAmberDark,
     warningContainer = WarningContainerLight,
     electricBlue = ElectricBlue,
     royalIndigo = RoyalIndigo,
+    royalIndigoContainer = RoyalIndigoContainerLight,
     cyan = Color(0xFF0284C7),
     cyanContainer = Color(0xFFE0F2FE),
     optionsPurple = Color(0xFF7C3AED),
     optionsPurpleContainer = Color(0xFFEDE9FE),
     cardBorder = LightBorder,
-    elevatedSurface = LightSurfaceElevated
+    elevatedSurface = LightSurfaceElevated,
+    heroGradientStart = RoyalIndigo,
+    heroGradientEnd = ElectricBlue
 )
 
 val LocalSignaloraColors = staticCompositionLocalOf { DarkExtendedColors }
 
 private val SignaloraDarkColorScheme = darkColorScheme(
-    primary = ElectricBlue,
+    primary = RoyalIndigoLight,
     onPrimary = PureWhite,
-    primaryContainer = RoyalIndigo,
+    primaryContainer = RoyalIndigoDark,
     onPrimaryContainer = PureWhite,
-    secondary = HighlightCyan,
-    onSecondary = CharcoalBg,
+    secondary = ElectricBlue,
+    onSecondary = PureWhite,
     secondaryContainer = ElectricBlueContainer,
     onSecondaryContainer = PureWhite,
-    tertiary = BuyGreen,
+    tertiary = HighlightCyan,
     onTertiary = CharcoalBg,
     background = CharcoalBg,
     onBackground = TextPrimaryDark,
@@ -100,7 +109,7 @@ private val SignaloraDarkColorScheme = darkColorScheme(
 private val SignaloraLightColorScheme = lightColorScheme(
     primary = RoyalIndigo,
     onPrimary = PureWhite,
-    primaryContainer = Color(0xFFE6E2FA),
+    primaryContainer = RoyalIndigoContainerLight,
     onPrimaryContainer = RoyalIndigoDark,
     secondary = ElectricBlue,
     onSecondary = PureWhite,

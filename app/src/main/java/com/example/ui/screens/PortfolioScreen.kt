@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -87,13 +94,21 @@ fun PortfolioScreen(
             // Paper-Tracking Portfolio Summary Header
             Surface(
                 color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+                    .border(1.2.dp, ext.royalIndigo.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
                     .testTag("portfolio_summary_card")
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(Brush.horizontalGradient(listOf(ext.royalIndigo, ext.electricBlue)))
+                    )
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -148,6 +163,7 @@ fun PortfolioScreen(
                         color = if (summary.unpricedOpenCount > 0) ext.warning else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                }
             }
 
             TabRow(selectedTabIndex = selectedTab) {
@@ -156,24 +172,30 @@ fun PortfolioScreen(
                 Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Performance") })
             }
 
-            when (selectedTab) {
-                0 -> PortfolioRecordsList(
-                    records = holdingsList,
-                    quoteMap = quoteMap,
-                    emptyText = "No paper-tracked delivery/swing holdings recorded yet. Save signals from Charts or Research to track them here.",
-                    onOpenSymbol = onOpenSymbol
-                )
-                1 -> PortfolioRecordsList(
-                    records = positionsList,
-                    quoteMap = quoteMap,
-                    emptyText = "No paper-tracked intraday or F&O positions recorded yet.",
-                    onOpenSymbol = onOpenSymbol
-                )
-                else -> PerformanceTab(
-                    viewModel = viewModel,
-                    records = records,
-                    selectedMode = trackingFilter
-                )
+            AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
+                label = "portfolio_tab_transition"
+            ) { tabIdx ->
+                when (tabIdx) {
+                    0 -> PortfolioRecordsList(
+                        records = holdingsList,
+                        quoteMap = quoteMap,
+                        emptyText = "No paper-tracked delivery/swing holdings recorded yet. Save signals from Charts or Research to track them here.",
+                        onOpenSymbol = onOpenSymbol
+                    )
+                    1 -> PortfolioRecordsList(
+                        records = positionsList,
+                        quoteMap = quoteMap,
+                        emptyText = "No paper-tracked intraday or F&O positions recorded yet.",
+                        onOpenSymbol = onOpenSymbol
+                    )
+                    else -> PerformanceTab(
+                        viewModel = viewModel,
+                        records = records,
+                        selectedMode = trackingFilter
+                    )
+                }
             }
         }
     }

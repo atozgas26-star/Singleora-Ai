@@ -73,6 +73,8 @@ import com.example.domain.model.UserRole
 import com.example.domain.model.WalkForwardBacktestReport
 import com.example.domain.model.WatchlistDoc
 import com.example.domain.time.IndianMarketClock
+import com.example.domain.validation.ConfigHistoryEntry
+import com.example.domain.validation.SettingsSecurityValidators
 import com.example.notifications.SignalAlertChannel
 import com.example.notifications.SignalNotificationDispatcher
 import com.example.ui.theme.AppThemeMode
@@ -82,6 +84,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -92,11 +95,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -177,6 +183,37 @@ class SignaloraViewModel(
                 else -> RbacTier.NON_OWNER
             }
         }
+
+        fun resolveEffectiveProviderMode(
+            configProviderMode: String,
+            configProxyUrl: String,
+            selectedMarketProvider: String
+        ): String {
+            return when (selectedMarketProvider) {
+                "GROWW_API_PROXY" -> "GROWW_API_PROXY"
+                "LICENSED_PROXY" -> "LICENSED_PROXY"
+                "PUBLIC_DELAYED_FEED" -> {
+                    val hasValidProxy = SettingsSecurityValidators
+                        .validateHttpsProxyUrl(configProxyUrl, allowBlankForDisabled = false)
+                        .isValid
+                    if (configProviderMode == "LICENSED_PROXY" && hasValidProxy) {
+                        "LICENSED_PROXY"
+                    } else {
+                        "PUBLIC_DELAYED_FEED"
+                    }
+                }
+                else -> {
+                    val hasValidProxy = SettingsSecurityValidators
+                        .validateHttpsProxyUrl(configProxyUrl, allowBlankForDisabled = false)
+                        .isValid
+                    if (configProviderMode == "LICENSED_PROXY" && hasValidProxy) {
+                        "LICENSED_PROXY"
+                    } else {
+                        "PUBLIC_DELAYED_FEED"
+                    }
+                }
+            }
+        }
     }
 
     // Live IST Clock & Exchange Status
@@ -229,39 +266,6 @@ class SignaloraViewModel(
     val localPreferences: StateFlow<LocalAppPreferences> = prefsRepository.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), LocalAppPreferences())
 
-    // Admin Streams
-    val adminsList: StateFlow<List<AdminRoleDoc>> = repository.observeAdmins()
-        .catch { err ->
-            val fs = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
-            if (fs == null && err is CancellationException) throw err
-            emit(emptyList())
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
-
-    val allUsersList: StateFlow<List<UserProfile>> = repository.observeAllUsersForSuperAdmin()
-        .catch { err ->
-            val fs = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
-            if (fs == null && err is CancellationException) throw err
-            emit(emptyList())
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
-
-    val auditLogsList: StateFlow<List<AuditLogDoc>> = repository.observeAuditLogs()
-        .catch { err ->
-            val fs = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
-            if (fs == null && err is CancellationException) throw err
-            emit(emptyList())
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
-
-    val errorLogsList: StateFlow<List<ErrorLogDoc>> = repository.observeErrorLogs()
-        .catch { err ->
-            val fs = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
-            if (fs == null && err is CancellationException) throw err
-            emit(emptyList())
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
-
     val myAdminRoleState: StateFlow<AdminRoleDoc?> = repository.observeMyAdminRole(currentUserId)
         .catch { err ->
             val fs = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
@@ -279,8 +283,6 @@ class SignaloraViewModel(
         val u = runCatching { Firebase.auth.currentUser }.getOrNull()
         return u?.email?.trim()?.ifBlank { null } to (u?.isEmailVerified ?: false)
     }
-
-
 
     val rbacTier: StateFlow<RbacTier> = combine(
         userProfileState,
@@ -302,6 +304,67 @@ class SignaloraViewModel(
             SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
             rbacTier.value == RbacTier.OWNER
         )
+
+    // Owner-Only Admin Streams (strictly gated on verified Owner RBAC to avoid unauthorized listeners)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val adminsList: StateFlow<List<AdminRoleDoc>> = isOwnerVerified
+        .flatMapLatest { isOwner ->
+            if (!isOwner) {
+                flowOf(emptyList())
+            } else {
+                repository.observeAdmins().catch { err ->
+                    val fs = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fs == null && err is CancellationException) throw err
+                    emit(emptyList())
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val allUsersList: StateFlow<List<UserProfile>> = isOwnerVerified
+        .flatMapLatest { isOwner ->
+            if (!isOwner) {
+                flowOf(emptyList())
+            } else {
+                repository.observeAllUsersForSuperAdmin().catch { err ->
+                    val fs = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fs == null && err is CancellationException) throw err
+                    emit(emptyList())
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val auditLogsList: StateFlow<List<AuditLogDoc>> = isOwnerVerified
+        .flatMapLatest { isOwner ->
+            if (!isOwner) {
+                flowOf(emptyList())
+            } else {
+                repository.observeAuditLogs().catch { err ->
+                    val fs = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fs == null && err is CancellationException) throw err
+                    emit(emptyList())
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val errorLogsList: StateFlow<List<ErrorLogDoc>> = isOwnerVerified
+        .flatMapLatest { isOwner ->
+            if (!isOwner) {
+                flowOf(emptyList())
+            } else {
+                repository.observeErrorLogs().catch { err ->
+                    val fs = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fs == null && err is CancellationException) throw err
+                    emit(emptyList())
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val dailyRiskStatus: StateFlow<DailyRiskStatus> = combine(
         signalHistoryState,
@@ -500,6 +563,47 @@ class SignaloraViewModel(
     private val _growwDiagnosticsState = MutableStateFlow(GrowwDiagnosticsState())
     val growwDiagnosticsState: StateFlow<GrowwDiagnosticsState> = _growwDiagnosticsState.asStateFlow()
 
+    val configHistory: StateFlow<List<ConfigHistoryEntry>> = combine(
+        localPreferences,
+        auditLogsList
+    ) { prefs, audits ->
+        val auditEntries = audits.filter { it.category in setOf("SYSTEM", "ADMIN", "AUTH") }.map { a ->
+            ConfigHistoryEntry(
+                id = a.id,
+                timestampIst = IndianMarketClock.formatIstShort(a.createdAt?.toDate()?.time ?: System.currentTimeMillis()),
+                section = a.targetPath.ifBlank { a.category },
+                actorEmail = a.actorEmail.ifBlank { "Owner" },
+                summary = "${a.action}: ${a.details}"
+            )
+        }
+        (prefs.configHistory + auditEntries)
+            .distinctBy { it.id }
+            .take(50)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val maskedCredentialSummary: StateFlow<String> = combine(
+        systemConfig,
+        localPreferences,
+        _growwDiagnosticsState,
+        _providerTelemetry
+    ) { cfg, prefs, diag, tel ->
+        val proxyUrlValid = SettingsSecurityValidators.validateHttpsProxyUrl(cfg.providerBaseUrl, allowBlankForDisabled = false).isValid
+        val proxyCredsOk = diag.credentialsStatus.contains("Configured", ignoreCase = true) ||
+            diag.authStatus.contains("Token", ignoreCase = true)
+        val rawBuildKey = com.example.BuildConfig.MARKET_DATA_API_KEY.trim()
+        val hasBuildKey = rawBuildKey.isNotEmpty() && rawBuildKey != "MARKET_DATA_API_KEY_DEFAULT_VALUE"
+        val masked = SettingsSecurityValidators.formatMaskedProxyCredentialStatus(
+            hasLocalBuildKey = hasBuildKey,
+            proxyCredentialsConfigured = proxyCredsOk,
+            proxyUrlValid = proxyUrlValid || tel.endpointConfigured
+        )
+        if (prefs.maskSensitiveValuesInUi) masked else "$masked (Secrets Locked)"
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        "Server-Managed Credentials Masked"
+    )
+
     // Performance Report
     private val _selectedTrackingModeFilter = MutableStateFlow<TrackingMode?>(null)
     val selectedTrackingModeFilter: StateFlow<TrackingMode?> = _selectedTrackingModeFilter.asStateFlow()
@@ -546,14 +650,14 @@ class SignaloraViewModel(
     private var cumulativeScanned = 0L
     private var cumulativeGenerated = 0L
     private var cumulativeRejected = 0L
+    private val uiEventSeq = AtomicInteger(0)
 
     private fun effectiveProviderMode(cfg: SystemConfigDoc, prefs: LocalAppPreferences): String {
-        return when {
-            prefs.selectedMarketProvider == "GROWW_API_PROXY" -> "GROWW_API_PROXY"
-            prefs.selectedMarketProvider == "OFFLINE_REFERENCE" -> "OFFLINE_REFERENCE"
-            prefs.selectedMarketProvider == "LICENSED_PROXY" -> "LICENSED_PROXY"
-            else -> cfg.providerMode
-        }
+        return resolveEffectiveProviderMode(
+            configProviderMode = cfg.providerMode,
+            configProxyUrl = cfg.providerBaseUrl,
+            selectedMarketProvider = prefs.selectedMarketProvider
+        )
     }
 
     private val authStateListener: FirebaseAuth.AuthStateListener? = if (authEmailOverride == null) {
@@ -594,6 +698,11 @@ class SignaloraViewModel(
                             GrowwSubscriptionStage.FREE_TRIAL_STAGE_A
                         },
                         liveFeedEnabled = prefs.growwLiveFeedEnabled
+                    )
+                    rebuildFeedConnectionDashboardState(
+                        effModeOverride = effMode,
+                        paidOverride = prefs.growwPaidSubscriptionActive,
+                        liveOverride = prefs.growwLiveFeedEnabled
                     )
                 }
         }
@@ -727,6 +836,7 @@ class SignaloraViewModel(
             .toSet()
 
         // 0. News & Event Shield + Daily Loss Protection checks
+        val effMode = effectiveProviderMode(cfg, prefs)
         val authorizedEvents = runCatching { marketDataProvider.fetchMarketEvents() }.getOrDefault(emptyList())
         val indiaVix = chainsMap.values.firstNotNullOfOrNull { it.indiaVix }
         val shield = NewsEventShieldEngine.evaluateEventRisk(
@@ -735,7 +845,7 @@ class SignaloraViewModel(
             authorizedEvents = authorizedEvents,
             eventShieldEnabled = cfg.eventShieldEnabled,
             forcePauseByOwner = cfg.eventShieldForcePause,
-            providerMode = cfg.providerMode,
+            providerMode = effMode,
             nowEpochMillis = now
         )
         _eventShieldStatus.value = shield
@@ -750,7 +860,6 @@ class SignaloraViewModel(
 
         val isOwner = isCurrentUserOwner()
         val blockedByPrivateTesting = cfg.privateOwnerTestingMode && !isOwner
-        val effMode = effectiveProviderMode(cfg, prefs)
         val isLicensedOrPaidGroww = cfg.providerMode == "LICENSED_PROXY" ||
             (effMode == "GROWW_API_PROXY" && prefs.growwPaidSubscriptionActive)
         val releaseGateReady = cfg.legalComplianceVerified &&
@@ -840,8 +949,8 @@ class SignaloraViewModel(
             )
         }
 
+        _lastDetectedErrors.value = detectedErrorsBatch
         if (detectedErrorsBatch.isNotEmpty()) {
-            _lastDetectedErrors.value = detectedErrorsBatch
             cumulativeRejected += detectedErrorsBatch.size
             for (err in detectedErrorsBatch) {
                 val errKey = "${todayPrefix}_${err.symbol}_${err.code.code}"
@@ -901,17 +1010,21 @@ class SignaloraViewModel(
         _autoStockSignals.value = scanOutcome.candidateSignals
         _indexOptionEvaluations.value = optionEvals
 
+        val latestCfg = systemConfig.value
+        val latestPrefs = localPreferences.value
+        val latestEffMode = effectiveProviderMode(latestCfg, latestPrefs)
+        val latestTelemetry = marketDataProvider.getTelemetry()
         val feedState = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = effMode,
-            endpointConfigured = cfg.providerBaseUrl.startsWith("https://"),
-            telemetry = marketDataProvider.getTelemetry(),
+            providerMode = latestEffMode,
+            endpointConfigured = latestCfg.providerBaseUrl.startsWith("https://") || latestTelemetry.endpointConfigured,
+            telemetry = latestTelemetry,
             quotes = quotes,
             optionChains = chainsMap,
             futuresMap = futuresMap,
             reconnectAttempts = marketDataProvider.getReconnectAttemptCount(),
             nowEpochMillis = now,
-            growwPaidSubscriptionActive = prefs.growwPaidSubscriptionActive,
-            growwLiveFeedEnabled = prefs.growwLiveFeedEnabled,
+            growwPaidSubscriptionActive = latestPrefs.growwPaidSubscriptionActive,
+            growwLiveFeedEnabled = latestPrefs.growwLiveFeedEnabled,
             instrumentMasterCount = _instrumentMasterCount.value,
             instrumentBreakdown = marketDataProvider.getInstrumentMasterBreakdown(),
             diagnosticsState = _growwDiagnosticsState.value
@@ -1268,23 +1381,44 @@ class SignaloraViewModel(
             _feedbackMessage.value = "Restricted: Admin or Owner access required to switch market provider."
             return
         }
+        val normalizedProvider = if (provider in listOf("GROWW_API_PROXY", "LICENSED_PROXY", "PUBLIC_DELAYED_FEED")) {
+            provider
+        } else {
+            "PUBLIC_DELAYED_FEED"
+        }
         viewModelScope.launch {
-            prefsRepository.setSelectedMarketProvider(provider)
+            prefsRepository.setSelectedMarketProvider(normalizedProvider)
             val cfg = systemConfig.value
-            val prefs = localPreferences.value.copy(selectedMarketProvider = provider)
-            marketDataProvider.updateProviderConfig(provider, cfg.providerBaseUrl)
+            val prefs = localPreferences.value.copy(selectedMarketProvider = normalizedProvider)
+            if (rbacTier.value.canManageAdminsAndSystemConfig) {
+                val targetFirestoreMode = when {
+                    normalizedProvider == "PUBLIC_DELAYED_FEED" -> "PUBLIC_DELAYED_FEED"
+                    cfg.providerBaseUrl.trim().startsWith("https://") -> "LICENSED_PROXY"
+                    else -> null
+                }
+                if (targetFirestoreMode != null && cfg.providerMode != targetFirestoreMode) {
+                    repository.saveSystemConfigAsSuperAdmin(cfg.copy(providerMode = targetFirestoreMode))
+                }
+            }
+            marketDataProvider.updateProviderConfig(normalizedProvider, cfg.providerBaseUrl)
             _providerTelemetry.value = marketDataProvider.getTelemetry()
-            rebuildFeedConnectionDashboardState(effModeOverride = provider, paidOverride = prefs.growwPaidSubscriptionActive, liveOverride = prefs.growwLiveFeedEnabled)
-            appendFeedHealthLog(
-                status = if (provider == "GROWW_API_PROXY" && !prefs.growwPaidSubscriptionActive) {
-                    FeedConnectionStatus.SUBSCRIPTION_REQUIRED
-                } else {
-                    FeedConnectionStatus.DELAYED
-                },
-                providerName = provider,
-                message = "Owner switched market data provider to $provider"
+            rebuildFeedConnectionDashboardState(
+                effModeOverride = normalizedProvider,
+                paidOverride = prefs.growwPaidSubscriptionActive,
+                liveOverride = prefs.growwLiveFeedEnabled
             )
-            _feedbackMessage.value = "Market provider switched to $provider."
+            appendFeedHealthLog(
+                status = when {
+                    normalizedProvider in listOf("GROWW_API_PROXY", "LICENSED_PROXY") && !cfg.providerBaseUrl.startsWith("https://") ->
+                        FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED
+                    normalizedProvider == "GROWW_API_PROXY" && !prefs.growwPaidSubscriptionActive ->
+                        FeedConnectionStatus.SUBSCRIPTION_REQUIRED
+                    else -> FeedConnectionStatus.DELAYED
+                },
+                providerName = normalizedProvider,
+                message = "Owner switched market data provider to $normalizedProvider"
+            )
+            _feedbackMessage.value = "Market provider switched to $normalizedProvider."
             if (!_isRefreshingMarket.value) refreshMarketData()
         }
     }
@@ -1319,17 +1453,33 @@ class SignaloraViewModel(
             _feedbackMessage.value = "Restricted: Admin or Owner access required to toggle live feed."
             return
         }
+        val cfg = systemConfig.value
+        val prefs = localPreferences.value
+        val effMode = effectiveProviderMode(cfg, prefs)
+        val telemetry = marketDataProvider.getTelemetry()
+        val hasValidHttpsProxy = SettingsSecurityValidators.validateHttpsProxyUrl(
+            cfg.providerBaseUrl,
+            allowBlankForDisabled = false
+        ).isValid || telemetry.endpointConfigured
+        if (enabled && !hasValidHttpsProxy) {
+            viewModelScope.launch { prefsRepository.setGrowwLiveFeedEnabled(false) }
+            _feedbackMessage.value = "Blocked: Configure and verify a valid HTTPS Backend Proxy URL before enabling live feeds."
+            return
+        }
+        if (enabled && effMode !in listOf("GROWW_API_PROXY", "LICENSED_PROXY")) {
+            viewModelScope.launch { prefsRepository.setGrowwLiveFeedEnabled(false) }
+            _feedbackMessage.value = "Blocked: Switch Market Provider to Groww API or Licensed Proxy before enabling live feed."
+            return
+        }
         viewModelScope.launch {
             prefsRepository.setGrowwLiveFeedEnabled(enabled)
-            val cfg = systemConfig.value
-            val prefs = localPreferences.value
-            val effMode = effectiveProviderMode(cfg, prefs)
             marketDataProvider.updateGrowwSettings(
                 paidSubscriptionActive = prefs.growwPaidSubscriptionActive,
                 liveFeedEnabled = enabled
             )
             _providerTelemetry.value = marketDataProvider.getTelemetry()
             rebuildFeedConnectionDashboardState(effModeOverride = effMode, paidOverride = prefs.growwPaidSubscriptionActive, liveOverride = enabled)
+            recordConfigHistory("Market Feed", "Groww Live Feed set to ${if (enabled) "ENABLED" else "PAUSED"}")
             _feedbackMessage.value = if (enabled) "Groww Live Feed enabled." else "Groww Live Feed paused."
             if (enabled && !_isRefreshingMarket.value) refreshMarketData()
         }
@@ -1487,7 +1637,7 @@ class SignaloraViewModel(
     ) {
         val now = System.currentTimeMillis()
         val entry = FeedHealthLogEntry(
-            id = "log_${now}_${_feedHealthLogs.value.size}",
+            id = "log_${now}_${uiEventSeq.incrementAndGet()}",
             timestampIst = IndianMarketClock.formatIstShort(now),
             status = status,
             providerName = providerName,
@@ -1770,7 +1920,7 @@ class SignaloraViewModel(
         if (prompt.isBlank()) return
         val trimmed = prompt.trim()
         val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
-        val userMsg = ChatMessage("u_${System.currentTimeMillis()}", true, trimmed, nowIst)
+        val userMsg = ChatMessage("u_${System.currentTimeMillis()}_${uiEventSeq.incrementAndGet()}", true, trimmed, nowIst)
         val priorHistory = _chatMessages.value.takeLast(8).map { msg ->
             (if (msg.isUser) "user" else "model") to msg.text
         }
@@ -1786,7 +1936,7 @@ class SignaloraViewModel(
                     history = priorHistory
                 ).collect { reply ->
                     val botMsg = ChatMessage(
-                        id = "m_${System.currentTimeMillis()}",
+                        id = "m_${System.currentTimeMillis()}_${uiEventSeq.incrementAndGet()}",
                         isUser = false,
                         text = reply,
                         timestampIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
@@ -1833,6 +1983,7 @@ class SignaloraViewModel(
     fun setThemeMode(mode: AppThemeMode) {
         viewModelScope.launch {
             prefsRepository.setThemeMode(mode)
+            recordConfigHistory("Appearance", "Theme switched to ${mode.name}")
             val profile = (userProfileState.value as? UiState.Success)?.data
             if (profile != null) {
                 repository.updateUserPreferences(
@@ -1846,6 +1997,164 @@ class SignaloraViewModel(
         }
     }
 
+    fun updateUserDisplayName(displayName: String) {
+        val cleaned = displayName.trim()
+        if (cleaned.length < 2 || cleaned.length > 60) {
+            _feedbackMessage.value = "Display name must be between 2 and 60 characters."
+            return
+        }
+        viewModelScope.launch {
+            val profile = (userProfileState.value as? UiState.Success)?.data ?: return@launch
+            val res = repository.updateUserPreferences(
+                userId = currentUserId,
+                displayName = cleaned,
+                sebiRiskAcknowledged = profile.sebiRiskAcknowledged,
+                notificationsEnabled = profile.notificationsEnabled,
+                preferredTheme = profile.preferredTheme
+            )
+            if (res.isSuccess) {
+                recordConfigHistory("Account", "Display name updated to $cleaned")
+                _feedbackMessage.value = "Profile display name updated."
+            } else {
+                _feedbackMessage.value = res.exceptionOrNull()?.message ?: "Unable to update profile."
+            }
+        }
+    }
+
+    fun saveLanguagePreference(language: String) {
+        val cleaned = language.trim()
+        if (cleaned.isBlank()) {
+            _feedbackMessage.value = "Select a valid language option."
+            return
+        }
+        viewModelScope.launch {
+            prefsRepository.setPreferredLanguage(cleaned)
+            recordConfigHistory("Language", "Language set to $cleaned")
+            _feedbackMessage.value = "Language updated to $cleaned."
+        }
+    }
+
+    fun saveAiPreferences(
+        minConfidence: Int,
+        horizon: String,
+        includeIndexOptions: Boolean,
+        includeEquities: Boolean,
+        includeFutures: Boolean
+    ) {
+        if (minConfidence !in 40..95) {
+            _feedbackMessage.value = "Minimum AI confidence must be between 40% and 95%."
+            return
+        }
+        if (!includeIndexOptions && !includeEquities && !includeFutures) {
+            _feedbackMessage.value = "Select at least one signal asset class for AI scanning."
+            return
+        }
+        viewModelScope.launch {
+            prefsRepository.saveAiSignalPreferences(
+                minConfidence = minConfidence,
+                horizon = horizon,
+                includeIndexOptions = includeIndexOptions,
+                includeEquities = includeEquities,
+                includeFutures = includeFutures
+            )
+            recordConfigHistory("AI Preferences", "MinConf=$minConfidence%, Horizon=$horizon")
+            _feedbackMessage.value = "AI Signal Preferences saved."
+        }
+    }
+
+    fun saveTradingInstrumentsPrefs(exchanges: Set<String>, segments: Set<String>) {
+        if (exchanges.isEmpty() || segments.isEmpty()) {
+            _feedbackMessage.value = "Select at least one exchange (NSE/BSE) and one trading segment."
+            return
+        }
+        viewModelScope.launch {
+            prefsRepository.saveTradingInstrumentsPrefs(exchanges, segments)
+            recordConfigHistory("Instruments", "Exchanges=${exchanges.joinToString("/")} • Segments=${segments.joinToString("/")}")
+            _feedbackMessage.value = "Trading instrument filters updated."
+        }
+    }
+
+    fun saveSecurityPrivacyPrefs(requireConfirm: Boolean, maskSensitiveValues: Boolean) {
+        viewModelScope.launch {
+            prefsRepository.saveSecurityPrivacyPrefs(requireConfirm, maskSensitiveValues)
+            recordConfigHistory("Security & Privacy", "ConfirmActions=$requireConfirm, MaskSecrets=$maskSensitiveValues")
+            _feedbackMessage.value = "Security & Privacy settings updated."
+        }
+    }
+
+    fun resetUserSettingsToDefault() {
+        viewModelScope.launch {
+            prefsRepository.resetUserSettingsToDefault()
+            recordConfigHistory("Settings Hub", "User preferences reset to factory defaults")
+            _feedbackMessage.value = "All personal settings reset to default values."
+        }
+    }
+
+    fun saveBackendProxyUrlAsOwner(rawUrl: String) {
+        if (!rbacTier.value.canManageAdminsAndSystemConfig) {
+            _feedbackMessage.value = "Restricted: Verified Owner access required to modify Backend HTTPS Proxy URL."
+            return
+        }
+        val check = SettingsSecurityValidators.validateHttpsProxyUrl(rawUrl, allowBlankForDisabled = false)
+        if (!check.isValid) {
+            viewModelScope.launch {
+                prefsRepository.setGrowwLiveFeedEnabled(false)
+            }
+            _feedbackMessage.value = check.errorMessage ?: "Invalid Backend HTTPS Proxy URL."
+            return
+        }
+        val activeMode = effectiveProviderMode(systemConfig.value, localPreferences.value)
+        val firestoreProviderMode = if (activeMode == "GROWW_API_PROXY" || activeMode == "LICENSED_PROXY") {
+            "LICENSED_PROXY"
+        } else {
+            systemConfig.value.providerMode.takeUnless { it == "OFFLINE_REFERENCE" } ?: "PUBLIC_DELAYED_FEED"
+        }
+        val nextConfig = systemConfig.value.copy(
+            providerMode = firestoreProviderMode,
+            providerBaseUrl = check.normalizedUrl
+        )
+        saveSystemConfigAsSuperAdmin(nextConfig)
+        marketDataProvider.updateProviderConfig(activeMode, check.normalizedUrl)
+        viewModelScope.launch {
+            recordConfigHistory("Backend Proxy", "Validated HTTPS Proxy URL saved: ${check.normalizedUrl}")
+        }
+        testGrowwApiConnection()
+    }
+
+    fun resetOwnerSystemConfigToDefault() {
+        if (!rbacTier.value.canManageAdminsAndSystemConfig) {
+            _feedbackMessage.value = "Restricted: Verified Owner access required to reset global settings."
+            return
+        }
+        val defaults = SystemConfigDoc(
+            providerMode = "PUBLIC_DELAYED_FEED",
+            providerBaseUrl = "",
+            privateOwnerTestingMode = true
+        )
+        viewModelScope.launch {
+            prefsRepository.setSelectedMarketProvider("PUBLIC_DELAYED_FEED")
+            prefsRepository.setGrowwSubscriptionActive(false)
+            prefsRepository.setGrowwLiveFeedEnabled(false)
+            recordConfigHistory("Owner Control Centre", "System config reset to safe defaults (Private Mode ON)")
+        }
+        saveSystemConfigAsSuperAdmin(defaults)
+    }
+
+    private suspend fun recordConfigHistory(section: String, summary: String) {
+        val now = System.currentTimeMillis()
+        val entry = ConfigHistoryEntry(
+            id = "cfg_${now}_${uiEventSeq.incrementAndGet()}",
+            timestampIst = IndianMarketClock.formatIstShort(now),
+            section = section,
+            actorEmail = _authIdentity.value.first ?: "Trader",
+            summary = summary
+        )
+        prefsRepository.appendConfigHistory(entry)
+        if (isCurrentUserOwner()) {
+            repository.recordSettingsAudit(section, "CONFIG_UPDATED", summary)
+        }
+    }
+
     fun acknowledgeSebiRisk(acknowledged: Boolean) {
         viewModelScope.launch {
             val profile = (userProfileState.value as? UiState.Success)?.data ?: return@launch
@@ -1856,6 +2165,7 @@ class SignaloraViewModel(
                 notificationsEnabled = profile.notificationsEnabled,
                 preferredTheme = profile.preferredTheme
             )
+            recordConfigHistory("Compliance", "Market risk disclosure acknowledged=$acknowledged")
         }
     }
 
@@ -1900,7 +2210,7 @@ class SignaloraViewModel(
         val cfg = systemConfig.value
         val telemetry = marketDataProvider.getTelemetry()
         val hasValidRiskBounds = cfg.maxRiskPerTradePct in 0.1..5.0 && cfg.maxDailyRiskPct >= cfg.maxRiskPerTradePct
-        val providerHealthy = cfg.providerMode != "OFFLINE_REFERENCE" && !telemetry.connectionStatus.startsWith("Degraded")
+        val providerHealthy = !telemetry.connectionStatus.startsWith("Degraded")
         if (!hasValidRiskBounds || !providerHealthy) {
             _feedbackMessage.value = "Restart blocked by Safety Validation: verify risk bounds (0.1–5.0%) and healthy market data provider."
             return
@@ -1938,10 +2248,35 @@ class SignaloraViewModel(
             _feedbackMessage.value = "Restricted: Verified Owner access required to save global system configuration."
             return
         }
+        val normalizedMode = if (config.providerMode == "OFFLINE_REFERENCE") "PUBLIC_DELAYED_FEED" else config.providerMode
+        val allowBlank = normalizedMode == "PUBLIC_DELAYED_FEED"
+        val proxyCheck = SettingsSecurityValidators.validateHttpsProxyUrl(config.providerBaseUrl, allowBlankForDisabled = allowBlank)
+        if (!proxyCheck.isValid) {
+            _feedbackMessage.value = "Validation failed: ${proxyCheck.errorMessage}"
+            return
+        }
+        if (config.maxRiskPerTradePct !in 0.25..10.0 || config.maxDailyRiskPct !in 0.25..25.0 || config.maxDailyRiskPct < config.maxRiskPerTradePct) {
+            _feedbackMessage.value = "Validation failed: Daily Risk Cap must be >= Signal Risk % within valid safety bounds."
+            return
+        }
+        val sanitized = config.copy(providerMode = normalizedMode, providerBaseUrl = proxyCheck.normalizedUrl)
         viewModelScope.launch {
-            val res = repository.saveSystemConfigAsSuperAdmin(config)
+            val res = repository.saveSystemConfigAsSuperAdmin(sanitized)
+            if (res.isSuccess) {
+                if (sanitized.providerMode == "PUBLIC_DELAYED_FEED") {
+                    prefsRepository.setSelectedMarketProvider("PUBLIC_DELAYED_FEED")
+                } else if (sanitized.providerMode == "LICENSED_PROXY" &&
+                    localPreferences.value.selectedMarketProvider == "PUBLIC_DELAYED_FEED"
+                ) {
+                    prefsRepository.setSelectedMarketProvider("LICENSED_PROXY")
+                }
+                recordConfigHistory(
+                    "Owner Control",
+                    "Saved mode=${sanitized.providerMode}, paused=${sanitized.signalEnginePaused}, private=${sanitized.privateOwnerTestingMode}"
+                )
+            }
             _feedbackMessage.value = if (res.isSuccess) {
-                if (config.signalEnginePaused) "Signal Engine PAUSED globally." else "Owner Control & Capital Protection configuration saved."
+                if (sanitized.signalEnginePaused) "Signal Engine PAUSED globally." else "Owner Control & Capital Protection configuration saved."
             } else {
                 "Admin update failed: ${res.exceptionOrNull()?.message}"
             }

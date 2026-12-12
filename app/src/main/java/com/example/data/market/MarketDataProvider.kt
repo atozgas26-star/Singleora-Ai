@@ -21,7 +21,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -81,7 +84,7 @@ interface MarketDataProvider {
  * - Connects to Admin-configured Licensed Backend Proxy when active (REAL_TIME).
  * - Otherwise fetches genuine delayed exchange OHLCV data from public NSE/BSE feed endpoints (DELAYED).
  * - Never fabricates random live prices, Greeks, or synthetic option chains; clearly labels
- *   SUBSCRIPTION_REQUIRED, AUTHENTICATION_FAILED, MARKET_CLOSED, DEMO / UNAVAILABLE, or NOT CONFIGURED.
+ *   SUBSCRIPTION_REQUIRED, AUTHENTICATION_FAILED, MARKET_CLOSED, OFFLINE / UNAVAILABLE, or NOT CONFIGURED.
  */
 class HybridIndianMarketDataProvider(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -107,15 +110,38 @@ class HybridIndianMarketDataProvider(
     private val proxyReachableRef = AtomicReference<Boolean?>(null)
     private val instrumentMasterCache = AtomicReference<List<GrowwInstrumentRecord>>(emptyList())
     private val instrumentBreakdownRef = AtomicReference(InstrumentMasterBreakdown())
+    private val batchSemaphore = Semaphore(4)
+    private val recentPublicQuotes = ConcurrentHashMap<String, Pair<Long, MarketQuote>>()
+
+    companion object {
+        private const val PUBLIC_QUOTE_CACHE_TTL_MS = 20_000L
+        private const val PUBLIC_BROWSER_UA =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    }
 
     override fun updateProviderConfig(mode: String, baseUrl: String) {
+        val normalizedUrl = baseUrl.trim().trimEnd('/')
+        val modeChanged = providerMode != mode
+        val urlChanged = licensedProxyBaseUrl != normalizedUrl
         providerMode = mode
-        licensedProxyBaseUrl = baseUrl.trim().trimEnd('/')
+        licensedProxyBaseUrl = normalizedUrl
+        if (modeChanged || urlChanged) {
+            lastErrorRef.set(null)
+            rateLimitCooldownUntilMs.set(0L)
+            proxyReachableRef.set(null)
+            totalRequests.set(0)
+            failedRequests.set(0)
+            recentPublicQuotes.clear()
+        }
     }
 
     override fun updateGrowwSettings(paidSubscriptionActive: Boolean, liveFeedEnabled: Boolean) {
+        val changed = growwPaidSubscriptionActive != paidSubscriptionActive || growwLiveFeedEnabled != liveFeedEnabled
         growwPaidSubscriptionActive = paidSubscriptionActive
         growwLiveFeedEnabled = liveFeedEnabled
+        if (changed) {
+            lastErrorRef.set(null)
+        }
     }
 
     override fun getCachedInstrumentMaster(): List<GrowwInstrumentRecord> = instrumentMasterCache.get()
@@ -130,6 +156,7 @@ class HybridIndianMarketDataProvider(
         delay(backoffMs)
         rateLimitCooldownUntilMs.set(0L)
         lastErrorRef.set(null)
+        recentPublicQuotes.clear()
         IndianMarketCatalog.findBySymbol("NIFTY50")?.let { nifty ->
             fetchQuote(nifty, Timeframe.M15)
         }
@@ -155,14 +182,6 @@ class HybridIndianMarketDataProvider(
     override suspend fun fetchQuote(instrument: Instrument, timeframe: Timeframe): MarketQuote =
         withContext(Dispatchers.IO) {
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
-
-            if (providerMode == "OFFLINE_REFERENCE") {
-                return@withContext unavailableQuote(
-                    instrument,
-                    nowIst,
-                    "DEMO MODE: Provider paused in Offline Reference mode by Admin."
-                )
-            }
 
             if (isRateLimitedNow()) {
                 return@withContext unavailableQuote(
@@ -214,9 +233,20 @@ class HybridIndianMarketDataProvider(
         instruments: List<Instrument>,
         timeframe: Timeframe
     ): List<MarketQuote> = coroutineScope {
-        instruments.map { inst ->
-            async { fetchQuote(inst, timeframe) }
+        val results = instruments.map { inst ->
+            async {
+                batchSemaphore.withPermit {
+                    fetchQuote(inst, timeframe)
+                }
+            }
         }.awaitAll()
+        if (providerMode == "PUBLIC_DELAYED_FEED") {
+            val anyValid = results.any { it.freshness != DataFreshness.UNAVAILABLE && it.lastPrice != null }
+            if (anyValid && lastErrorRef.get()?.contains("429") != true) {
+                lastErrorRef.set(null)
+            }
+        }
+        results
     }
 
     override suspend fun fetchOptionChain(symbol: String): OptionChainSnapshot =
@@ -225,7 +255,7 @@ class HybridIndianMarketDataProvider(
     override suspend fun fetchOptionChain(symbol: String, expiryDate: String?): OptionChainSnapshot =
         withContext(Dispatchers.IO) {
             val inst = IndianMarketCatalog.findBySymbol(symbol)
-            val spotQuote = inst?.let { fetchQuote(it, Timeframe.M15) }
+            val spotQuote = inst?.let { getCachedPublicQuote(it.symbol) ?: fetchQuote(it, Timeframe.M15) }
             val spotPrice = spotQuote?.lastPrice
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
             val cachedExpiries = GrowwInstrumentMaster.extractAvailableExpiries(instrumentMasterCache.get(), symbol)
@@ -442,7 +472,7 @@ class HybridIndianMarketDataProvider(
                 strikes = emptyList(),
                 freshness = DataFreshness.UNAVAILABLE,
                 timestampIst = spotQuote?.exchangeTimestampIst ?: nowIst,
-                statusMessage = "DEMO MODE (No Licensed Option-Chain Provider): Live NSE/BSE CE/PE option chain, OI, IV, Greeks, Bid/Ask, PCR, India VIX & Max Pain require an authorized backend feed in Owner Control Centre. Option prices are never fabricated."
+                statusMessage = "LIVE OPTION-CHAIN FEED REQUIRED: Live NSE/BSE CE/PE option chain, OI, IV, Greeks, Bid/Ask, PCR, India VIX & Max Pain require a configured Groww or Licensed HTTPS Proxy in Owner Control Centre. Option prices are never fabricated."
             )
         }
 
@@ -641,7 +671,7 @@ class HybridIndianMarketDataProvider(
     override suspend fun fetchFuturesContract(symbol: String): FuturesContract =
         withContext(Dispatchers.IO) {
             val inst = IndianMarketCatalog.findBySymbol(symbol)
-            val spotQuote = inst?.let { fetchQuote(it, Timeframe.M15) }
+            val spotQuote = inst?.let { getCachedPublicQuote(it.symbol) ?: fetchQuote(it, Timeframe.M15) }
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
 
             if (providerMode == "GROWW_API_PROXY") {
@@ -728,7 +758,7 @@ class HybridIndianMarketDataProvider(
                 if (providerMode == "LICENSED_PROXY" && !licensedProxyBaseUrl.startsWith("https://")) {
                     "DATA PROVIDER NOT CONFIGURED: Futures contract OI, basis & premium/discount require a licensed exchange derivatives endpoint."
                 } else {
-                    "DEMO MODE: Futures contract OI, basis & premium/discount require a licensed exchange derivatives feed. Spot reference is fetched from public feed when available."
+                    "LIVE DERIVATIVES FEED REQUIRED: Futures contract OI, basis & premium/discount require a configured Groww or Licensed HTTPS Proxy in Owner Control Centre. Spot reference is fetched from public NSE/BSE feed when available."
                 }
             )
         }
@@ -1200,6 +1230,16 @@ class HybridIndianMarketDataProvider(
         }
     }
 
+    private fun getCachedPublicQuote(symbol: String): MarketQuote? {
+        if (providerMode != "PUBLIC_DELAYED_FEED") return null
+        val entry = recentPublicQuotes[symbol] ?: return null
+        return if (System.currentTimeMillis() - entry.first <= PUBLIC_QUOTE_CACHE_TTL_MS) {
+            entry.second
+        } else {
+            null
+        }
+    }
+
     private fun fetchFromPublicDelayedFeed(
         instrument: Instrument,
         timeframe: Timeframe,
@@ -1208,42 +1248,68 @@ class HybridIndianMarketDataProvider(
         val start = System.currentTimeMillis()
         totalRequests.incrementAndGet()
         val encodedTicker = URLEncoder.encode(instrument.feedTicker, "UTF-8")
-        val url = "https://query1.finance.yahoo.com/v8/finance/chart/$encodedTicker?interval=${timeframe.apiInterval}&range=${timeframe.apiRange}"
+        val hosts = listOf("query1.finance.yahoo.com", "query2.finance.yahoo.com")
+        var lastFailureMsg = "Network unavailable"
+        var sawHttp404 = false
 
-        return try {
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "SignaloraAI-Android/1.0")
-                .get()
-                .build()
+        for (host in hosts) {
+            val url = "https://$host/v8/finance/chart/$encodedTicker?interval=${timeframe.apiInterval}&range=${timeframe.apiRange}"
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", PUBLIC_BROWSER_UA)
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
 
-            httpClient.newCall(request).execute().use { response ->
+                httpClient.newCall(request).execute().use { response ->
+                    lastLatencyMs.set(System.currentTimeMillis() - start)
+                    if (response.code == 429) {
+                        rateLimitCooldownUntilMs.set(System.currentTimeMillis() + 30_000L)
+                        lastFailureMsg = "Public feed rate limit (HTTP 429). Retrying automatically."
+                        lastErrorRef.set(lastFailureMsg)
+                        failedRequests.incrementAndGet()
+                        return unavailableQuote(instrument, nowIst, lastFailureMsg)
+                    }
+                    if (response.code == 404 || response.code == 422) {
+                        sawHttp404 = true
+                        lastFailureMsg = "Ticker unavailable on public feed (HTTP ${response.code})"
+                        return@use
+                    }
+                    if (!response.isSuccessful) {
+                        lastFailureMsg = "Feed HTTP ${response.code}"
+                        return@use
+                    }
+
+                    val body = response.body?.string()
+                    if (body.isNullOrBlank()) {
+                        lastFailureMsg = "Empty response from market feed."
+                        return@use
+                    }
+
+                    val parsed = parseYahooChartResponse(instrument, body, nowIst)
+                    if (parsed.lastPrice != null) {
+                        recentPublicQuotes[instrument.symbol] = System.currentTimeMillis() to parsed
+                        lastUpdatedIstRef.set(nowIst)
+                        if (lastErrorRef.get()?.contains("429") != true) {
+                            lastErrorRef.set(null)
+                        }
+                        return parsed
+                    }
+                    lastFailureMsg = parsed.errorMessage ?: "No price returned."
+                }
+            } catch (e: Exception) {
                 lastLatencyMs.set(System.currentTimeMillis() - start)
-                if (!response.isSuccessful) {
-                    failedRequests.incrementAndGet()
-                    val msg = "Feed HTTP ${response.code}"
-                    lastErrorRef.set(msg)
-                    return unavailableQuote(instrument, nowIst, msg)
-                }
-
-                val body = response.body?.string()
-                if (body.isNullOrBlank()) {
-                    failedRequests.incrementAndGet()
-                    return unavailableQuote(instrument, nowIst, "Empty response from market feed.")
-                }
-
-                val parsed = parseYahooChartResponse(instrument, body, nowIst)
-                lastUpdatedIstRef.set(nowIst)
-                lastErrorRef.set(null)
-                parsed
+                lastFailureMsg = e.localizedMessage ?: "Network unavailable"
             }
-        } catch (e: Exception) {
-            failedRequests.incrementAndGet()
-            lastLatencyMs.set(System.currentTimeMillis() - start)
-            val errMsg = e.localizedMessage ?: "Network unavailable"
-            lastErrorRef.set(errMsg)
-            unavailableQuote(instrument, nowIst, errMsg)
+            if (sawHttp404) break
         }
+
+        failedRequests.incrementAndGet()
+        if (!sawHttp404) {
+            lastErrorRef.set(lastFailureMsg)
+        }
+        return unavailableQuote(instrument, nowIst, lastFailureMsg)
     }
 
     internal fun parseYahooChartResponse(
@@ -1375,7 +1441,7 @@ class HybridIndianMarketDataProvider(
             sourceLabel = if (providerMode == "GROWW_API_PROXY") {
                 "Groww Trading API ($error)"
             } else {
-                "DEMO / OFFLINE (No Licensed/Live Connection)"
+                "Market Feed Unavailable ($error)"
             },
             candles = emptyList(),
             errorMessage = error

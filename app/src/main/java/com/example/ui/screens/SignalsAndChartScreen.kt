@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -116,11 +123,16 @@ fun SignalsAndChartScreen(
                 Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Performance") })
             }
 
-            when (selectedTab) {
-                0 -> LazyColumn(
-                    contentPadding = PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
+            AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) },
+                label = "signals_tab_transition"
+            ) { tabIdx ->
+                when (tabIdx) {
+                    0 -> LazyColumn(
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                     // Instrument Picker
                     item {
                         Text("INSTRUMENT CHART & MULTI-TIMEFRAME TA", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -329,11 +341,12 @@ fun SignalsAndChartScreen(
                     }
                 }
 
-                1 -> SignalHistoryTab(historyState = historyState, onUpdateStatus = { id, status -> viewModel.updateSignalStatus(id, status) })
+                    1 -> SignalHistoryTab(historyState = historyState, onUpdateStatus = { id, status -> viewModel.updateSignalStatus(id, status) })
 
-                2 -> {
-                    val records = (historyState as? UiState.Success)?.data.orEmpty()
-                    PerformanceTab(viewModel = viewModel, records = records, selectedMode = trackingFilter)
+                    else -> {
+                        val records = (historyState as? UiState.Success)?.data.orEmpty()
+                        PerformanceTab(viewModel = viewModel, records = records, selectedMode = trackingFilter)
+                    }
                 }
             }
         }
@@ -368,34 +381,62 @@ fun GeneratedSignalCard(
     onSaveRecord: () -> Unit
 ) {
     val ext = LocalSignaloraColors.current
+    val riskLabel = when {
+        signal.confidenceScore >= 80 && signal.riskReward >= 2.0 -> "LOW / CONTROLLED"
+        signal.confidenceScore >= 65 -> "MODERATE"
+        else -> "ELEVATED"
+    }
+    val riskColor = when (riskLabel) {
+        "LOW / CONTROLLED" -> ext.buy
+        "MODERATE" -> ext.warning
+        else -> ext.sell
+    }
+
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth().border(1.dp, ext.electricBlue.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.2.dp, ext.royalIndigo.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("${signal.signalKind.label} • ${signal.timeframe.label}", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue, fontWeight = FontWeight.Bold)
                     Text(signal.actionHeadline(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     if (signal.strikePrice != null && signal.expiryDateIst != null) {
                         Text("Strike: ${signal.strikePrice.toInt()} ${signal.optionType.label} • Exp: ${signal.expiryDateIst}", style = SignaloraMonoSmall)
                     }
-                    Text("Generated: ${signal.generatedAtIst} | Valid Until: ${signal.expiresAtIst}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 SignalBadge(signal.signalType)
             }
 
-            Text("Entry: ₹${signal.entryLow} – ₹${signal.entryHigh}   |   SL: ₹${signal.stopLoss}", style = SignaloraMonoSmall, fontWeight = FontWeight.Bold)
-            Text("T1: ₹${signal.target1}   •   T2: ₹${signal.target2}   •   T3: ₹${signal.target3}", style = SignaloraMonoSmall, color = ext.buy)
-            Text("R:R ${signal.riskReward}:1  •  Confidence: ${signal.confidenceScore}%  •  ${signal.trackingMode.label}", style = SignaloraMonoSmall, color = ext.electricBlue)
+            SignalTelemetryGrid(
+                entryText = "₹${signal.entryLow}–₹${signal.entryHigh}",
+                stopLossText = "₹${signal.stopLoss}",
+                targetsText = "₹${signal.target1} / ₹${signal.target2} / ₹${signal.target3}",
+                expiryText = signal.expiryDateIst ?: signal.expiresAtIst,
+                timestampText = signal.generatedAtIst,
+                riskLevelText = riskLabel,
+                riskLevelColor = riskColor
+            )
+
+            Text(
+                text = "R:R ${signal.riskReward}:1 • Confidence ${signal.confidenceScore}% • ${signal.trackingMode.label}",
+                style = SignaloraMonoSmall,
+                color = ext.electricBlue
+            )
             Text(signal.technicalExplanation, style = MaterialTheme.typography.bodySmall)
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
                     onClick = onExplainWithAi,
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f).testTag("explain_signal_ai_button")
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("explain_signal_ai_button")
                 ) {
                     Icon(Icons.Default.AutoAwesome, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
@@ -404,7 +445,7 @@ fun GeneratedSignalCard(
                 OutlinedButton(
                     onClick = onSaveRecord,
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 ) {
                     Text("Save Audit Log")
                 }

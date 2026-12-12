@@ -67,7 +67,7 @@ object FuturesAndOptionsIntelligenceEngine {
             BuildupType.SHORT_BUILDUP -> "Price falling + OI rising -> Short Buildup pressure"
             BuildupType.SHORT_COVERING -> "Price rising + OI falling -> Short Covering rally"
             BuildupType.LONG_UNWINDING -> "Price falling + OI falling -> Long Unwinding"
-            else -> if (contract?.freshness == DataFreshness.REAL_TIME) "Neutral OI flow" else "OI interpretation unavailable (DEMO/OFFLINE)"
+            else -> if (contract?.freshness == DataFreshness.REAL_TIME) "Neutral OI flow" else "OI interpretation unavailable (Live F&O feed required)"
         }
 
         return FuturesIntelligenceReport(

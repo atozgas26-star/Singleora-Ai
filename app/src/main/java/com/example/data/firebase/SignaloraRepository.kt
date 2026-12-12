@@ -68,40 +68,102 @@ class SignaloraRepository(
         val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not signed in"))
         val uid = user.uid
         val path = "users/$uid"
+        var currentOp = OperationType.GET
+        var currentPath = path
         return try {
             val docRef = db.collection("users").document(uid)
             val snap = docRef.get().await()
             val isBootstrapSuper = user.isEmailVerified &&
                 user.email?.trim().equals(BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ignoreCase = true)
+            val safeDisplayName = (user.displayName?.trim()?.ifBlank { null }
+                ?: user.email?.substringBefore("@")?.trim()?.ifBlank { null }
+                ?: "Trader").take(100)
+            val safeEmail = (user.email?.trim()?.ifBlank { null }
+                ?: if (isBootstrapSuper) BOOTSTRAPPED_SUPER_ADMIN_EMAIL else "trader@signalora.in").take(200)
+
             if (snap.exists()) {
-                val existing = snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                if (existing != null) {
-                    val repairedEmail = (user.email ?: BOOTSTRAPPED_SUPER_ADMIN_EMAIL).trim().take(200)
-                    if (isBootstrapSuper && (existing.role != UserRole.SUPER_ADMIN.name || !existing.email.trim().equals(repairedEmail, ignoreCase = true))) {
-                        docRef.update(
-                            mapOf(
-                                "role" to UserRole.SUPER_ADMIN.name,
-                                "email" to repairedEmail,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).await()
-                        logAuditInternal(
-                            category = "AUTH",
-                            action = "OWNER_PROFILE_REPAIRED",
-                            targetPath = path,
-                            details = "Restored verified owner role=SUPER_ADMIN and email"
-                        )
-                        return Result.success(existing.copy(role = UserRole.SUPER_ADMIN.name, email = repairedEmail))
-                    }
-                    return Result.success(existing)
+                val raw = snap.data.orEmpty()
+                val existing = runCatching {
+                    snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrNull() ?: UserProfile(
+                    id = uid,
+                    userId = (raw["userId"] as? String).orEmpty().ifBlank { uid },
+                    displayName = (raw["displayName"] as? String).orEmpty().ifBlank { safeDisplayName },
+                    email = (raw["email"] as? String).orEmpty().ifBlank { safeEmail },
+                    role = (raw["role"] as? String).orEmpty().ifBlank {
+                        if (isBootstrapSuper) UserRole.SUPER_ADMIN.name else UserRole.FREE_USER.name
+                    },
+                    subscriptionTier = (raw["subscriptionTier"] as? String).orEmpty().ifBlank { "FREE" },
+                    subscriptionStatus = (raw["subscriptionStatus"] as? String).orEmpty().ifBlank { "INACTIVE" },
+                    sebiRiskAcknowledged = (raw["sebiRiskAcknowledged"] as? Boolean) ?: false,
+                    notificationsEnabled = (raw["notificationsEnabled"] as? Boolean) ?: true,
+                    preferredTheme = (raw["preferredTheme"] as? String).orEmpty().ifBlank { "DARK" }
+                )
+                val repairUpdates = mutableMapOf<String, Any>()
+                val existingUserId = raw["userId"] as? String
+                if (existingUserId != uid) repairUpdates["userId"] = uid
+                val existingName = raw["displayName"] as? String
+                if (existingName.isNullOrBlank() || existingName.length > 100) repairUpdates["displayName"] = safeDisplayName
+                val existingEmail = (raw["email"] as? String).orEmpty().trim()
+                if (existingEmail.length < 3 || existingEmail.length > 200 || (isBootstrapSuper && !existingEmail.equals(safeEmail, ignoreCase = true))) {
+                    repairUpdates["email"] = safeEmail
                 }
+                val existingRole = raw["role"] as? String
+                if (isBootstrapSuper && existingRole != UserRole.SUPER_ADMIN.name) {
+                    repairUpdates["role"] = UserRole.SUPER_ADMIN.name
+                } else if (existingRole !in listOf("FREE_USER", "PREMIUM_USER", "STAFF", "ADMIN", "SUPER_ADMIN")) {
+                    repairUpdates["role"] = if (isBootstrapSuper) UserRole.SUPER_ADMIN.name else UserRole.FREE_USER.name
+                }
+                val existingTier = raw["subscriptionTier"] as? String
+                if (existingTier !in listOf("FREE", "MONTHLY", "YEARLY", "PREMIUM")) {
+                    repairUpdates["subscriptionTier"] = "FREE"
+                }
+                val existingStatus = raw["subscriptionStatus"] as? String
+                if (existingStatus !in listOf("INACTIVE", "ACTIVE", "EXPIRED", "CANCELLED")) {
+                    repairUpdates["subscriptionStatus"] = "INACTIVE"
+                }
+                if (raw["sebiRiskAcknowledged"] !is Boolean) {
+                    repairUpdates["sebiRiskAcknowledged"] = existing.sebiRiskAcknowledged
+                }
+                if (raw["notificationsEnabled"] !is Boolean) {
+                    repairUpdates["notificationsEnabled"] = existing.notificationsEnabled
+                }
+                val existingTheme = raw["preferredTheme"] as? String
+                if (existingTheme !in listOf("SYSTEM", "DARK", "LIGHT")) {
+                    repairUpdates["preferredTheme"] = "DARK"
+                }
+                if (raw["createdAt"] !is com.google.firebase.Timestamp) {
+                    repairUpdates["createdAt"] = FieldValue.serverTimestamp()
+                }
+
+                if (repairUpdates.isNotEmpty()) {
+                    repairUpdates["updatedAt"] = FieldValue.serverTimestamp()
+                    currentOp = OperationType.UPDATE
+                    docRef.update(repairUpdates).await()
+                    logAuditInternal(
+                        category = "AUTH",
+                        action = if (isBootstrapSuper) "OWNER_PROFILE_REPAIRED" else "USER_PROFILE_REPAIRED",
+                        targetPath = path,
+                        details = "Synchronized profile fields: ${repairUpdates.keys.joinToString(",")}"
+                    )
+                    return Result.success(
+                        existing.copy(
+                            userId = (repairUpdates["userId"] as? String) ?: existing.userId.ifBlank { uid },
+                            displayName = (repairUpdates["displayName"] as? String) ?: existing.displayName,
+                            email = (repairUpdates["email"] as? String) ?: existing.email,
+                            role = (repairUpdates["role"] as? String) ?: existing.role,
+                            preferredTheme = (repairUpdates["preferredTheme"] as? String) ?: existing.preferredTheme
+                        )
+                    )
+                }
+                return Result.success(existing)
             }
             val initialRole = if (isBootstrapSuper) UserRole.SUPER_ADMIN.name else UserRole.FREE_USER.name
             val profile = UserProfile(
                 id = uid,
                 userId = uid,
-                displayName = (user.displayName ?: user.email?.substringBefore("@") ?: "Trader").take(100),
-                email = (user.email ?: "trader@signalora.in").take(200),
+                displayName = safeDisplayName,
+                email = safeEmail,
                 role = initialRole,
                 subscriptionTier = "FREE",
                 subscriptionStatus = "INACTIVE",
@@ -109,18 +171,26 @@ class SignaloraRepository(
                 notificationsEnabled = true,
                 preferredTheme = "DARK"
             )
+            currentOp = OperationType.CREATE
             docRef.set(profile.toCreateMap()).await()
 
-            // Seed default watchlist on first account creation
-            val defaultWatchlist = WatchlistDoc(
-                userId = uid,
-                name = "NSE Core Watchlist",
-                symbols = listOf("NIFTY50", "BANKNIFTY", "RELIANCE", "TCS", "HDFCBANK", "INFY")
-            )
-            db.collection("users").document(uid)
-                .collection("watchlists").document("default_nse_core")
-                .set(defaultWatchlist.toCreateMap())
-                .await()
+            // Seed default watchlist on first account creation (non-blocking & idempotent)
+            try {
+                val defaultWatchlistRef = db.collection("users").document(uid)
+                    .collection("watchlists").document("default_nse_core")
+                if (!defaultWatchlistRef.get().await().exists()) {
+                    val defaultWatchlist = WatchlistDoc(
+                        userId = uid,
+                        name = "NSE Core Watchlist",
+                        symbols = listOf("NIFTY50", "BANKNIFTY", "RELIANCE", "TCS", "HDFCBANK", "INFY")
+                    )
+                    defaultWatchlistRef.set(defaultWatchlist.toCreateMap()).await()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.WRITE, "users/$uid/watchlists/default_nse_core")
+            }
 
             logAuditInternal(
                 category = "AUTH",
@@ -133,7 +203,7 @@ class SignaloraRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
+            handleFirestoreError(e, currentOp, currentPath)
             Result.failure(e)
         }
     }
@@ -145,7 +215,11 @@ class SignaloraRepository(
         emitAll(
             db.collection("users").document(userId)
                 .snapshots()
-                .map { it.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .map { snap ->
+                    runCatching {
+                        snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.getOrNull()
+                }
                 .catch { error ->
                     unwrapAndThrowFirestoreFlowError(error, OperationType.GET, path, uid)
                 }
@@ -163,12 +237,13 @@ class SignaloraRepository(
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Cannot update another user's profile." }
+            val safeTheme = if (preferredTheme in listOf("SYSTEM", "DARK", "LIGHT")) preferredTheme else "DARK"
             db.collection("users").document(uid).update(
                 mapOf(
                     "displayName" to displayName.trim().take(100).ifBlank { "Trader" },
                     "sebiRiskAcknowledged" to sebiRiskAcknowledged,
                     "notificationsEnabled" to notificationsEnabled,
-                    "preferredTheme" to preferredTheme,
+                    "preferredTheme" to safeTheme,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -607,8 +682,9 @@ class SignaloraRepository(
             db.collection("system_config").document("global")
                 .snapshots()
                 .map { snap ->
-                    snap.toObject(SystemConfigDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        ?: SystemConfigDoc()
+                    runCatching {
+                        snap.toObject(SystemConfigDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.getOrNull() ?: SystemConfigDoc()
                 }
                 .catch { error ->
                     unwrapAndThrowFirestoreFlowError(error, OperationType.GET, path, uid)
@@ -665,7 +741,8 @@ class SignaloraRepository(
                 )
                 docRef.set(createPayload).await()
             } else {
-                val updatePayload = mapOf(
+                val existingData = existing.data.orEmpty()
+                val updatePayload = mutableMapOf<String, Any>(
                     "providerMode" to config.providerMode,
                     "providerBaseUrl" to config.providerBaseUrl.take(300),
                     "refreshIntervalSec" to config.refreshIntervalSec.coerceIn(5L, 3600L),
@@ -703,6 +780,12 @@ class SignaloraRepository(
                     "updatedByUid" to uid,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if ((existingData["configType"] as? String).isNullOrBlank()) {
+                    updatePayload["configType"] = "GLOBAL"
+                }
+                if (existingData["createdAt"] !is com.google.firebase.Timestamp) {
+                    updatePayload["createdAt"] = FieldValue.serverTimestamp()
+                }
                 docRef.update(updatePayload).await()
             }
             logAuditInternal(
@@ -807,7 +890,9 @@ class SignaloraRepository(
                 .snapshots()
                 .map { snap ->
                     if (snap.exists()) {
-                        snap.toObject(AdminRoleDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        runCatching {
+                            snap.toObject(AdminRoleDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        }.getOrNull()
                     } else {
                         null
                     }
@@ -888,7 +973,6 @@ class SignaloraRepository(
         val path = "audit_logs"
         emitAll(
             db.collection("audit_logs")
-                .whereIn("category", listOf("AUTH", "SIGNAL", "SUBSCRIPTION", "ADMIN", "SYSTEM"))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(AuditLogDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -906,7 +990,6 @@ class SignaloraRepository(
         val path = "error_logs"
         emitAll(
             db.collection("error_logs")
-                .whereIn("severity", listOf("ERROR", "WARNING", "CRITICAL"))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(ErrorLogDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -988,6 +1071,19 @@ class SignaloraRepository(
             handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
+    }
+
+    suspend fun recordSettingsAudit(
+        section: String,
+        action: String,
+        details: String
+    ) {
+        logAuditInternal(
+            category = "SYSTEM",
+            action = action.take(100),
+            targetPath = "settings/${sanitizeDocId(section)}",
+            details = details
+        )
     }
 
     private suspend fun logAuditInternal(

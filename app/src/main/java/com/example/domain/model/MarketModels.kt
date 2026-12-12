@@ -49,7 +49,7 @@ enum class DataFreshness(val label: String, val badgeText: String) {
     REAL_TIME("Real-Time (Licensed)", "LIVE"),
     DELAYED("Delayed Public Feed", "DELAYED"),
     HISTORICAL_EOD("End-of-Day / Historical", "EOD"),
-    UNAVAILABLE("Live Data Unavailable (Demo)", "DEMO / OFFLINE")
+    UNAVAILABLE("Market Data Unavailable", "OFFLINE")
 }
 
 enum class MarketStatus(val label: String) {

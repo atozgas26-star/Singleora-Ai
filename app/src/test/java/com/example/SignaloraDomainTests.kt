@@ -340,12 +340,13 @@ class SignaloraDomainTests {
 
         val evalTime = istEpoch(2026, Calendar.MAY, 12, 11, 30)
 
-        // 1. Without option chain -> returns DEMO MODE with null validatedSignal (no fabricated premiums)
-        val demoEval = AutomaticSignalEngine.evaluateIndexOption(bullSpotQuote, null, StrikeMoneyness.ATM, nowEpochMillis = evalTime)
-        assertEquals(OptionContractType.CE, demoEval.recommendedOptionType)
-        assertNull(demoEval.validatedSignal)
-        assertFalse(demoEval.isLiveContractValidated)
-        assertTrue(demoEval.rejectionOrDemoReason!!.contains("DEMO MODE"))
+        // 1. Without option chain -> blocks live signal with null validatedSignal (no fabricated premiums, no demo mode)
+        val noChainEval = AutomaticSignalEngine.evaluateIndexOption(bullSpotQuote, null, StrikeMoneyness.ATM, nowEpochMillis = evalTime)
+        assertEquals(OptionContractType.CE, noChainEval.recommendedOptionType)
+        assertNull(noChainEval.validatedSignal)
+        assertFalse(noChainEval.isLiveContractValidated)
+        assertTrue(noChainEval.rejectionOrDemoReason!!.contains("LIVE OPTION CHAIN REQUIRED"))
+        assertFalse(noChainEval.rejectionOrDemoReason.contains("DEMO MODE", ignoreCase = true))
 
         // 2. With illiquid spread option chain -> rejected by spread filter
         val illiquidChain = OptionChainSnapshot(

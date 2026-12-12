@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -8,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,17 +31,22 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -48,12 +60,14 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.analysis.TechnicalIndicatorEngine
 import com.example.domain.model.DataFreshness
+import com.example.domain.model.FeedConnectionStatus
 import com.example.domain.model.MarketStatus
 import com.example.domain.model.OhlcCandle
 import com.example.domain.model.SignalConfirmationStage
 import com.example.domain.model.SignalType
 import com.example.domain.model.TechnicalIndicators
 import com.example.domain.model.TradeActionType
+import com.example.domain.validation.InstitutionalFeedBadgeKind
 import com.example.ui.theme.HighlightCyan
 import com.example.ui.theme.LocalSignaloraColors
 import com.example.ui.theme.OptionsPurple
@@ -75,14 +89,24 @@ fun SignaloraTopHeader(
     val ext = LocalSignaloraColors.current
     Surface(
         color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 1.dp,
         modifier = modifier
             .fillMaxWidth()
-            .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+            .border(1.dp, ext.royalIndigo.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            ext.royalIndigo.copy(alpha = 0.12f),
+                            MaterialTheme.colorScheme.surface
+                        )
+                    )
+                )
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -90,20 +114,25 @@ fun SignaloraTopHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_signalora_icon_1796987029014),
-                    contentDescription = "Signalora AI Brand Icon",
+                Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp)),
-                    contentScale = ContentScale.Crop
-                )
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .border(1.dp, ext.royalIndigo.copy(alpha = 0.5f), RoundedCornerShape(11.dp))
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_signalora_icon_1796987029014),
+                        contentDescription = "Signalora AI Brand Icon",
+                        modifier = Modifier.size(38.dp),
+                        contentScale = ContentScale.Crop
+                    )
+                }
                 Spacer(Modifier.width(10.dp))
                 Column {
                     Text(
                         text = "SIGNALORA AI",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -112,6 +141,7 @@ fun SignaloraTopHeader(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = ext.electricBlue,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -165,11 +195,132 @@ fun SignaloraTopHeader(
                 ) {
                     Icon(
                         imageVector = Icons.Default.AccountCircle,
-                        contentDescription = "Trader Profile and Controls",
+                        contentDescription = "Settings and Trader Profile",
                         tint = ext.royalIndigo
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun InstitutionalStatusBadge(
+    kind: InstitutionalFeedBadgeKind,
+    customLabel: String? = null,
+    modifier: Modifier = Modifier
+) {
+    val ext = LocalSignaloraColors.current
+    val (targetBg, targetFg) = when (kind) {
+        InstitutionalFeedBadgeKind.LIVE -> ext.buyContainer to ext.buy
+        InstitutionalFeedBadgeKind.OFFLINE -> ext.holdContainer to ext.hold
+        InstitutionalFeedBadgeKind.INFO -> ext.royalIndigoContainer to ext.royalIndigo
+        InstitutionalFeedBadgeKind.ERROR -> ext.sellContainer to ext.sell
+        InstitutionalFeedBadgeKind.NOT_CONFIGURED -> ext.warningContainer to ext.warning
+    }
+    val bg by animateColorAsState(targetBg, label = "badge_bg")
+    val fg by animateColorAsState(targetFg, label = "badge_fg")
+    val pulseTransition = rememberInfiniteTransition(label = "live_pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.3f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "pulse_alpha"
+    )
+    val dotAlpha = if (kind == InstitutionalFeedBadgeKind.LIVE) pulseAlpha else 1f
+
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(50),
+        modifier = modifier.border(1.dp, fg.copy(alpha = 0.45f), RoundedCornerShape(50))
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .alpha(dotAlpha)
+                    .background(fg, CircleShape)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = customLabel ?: kind.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = fg,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+fun InstitutionalStatusBadge(
+    feedStatus: FeedConnectionStatus,
+    modifier: Modifier = Modifier
+) {
+    val kind = when (feedStatus) {
+        FeedConnectionStatus.LIVE -> InstitutionalFeedBadgeKind.LIVE
+        FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED -> InstitutionalFeedBadgeKind.NOT_CONFIGURED
+        FeedConnectionStatus.AUTHENTICATION_FAILED,
+        FeedConnectionStatus.SUBSCRIPTION_REQUIRED,
+        FeedConnectionStatus.STALE_OPTION_CHAIN -> InstitutionalFeedBadgeKind.ERROR
+        FeedConnectionStatus.FEED_DISCONNECTED,
+        FeedConnectionStatus.MARKET_CLOSED,
+        FeedConnectionStatus.DELAYED -> InstitutionalFeedBadgeKind.OFFLINE
+    }
+    InstitutionalStatusBadge(kind = kind, customLabel = kind.label, modifier = modifier)
+}
+
+@Composable
+fun InstitutionalSectionCard(
+    title: String,
+    subtitle: String? = null,
+    badge: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val ext = LocalSignaloraColors.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, ext.cardBorder, RoundedCornerShape(16.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ext.electricBlue,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (badge != null) {
+                    Spacer(Modifier.width(8.dp))
+                    badge()
+                }
+            }
+            content()
         }
     }
 }

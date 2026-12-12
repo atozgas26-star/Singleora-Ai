@@ -46,8 +46,7 @@ enum class FeedConnectionStatus(val label: String) {
     DATA_PROVIDER_NOT_CONFIGURED("NOT CONFIGURED"),
     SUBSCRIPTION_REQUIRED("SUBSCRIPTION REQUIRED"),
     AUTHENTICATION_FAILED("AUTHENTICATION FAILED"),
-    MARKET_CLOSED("MARKET CLOSED"),
-    DEMO_MODE("DEMO MODE")
+    MARKET_CLOSED("MARKET CLOSED")
 }
 
 enum class GrowwSubscriptionStage(val label: String) {
