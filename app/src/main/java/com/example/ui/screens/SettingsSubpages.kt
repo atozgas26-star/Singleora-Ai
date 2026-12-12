@@ -39,10 +39,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.firebase.AppCheckTokenStatus
 import com.example.domain.model.CapitalProtectionConfig
 import com.example.domain.model.GrowwSubscriptionStage
 import com.example.domain.model.RbacTier
@@ -612,31 +614,78 @@ private fun LanguageSubpage(viewModel: SignaloraViewModel, onBack: () -> Unit) {
 private fun SecurityPrivacySubpage(viewModel: SignaloraViewModel, onBack: () -> Unit) {
     val prefs by viewModel.localPreferences.collectAsStateWithLifecycle()
     val masked by viewModel.maskedCredentialSummary.collectAsStateWithLifecycle()
+    val appCheckReport by viewModel.appCheckDiagnostic.collectAsStateWithLifecycle()
+    val isCheckingAppCheck by viewModel.isCheckingAppCheck.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val ext = LocalSignaloraColors.current
     var confirmSensitive by remember(prefs.requireSessionLockOnSensitiveActions) { mutableStateOf(prefs.requireSessionLockOnSensitiveActions) }
     var maskSecrets by remember(prefs.maskSensitiveValuesInUi) { mutableStateOf(prefs.maskSensitiveValuesInUi) }
 
-    InstitutionalSectionCard(
-        title = "SECURITY, PRIVACY & CREDENTIAL MASKING",
-        badge = { InstitutionalStatusBadge(kind = InstitutionalFeedBadgeKind.LIVE, customLabel = "ZERO-TRUST") }
-    ) {
-        Text("API Credentials: $masked", style = SignaloraMonoSmall)
-        Text("Auto Broker Order Execution: PERMANENTLY DISABLED", style = SignaloraMonoSmall, color = ext.buy, fontWeight = FontWeight.Bold)
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Text("Mask Sensitive Tokens & IDs in UI", modifier = Modifier.weight(1f))
-            Switch(maskSecrets, { maskSecrets = it })
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        InstitutionalSectionCard(
+            title = "SECURITY, PRIVACY & CREDENTIAL MASKING",
+            badge = { InstitutionalStatusBadge(kind = InstitutionalFeedBadgeKind.LIVE, customLabel = "ZERO-TRUST") }
+        ) {
+            Text("API Credentials: $masked", style = SignaloraMonoSmall)
+            Text("Auto Broker Order Execution: PERMANENTLY DISABLED", style = SignaloraMonoSmall, color = ext.buy, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("Mask Sensitive Tokens & IDs in UI", modifier = Modifier.weight(1f))
+                Switch(maskSecrets, { maskSecrets = it })
+            }
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("Require Confirmation Before Critical Resets", modifier = Modifier.weight(1f))
+                Switch(confirmSensitive, { confirmSensitive = it })
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { viewModel.saveSecurityPrivacyPrefs(confirmSensitive, maskSecrets) },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
+                    modifier = Modifier.weight(1f)
+                ) { Text("Save Security") }
+                OutlinedButton(onClick = onBack) { Text("Cancel") }
+            }
         }
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Text("Require Confirmation Before Critical Resets", modifier = Modifier.weight(1f))
-            Switch(confirmSensitive, { confirmSensitive = it })
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(
-                onClick = { viewModel.saveSecurityPrivacyPrefs(confirmSensitive, maskSecrets) },
-                colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
-                modifier = Modifier.weight(1f)
-            ) { Text("Save Security") }
-            OutlinedButton(onClick = onBack) { Text("Cancel") }
+
+        InstitutionalSectionCard(
+            title = "FIREBASE APP CHECK & TOKEN SEPARATION",
+            subtitle = "Production attestation & strict separation of Auth ID, App Check, and Proxy tokens",
+            badge = {
+                val kind = when (appCheckReport?.tokenStatus) {
+                    AppCheckTokenStatus.VALID -> InstitutionalFeedBadgeKind.LIVE
+                    null -> InstitutionalFeedBadgeKind.INFO
+                    else -> InstitutionalFeedBadgeKind.ERROR
+                }
+                InstitutionalStatusBadge(kind = kind, customLabel = appCheckReport?.tokenStatus?.label ?: "VERIFY")
+            }
+        ) {
+            if (appCheckReport != null) {
+                val r = appCheckReport!!
+                Text("Firebase Project: ${r.firebaseProjectId}", style = SignaloraMonoSmall)
+                Text("Android Package: ${r.androidPackageId}", style = SignaloraMonoSmall)
+                Text("Provider Mode: ${r.providerModeLabel}", style = SignaloraMonoSmall)
+                Text("APK Signing SHA-256: ${r.signingCertSha256Prefix}", style = SignaloraMonoSmall)
+                Text("Auto-Refresh: ${if (r.autoRefreshEnabled) "ENABLED" else "DISABLED"} • Token Separation: ${if (r.tokenSeparationVerified) "VERIFIED" else "CHECK"}", style = SignaloraMonoSmall, color = ext.buy)
+                Text(r.diagnosticMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Text(
+                    text = "App Check initializes before Firebase Auth using reCAPTCHA Enterprise for external/GitHub APKs. Tap Verify to inspect token status (raw tokens are never shown).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { viewModel.refreshAppCheckDiagnostics(context, forceRefresh = false) },
+                    enabled = !isCheckingAppCheck,
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
+                    modifier = Modifier.weight(1f).testTag("settings_verify_appcheck_button")
+                ) { Text(if (isCheckingAppCheck) "Checking..." else "Verify Token") }
+                OutlinedButton(
+                    onClick = { viewModel.refreshAppCheckDiagnostics(context, forceRefresh = true) },
+                    enabled = !isCheckingAppCheck,
+                    modifier = Modifier.testTag("settings_force_refresh_appcheck_button")
+                ) { Text("Force Refresh") }
+            }
         }
     }
 }

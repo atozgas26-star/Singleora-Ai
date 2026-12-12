@@ -454,15 +454,35 @@ class SettingsAndUiUpgradeTest {
         }
         composeTestRule.waitForIdle()
 
-        // Home screen renders upgraded NIFTY 50 & BANKNIFTY spotlight cards and feed strip
-        composeTestRule.onNodeWithTag("home_feed_health_strip").assertIsDisplayed()
+        // Home screen renders upgraded NIFTY 50 & BANKNIFTY spotlight cards and Global Best Signal card
+        // without Backend HTTPS Proxy / Groww subscription clutter on the main dashboard.
         composeTestRule.onNodeWithTag("home_nifty50_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("home_banknifty_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_feed_health_strip").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("home_dashboard_list")
+            .performScrollToNode(hasTestTag("home_global_best_signal_card"))
+        composeTestRule.onNodeWithTag("home_global_best_signal_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_dashboard_list")
+            .performScrollToNode(hasTestTag("home_engine_equity_card"))
+        composeTestRule.onNodeWithTag("home_engine_equity_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_dashboard_list")
+            .performScrollToNode(hasTestTag("home_engine_stock_options_card"))
+        composeTestRule.onNodeWithTag("home_engine_stock_options_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_dashboard_list")
+            .performScrollToNode(hasTestTag("home_engine_index_options_card"))
+        composeTestRule.onNodeWithTag("home_engine_index_options_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_dashboard_list")
+            .performScrollToNode(hasTestTag("home_ai_assistant_card"))
+        composeTestRule.onNodeWithTag("home_ai_assistant_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_signal_history_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_owner_settings_card").assertIsDisplayed()
 
-        // Navigate into a nested child screen launched from Home (Live Feed Connection Dashboard)
-        composeTestRule.onNodeWithTag("home_feed_health_strip").performClick()
+        // Navigate into a nested child screen launched from Home (Scanner via Search icon)
+        composeTestRule.onNodeWithTag("home_dashboard_list")
+            .performScrollToNode(hasTestTag("header_search_button"))
+        composeTestRule.onNodeWithTag("header_search_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("LIVE FEED CONNECTION DASHBOARD").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("scanner_search_input").assertIsDisplayed()
 
         // Tapping Home in the bottom bar MUST pop back to Home cleanly (not stay stuck on child route)
         composeTestRule.onNodeWithTag("nav_home").performClick()

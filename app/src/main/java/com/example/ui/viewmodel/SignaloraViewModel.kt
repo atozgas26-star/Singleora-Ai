@@ -1,13 +1,16 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.firebase.AppCheckDiagnosticReport
 import com.example.data.firebase.SignaloraAiRepository
 import com.example.data.firebase.SignaloraRepository
 import com.example.data.firebase.StudioAspectRatio
 import com.example.data.firebase.StudioImageResolution
+import com.example.data.firebase.verifyAndRefreshAppCheckToken
 import com.example.data.local.LocalAppPreferences
 import com.example.data.local.PreferencesRepository
 import com.example.data.market.IndianMarketCatalog
@@ -16,6 +19,7 @@ import com.example.domain.analysis.AutomaticExitUpdate
 import com.example.domain.analysis.AutomaticSignalEngine
 import com.example.domain.analysis.BacktestAndValidationEngine
 import com.example.domain.analysis.FuturesAndOptionsIntelligenceEngine
+import com.example.domain.analysis.GlobalBestSignalReport
 import com.example.domain.analysis.LiveDataValidationEngine
 import com.example.domain.analysis.NewsEventShieldEngine
 import com.example.domain.analysis.OptionSignalExplainer
@@ -24,6 +28,7 @@ import com.example.domain.analysis.PerformanceReport
 import com.example.domain.analysis.SignalGeneratorEngine
 import com.example.domain.analysis.StrictEvidenceScoringEngine
 import com.example.domain.analysis.TechnicalIndicatorEngine
+import com.example.domain.analysis.ThreeSegmentGlobalSignalEngine
 import com.example.domain.model.AdminRoleDoc
 import com.example.domain.model.AlertItemDoc
 import com.example.domain.model.AuditLogDoc
@@ -474,6 +479,24 @@ class SignaloraViewModel(
 
     private val _nextBestTradeOpportunity = MutableStateFlow<NextBestTradeOpportunity?>(null)
     val nextBestTradeOpportunity: StateFlow<NextBestTradeOpportunity?> = _nextBestTradeOpportunity.asStateFlow()
+
+    private val _globalBestSignalReport = MutableStateFlow(
+        ThreeSegmentGlobalSignalEngine.evaluateGlobalBestSignal(
+            quotes = emptyList(),
+            optionChainsBySymbol = emptyMap(),
+            activeRecords = emptyList(),
+            eventShield = null,
+            enginePaused = false,
+            dailyRiskCapReached = false
+        )
+    )
+    val globalBestSignalReport: StateFlow<GlobalBestSignalReport> = _globalBestSignalReport.asStateFlow()
+
+    private val _appCheckDiagnostic = MutableStateFlow<AppCheckDiagnosticReport?>(null)
+    val appCheckDiagnostic: StateFlow<AppCheckDiagnosticReport?> = _appCheckDiagnostic.asStateFlow()
+
+    private val _isCheckingAppCheck = MutableStateFlow(false)
+    val isCheckingAppCheck: StateFlow<Boolean> = _isCheckingAppCheck.asStateFlow()
 
     private val _selectedOpportunityForReview = MutableStateFlow<NextBestTradeOpportunity?>(null)
     val selectedOpportunityForReview: StateFlow<NextBestTradeOpportunity?> = _selectedOpportunityForReview.asStateFlow()
@@ -1058,6 +1081,24 @@ class SignaloraViewModel(
                 nowEpochMillis = now
             )
         }
+
+        // 4. Three Independent AI Market Engines (Equity Stocks, Stock Options F&O, Index Options F&O)
+        //    + Central Global Best Signal AI Selector
+        _globalBestSignalReport.value = withContext(Dispatchers.Default) {
+            ThreeSegmentGlobalSignalEngine.evaluateGlobalBestSignal(
+                quotes = quotes,
+                optionChainsBySymbol = chainsMap,
+                activeRecords = currentRecords,
+                eventShield = shield,
+                enginePaused = cfg.signalEnginePaused || blockedByPrivateTesting,
+                dailyRiskCapReached = dailyRisk.isDailyCapReached || cpStatus.isRiskLocked,
+                minConfidenceThreshold = maxOf(cfg.minConfidenceThreshold.toInt(), prefs.aiSignalMinConfidence),
+                minRiskReward = cfg.minRiskReward,
+                requireRealTimeEquities = false,
+                nowEpochMillis = now
+            )
+        }
+
         if (exitUpdates.isNotEmpty()) {
             _autoExitAlerts.value = (exitUpdates + _autoExitAlerts.value).distinctBy { "${it.recordId}_${it.newStatus.name}" }.take(25)
         }
@@ -1914,6 +1955,21 @@ class SignaloraViewModel(
         return PerformanceAnalyticsEngine.computeReport(records, mode)
     }
 
+    // --- FIREBASE APP CHECK DIAGNOSTICS ---
+
+    fun refreshAppCheckDiagnostics(context: Context, forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            _isCheckingAppCheck.value = true
+            try {
+                val report = verifyAndRefreshAppCheckToken(context.applicationContext, forceRefresh = forceRefresh)
+                _appCheckDiagnostic.value = report
+                _feedbackMessage.value = "App Check (${report.tokenStatus.label}): ${report.providerModeLabel}"
+            } finally {
+                _isCheckingAppCheck.value = false
+            }
+        }
+    }
+
     // --- AI ASSISTANT ---
 
     fun sendAssistantMessage(prompt: String) {
@@ -1928,12 +1984,21 @@ class SignaloraViewModel(
         _aiChatError.value = null
         _aiChatLoading.value = true
 
+        val recordsSnapshot = (signalHistoryState.value as? UiState.Success)?.data.orEmpty()
+        val activeRecs = recordsSnapshot.filter { !it.statusEnum().isTerminal() }
+        val perfSnapshot = PerformanceAnalyticsEngine.computeReport(recordsSnapshot, null)
+
         viewModelScope.launch {
             try {
                 aiRepository.streamMarketAssistantReply(
                     userQuestion = trimmed,
-                    groundedQuotes = _marketQuotes.value.take(10),
-                    history = priorHistory
+                    groundedQuotes = _marketQuotes.value.take(15),
+                    history = priorHistory,
+                    globalReport = _globalBestSignalReport.value,
+                    optionChains = _allOptionChains.value,
+                    activeRecords = activeRecs,
+                    exitAlerts = _autoExitAlerts.value,
+                    performanceReport = perfSnapshot
                 ).collect { reply ->
                     val botMsg = ChatMessage(
                         id = "m_${System.currentTimeMillis()}_${uiEventSeq.incrementAndGet()}",

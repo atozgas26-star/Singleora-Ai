@@ -65,6 +65,9 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
+import com.example.data.firebase.buildAppCheckTroubleshootingMessage
+import com.example.data.firebase.isAppCheckTokenError
+import com.example.data.firebase.readApkSigningSha256Short
 import com.example.domain.time.IndianMarketClock
 import com.example.ui.theme.BuyGreen
 import com.example.ui.theme.CharcoalBg
@@ -78,6 +81,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import androidx.compose.runtime.withFrameNanos
@@ -108,6 +112,63 @@ private fun resolveDefaultWebClientId(context: Context): String? {
         context.getString(resId).takeIf { it.isNotBlank() }
     } catch (_: Exception) {
         null
+    }
+}
+
+/**
+ * Exchanges a Google ID token for a Firebase Auth session while strictly separating
+ * Firebase ID tokens from Firebase App Check tokens. If Firebase rejects due to an
+ * expired or stale App Check token, performs one secure force-refresh via FirebaseAppCheck
+ * and retries signInWithCredential without ever bypassing production enforcement.
+ */
+private suspend fun signInWithGoogleIdTokenResilient(
+    context: Context,
+    googleIdToken: String
+) {
+    val credential = GoogleAuthProvider.getCredential(googleIdToken, null)
+    // Pre-warm App Check token non-fatally so first sign-in on a cold APK launch has a fresh attestation token.
+    runCatching { FirebaseAppCheck.getInstance().getAppCheckToken(false).await() }
+    try {
+        Firebase.auth.signInWithCredential(credential).await()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        if (!isAppCheckTokenError(e)) throw e
+        Log.w("Auth", "Sign-in rejected with App Check error; forcing one secure App Check token refresh.")
+        val refreshAttempt = runCatching {
+            FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
+        }
+        if (refreshAttempt.isFailure) {
+            val app = runCatching { FirebaseApp.getInstance() }.getOrNull()
+            throw IllegalStateException(
+                buildAppCheckTroubleshootingMessage(
+                    projectId = app?.options?.projectId ?: "UNCONFIGURED",
+                    packageId = context.packageName,
+                    providerLabel = "reCAPTCHA Enterprise / App Check",
+                    shaShort = readApkSigningSha256Short(context),
+                    cause = refreshAttempt.exceptionOrNull()?.localizedMessage ?: e.localizedMessage
+                ),
+                e
+            )
+        }
+        try {
+            Firebase.auth.signInWithCredential(credential).await()
+        } catch (retryEx: Exception) {
+            if (isAppCheckTokenError(retryEx)) {
+                val app = runCatching { FirebaseApp.getInstance() }.getOrNull()
+                throw IllegalStateException(
+                    buildAppCheckTroubleshootingMessage(
+                        projectId = app?.options?.projectId ?: "UNCONFIGURED",
+                        packageId = context.packageName,
+                        providerLabel = "reCAPTCHA Enterprise / App Check",
+                        shaShort = readApkSigningSha256Short(context),
+                        cause = retryEx.localizedMessage
+                    ),
+                    retryEx
+                )
+            }
+            throw retryEx
+        }
     }
 }
 
@@ -148,7 +209,7 @@ fun attemptAutoSignIn(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                signInWithGoogleIdTokenResilient(context, token)
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
@@ -209,7 +270,7 @@ fun onGoogleSignInClicked(
 
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                signInWithGoogleIdTokenResilient(context, token)
                 onAuthSuccess()
             } else {
                 onAuthError("Unexpected credential type returned.")

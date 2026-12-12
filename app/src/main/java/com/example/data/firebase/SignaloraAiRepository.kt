@@ -2,7 +2,13 @@ package com.example.data.firebase
 
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.domain.analysis.AutomaticExitUpdate
+import com.example.domain.analysis.GlobalBestSignalReport
+import com.example.domain.analysis.PerformanceReport
+import com.example.domain.analysis.SegmentResearchDecision
 import com.example.domain.model.MarketQuote
+import com.example.domain.model.OptionChainSnapshot
+import com.example.domain.model.SignalRecordDoc
 import com.example.domain.model.TradingSignal
 import com.example.domain.time.IndianMarketClock
 import com.google.firebase.Firebase
@@ -43,8 +49,8 @@ enum class StudioAspectRatio(val label: String, val sdkRatio: AspectRatio) {
 }
 
 /**
- * Firebase AI Logic integration for Signalora AI Assistant, Signal Explainer,
- * and Visual Studio (gemini-nano-banana-2.1 with 1K/2K/4K resolution selector).
+ * Firebase AI Logic integration for SIGNALORA AI PERSONAL TRADING ASSISTANT,
+ * Signal Explainer, and Visual Studio (gemini-nano-banana-2.1).
  */
 class SignaloraAiRepository {
 
@@ -64,21 +70,141 @@ class SignaloraAiRepository {
             "resource exhausted", "resource_exhausted",
             "quota", "rate limit", "too many requests", "deadline exceeded"
         )
+
+        /**
+         * Builds the verified institutional context passed to the Personal AI Trading Assistant
+         * across all three independent market engines, Global Best Signal, option chains, active
+         * positions/invalidations, and historical performance.
+         */
+        fun buildGroundedAssistantContext(
+            groundedQuotes: List<MarketQuote>,
+            globalReport: GlobalBestSignalReport? = null,
+            optionChains: Map<String, OptionChainSnapshot> = emptyMap(),
+            activeRecords: List<SignalRecordDoc> = emptyList(),
+            exitAlerts: List<AutomaticExitUpdate> = emptyList(),
+            performanceReport: PerformanceReport? = null
+        ): String {
+            val nowIst = IndianMarketClock.formatIstClock()
+            val marketStatus = IndianMarketClock.getMarketStatus()
+            return buildString {
+                appendLine("Current IST Time: $nowIst | NSE/BSE Status: ${marketStatus.label}")
+                appendLine("Execution Policy: MANUAL EXECUTION ONLY (Research & signal generation only — no auto orders, no guaranteed profits).")
+                appendLine()
+
+                if (globalReport != null) {
+                    appendLine("=== GLOBAL BEST SIGNAL AI ===")
+                    appendLine("Winner: ${globalReport.globalBest.contractHeadline} | Engine: ${globalReport.globalBest.engine.label} | Qualified: ${globalReport.hasQualifiedGlobalTrade}")
+                    appendLine("Selection Rationale: ${globalReport.selectionRationale}")
+                    appendLine("Market Breadth: ${globalReport.marketBreadthSummary}")
+                    appendLine()
+                    appendLine("=== THREE INDEPENDENT ENGINE SNAPSHOTS ===")
+                    appendSegmentSummary("Engine A (Equity Stocks)", globalReport.equityBest)
+                    appendSegmentSummary("Engine B (Stock Options F&O)", globalReport.stockOptionsBest)
+                    appendSegmentSummary("Engine C (Index Options F&O)", globalReport.indexOptionsBest)
+                    if (globalReport.allIndexEvaluations.isNotEmpty()) {
+                        appendLine("6-Index Watch: " + globalReport.allIndexEvaluations.joinToString(" | ") { idx ->
+                            "${idx.displayName}: ${idx.decision.label} (${idx.marketDirection}, Conf ${idx.confidenceScore}%, ${idx.freshness.label})"
+                        })
+                    }
+                    if (globalReport.rejectedCandidates.isNotEmpty()) {
+                        appendLine("Rejected Candidates (Top 5):")
+                        globalReport.rejectedCandidates.take(5).forEach { r ->
+                            appendLine("- [${r.engine.shortLabel}] ${r.displayName} (${r.candidateDecision.label}, Conf ${r.confidenceScore}%): ${r.rejectionReason}")
+                        }
+                    }
+                    appendLine()
+                }
+
+                if (optionChains.isNotEmpty()) {
+                    appendLine("=== OPTION CHAIN SNAPSHOT (OI / ChgOI / Vol / IV / Greeks) ===")
+                    optionChains.entries.take(6).forEach { (sym, chain) ->
+                        val atm = chain.strikes.firstOrNull()
+                        appendLine(
+                            "- $sym (${chain.freshness.label}, Expiry=${chain.expiryDateIst}, Lot=${chain.contractLotSize ?: "UNVERIFIED"}, PCR=${chain.pcr ?: "N/A"}, VIX=${chain.indiaVix ?: "N/A"}): " +
+                                if (atm != null) {
+                                    "Sample Strike ${atm.strikePrice.toInt()} | CE LTP=${atm.callLtp ?: "N/A"} OI=${atm.callOi ?: "N/A"} ChgOI=${atm.callChangeOi ?: "N/A"} IV=${atm.callIv ?: "N/A"} Delta=${atm.callDelta ?: "N/A"} | PE LTP=${atm.putLtp ?: "N/A"} OI=${atm.putOi ?: "N/A"} ChgOI=${atm.putChangeOi ?: "N/A"} IV=${atm.putIv ?: "N/A"} Delta=${atm.putDelta ?: "N/A"}"
+                                } else {
+                                    chain.statusMessage
+                                }
+                        )
+                    }
+                    appendLine()
+                }
+
+                appendLine("=== ACTIVE SIGNALS & INVALIDATION MONITOR ===")
+                if (activeRecords.isEmpty()) {
+                    appendLine("- No open active signals currently tracked.")
+                } else {
+                    activeRecords.take(6).forEach { rec ->
+                        val label = if (rec.strikePrice != null && rec.optionType != "NONE") {
+                            "${rec.symbol} ${rec.strikePrice.toInt()} ${rec.optionType}"
+                        } else {
+                            rec.symbol
+                        }
+                        appendLine("- $label (${rec.signalType}, Status=${rec.status}): Entry ₹${rec.entryLow}-₹${rec.entryHigh}, SL ₹${rec.stopLoss}, T1 ₹${rec.target1}, T2 ₹${rec.target2}, Generated ${rec.generatedAtIst}")
+                    }
+                }
+                if (exitAlerts.isNotEmpty()) {
+                    appendLine("Recent EXIT / Invalidation Alerts:")
+                    exitAlerts.take(4).forEach { ex ->
+                        appendLine("- ${ex.symbol}: ${ex.newStatus.label} at ₹${ex.outcomePrice} — ${ex.exitReason} (${ex.timestampIst})")
+                    }
+                }
+                appendLine()
+
+                if (performanceReport != null) {
+                    appendLine("=== SIGNAL HISTORY & PERFORMANCE ANALYTICS ===")
+                    appendLine("Total Signals=${performanceReport.totalSignals}, Active=${performanceReport.activeSignals}, TargetsHit=${performanceReport.targetAchievedCount}, StopLossHit=${performanceReport.stopLossHitCount}, WinRate=${"%.1f".format(performanceReport.winRatePercent)}%, AvgRR=${"%.2f".format(performanceReport.averageRiskReward)}")
+                    appendLine()
+                }
+
+                appendLine("=== VERIFIED MARKET QUOTES ===")
+                if (groundedQuotes.isEmpty()) {
+                    appendLine("- No live market quotes loaded yet.")
+                } else {
+                    for (q in groundedQuotes) {
+                        appendLine(
+                            "- ${q.instrument.symbol} (${q.instrument.exchange.name}, ${q.instrument.segment.displayName}): " +
+                                "LTP=${q.lastPrice ?: "UNAVAILABLE"}, Chg%=${q.changePercent ?: "N/A"}, " +
+                                "Open=${q.open ?: "N/A"}, High=${q.high ?: "N/A"}, Low=${q.low ?: "N/A"}, " +
+                                "PrevClose=${q.previousClose ?: "N/A"}, Vol=${q.volume ?: "N/A"}, " +
+                                "Freshness=${q.freshness.label}, ExchangeTimeIST=${q.exchangeTimestampIst}"
+                        )
+                    }
+                }
+            }
+        }
+
+        private fun StringBuilder.appendSegmentSummary(label: String, d: SegmentResearchDecision) {
+            appendLine(
+                "- $label -> ${d.decision.label} | ${d.displayName} (${d.exchange.name}) | Dir=${d.marketDirection} | Conf=${d.confidenceScore}% | " +
+                    "Entry=${d.entryPrice ?: "N/A"} | SL=${d.stopLoss ?: "N/A"} | T1=${d.target1 ?: "N/A"} | T2=${d.target2 ?: "N/A"} | " +
+                    "R:R=${d.riskReward ?: "N/A"} | Lot=${d.lotSize ?: "N/A"} | Expiry=${d.expiryDateIst ?: "N/A"} | " +
+                    "Freshness=${d.freshness.label} | ValidUntil=${d.signalValidityIst} | Reason=${d.reasoning}"
+            )
+        }
     }
 
     private val assistantSystemInstruction: Content by lazy {
         content {
             text(
                 """
-                You are SIGNALORA AI ASSISTANT, an analytical assistant for Indian stock markets (NSE & BSE) operating strictly in IST (Asia/Kolkata).
-                Rules you MUST obey:
-                1. Ground every numeric price, change %, RSI, MACD, EMA, VWAP, Supertrend, and timestamp ONLY in the verified context provided in the prompt.
-                2. Clearly separate your output into three short sections:
-                   - Verified Market Facts & Timestamps
-                   - Calculated Technical Values
-                   - AI Interpretation & Risk Notes
-                3. If live data for a requested symbol or F&O chain is marked UNAVAILABLE in the context, state explicitly that live data is unavailable—NEVER invent or guess market prices.
-                4. Never promise guaranteed profits, never give personalized SEBI-restricted buy/sell promises, and always affirm that Signalora AI is Signals-Only with zero automatic broker execution.
+                You are SIGNALORA AI PERSONAL TRADING ASSISTANT, an institutional market research assistant for Indian equities and derivatives (NSE & BSE) operating strictly in IST (Asia/Kolkata).
+                You understand all three independent SIGNALORA engines:
+                1. Engine A: Equity Stocks (NSE & BSE) — BUY / SELL / NO TRADE
+                2. Engine B: Stock Options F&O (eligible NSE/BSE stock derivatives) — BUY CE / BUY PE / NO TRADE
+                3. Engine C: Index Options F&O (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX, BANKEX) — BUY CE / BUY PE / NO TRADE
+                Plus the central Global Best Signal AI selector, AI Risk Guardian, active signal invalidation monitor, and signal history analytics.
+
+                Mandatory rules:
+                1. Ground EVERY price, OI, Change in OI, Volume, IV, Greeks, entry, stop loss, target, timestamp, and win rate ONLY in the verified context supplied in the prompt.
+                2. Explain BUY, SELL, BUY CE, BUY PE, and NO TRADE decisions transparently—including why Global Best Signal won over rejected candidates and any active signal invalidations or risk warnings.
+                3. NEVER invent live market prices, option premiums, OI, IV, Greeks, or lot sizes, and NEVER claim delayed or offline data is real-time. If data is UNAVAILABLE or DELAYED, state that clearly.
+                4. Organize answers concisely under:
+                   - Market Intelligence & Freshness
+                   - Segment & Option-Chain Breakdown (OI / IV / Greeks / Levels)
+                   - Risk Warnings & Manual Action Notes
+                5. Never promise guaranteed profits, zero losses, or guaranteed accuracy. Affirm manual execution only—Owner remains responsible for every trade.
                 """.trimIndent()
             )
         }
@@ -132,33 +258,27 @@ class SignaloraAiRepository {
     fun streamMarketAssistantReply(
         userQuestion: String,
         groundedQuotes: List<MarketQuote>,
-        history: List<Pair<String, String>>
+        history: List<Pair<String, String>>,
+        globalReport: GlobalBestSignalReport? = null,
+        optionChains: Map<String, OptionChainSnapshot> = emptyMap(),
+        activeRecords: List<SignalRecordDoc> = emptyList(),
+        exitAlerts: List<AutomaticExitUpdate> = emptyList(),
+        performanceReport: PerformanceReport? = null
     ): Flow<String> = flow {
-        val nowIst = IndianMarketClock.formatIstClock()
-        val marketStatus = IndianMarketClock.getMarketStatus()
-        val contextSummary = buildString {
-            appendLine("Current IST Time: $nowIst | NSE/BSE Equity Status: ${marketStatus.label}")
-            appendLine("Verified Market Snapshot Context:")
-            if (groundedQuotes.isEmpty()) {
-                appendLine("- No live market quotes loaded yet.")
-            } else {
-                for (q in groundedQuotes) {
-                    appendLine(
-                        "- ${q.instrument.symbol} (${q.instrument.exchange.name}, ${q.instrument.segment.displayName}): " +
-                            "LTP=${q.lastPrice ?: "UNAVAILABLE"}, Chg%=${q.changePercent ?: "N/A"}, " +
-                            "Open=${q.open ?: "N/A"}, High=${q.high ?: "N/A"}, Low=${q.low ?: "N/A"}, " +
-                            "PrevClose=${q.previousClose ?: "N/A"}, Vol=${q.volume ?: "N/A"}, " +
-                            "Freshness=${q.freshness.label}, ExchangeTimeIST=${q.exchangeTimestampIst}"
-                    )
-                }
-            }
-        }
+        val contextSummary = buildGroundedAssistantContext(
+            groundedQuotes = groundedQuotes,
+            globalReport = globalReport,
+            optionChains = optionChains,
+            activeRecords = activeRecords,
+            exitAlerts = exitAlerts,
+            performanceReport = performanceReport
+        )
 
         val chatHistory = history.map { (role, msg) ->
             content(role) { text(msg) }
         }
 
-        val fullPrompt = "$contextSummary\nUser Question: $userQuestion"
+        val fullPrompt = "$contextSummary\nOwner Question: $userQuestion"
 
         val finalChunks = mutableListOf<String>()
         runWithFallback { model ->

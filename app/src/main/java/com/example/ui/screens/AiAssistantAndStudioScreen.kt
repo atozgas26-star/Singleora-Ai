@@ -99,16 +99,19 @@ private fun AiAssistantTab(viewModel: SignaloraViewModel) {
     val messages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val isLoading by viewModel.aiChatLoading.collectAsStateWithLifecycle()
     val errorMsg by viewModel.aiChatError.collectAsStateWithLifecycle()
+    val globalReport by viewModel.globalBestSignalReport.collectAsStateWithLifecycle()
+    val exitAlerts by viewModel.autoExitAlerts.collectAsStateWithLifecycle()
     var inputText by remember { mutableStateOf("") }
     val ext = LocalSignaloraColors.current
 
     val quickPrompts = listOf(
-        "What is today's NIFTY trend?",
-        "Analyze BANK NIFTY",
-        "Which stocks have strong momentum?",
-        "Explain RSI and MACD",
-        "Compare RELIANCE and TCS",
-        "Explain the options chain"
+        "Explain Global Best Signal vs rejected setups",
+        "Why is NO TRADE or BUY active right now?",
+        "Analyze NIFTY, BANKNIFTY & SENSEX direction",
+        "Explain option chain OI, Change in OI, IV & Greeks",
+        "Review Stock Options F&O & Equity Stocks candidates",
+        "Check active signal invalidations & risk warnings",
+        "Summarize my signal history & win-rate analytics"
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -118,24 +121,69 @@ private fun AiAssistantTab(viewModel: SignaloraViewModel) {
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
-                        .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
-                        .padding(12.dp)
+                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
+                        .border(1.dp, ext.royalIndigo.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .padding(14.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_ai_assistant_orb_1796987031897),
-                        contentDescription = "Signalora AI Assistant Orb",
-                        modifier = Modifier.size(40.dp).clip(CircleShape),
-                        contentScale = ContentScale.Crop
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text("SIGNALORA AI ASSISTANT", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text("Grounded in verified IST quotes & TA values • No guaranteed profits", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_ai_assistant_orb_1796987031897),
+                            contentDescription = "Signalora Personal AI Trading Assistant",
+                            modifier = Modifier.size(44.dp).clip(CircleShape),
+                            contentScale = ContentScale.Crop
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "SIGNALORA PERSONAL AI ASSISTANT",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "Equity Stocks • Stock Options F&O • Index Options F&O • Manual Execution Only",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Surface(
+                        color = ext.royalIndigoContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = "Global Best: ${globalReport.globalBest.contractHeadline} (${globalReport.globalBest.freshness.label})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = ext.electricBlue
+                            )
+                            Text(
+                                text = "${globalReport.marketBreadthSummary} • ${globalReport.rejectedCandidates.size} rejected candidates tracked",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (exitAlerts.isNotEmpty()) {
+                        val latest = exitAlerts.first()
+                        Surface(
+                            color = ext.sellContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Invalidation / EXIT Alert: ${latest.symbol} (${latest.newStatus.label}) — ${latest.exitReason}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.sell,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
                     }
                 }
             }

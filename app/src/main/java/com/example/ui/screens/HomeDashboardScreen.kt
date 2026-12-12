@@ -146,21 +146,10 @@ fun HomeDashboardScreen(
     val marketStatus by viewModel.marketStatus.collectAsStateWithLifecycle()
     val quotes by viewModel.marketQuotes.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshingMarket.collectAsStateWithLifecycle()
-    val autoSignals by viewModel.autoStockSignals.collectAsStateWithLifecycle()
-    val autoScanOutcome by viewModel.autoScanOutcome.collectAsStateWithLifecycle()
-    val optionEvals by viewModel.indexOptionEvaluations.collectAsStateWithLifecycle()
-    val lastAutoScanIst by viewModel.lastAutoScanIst.collectAsStateWithLifecycle()
-    val systemConfig by viewModel.systemConfig.collectAsStateWithLifecycle()
-    val telemetry by viewModel.providerTelemetry.collectAsStateWithLifecycle()
+    val globalBestReport by viewModel.globalBestSignalReport.collectAsStateWithLifecycle()
     val watchlistsState by viewModel.watchlistsState.collectAsStateWithLifecycle()
     val alerts by viewModel.alerts.collectAsStateWithLifecycle()
-    val nextBestOption by viewModel.nextBestOptionInsight.collectAsStateWithLifecycle()
     val nextBestTradeOpportunity by viewModel.nextBestTradeOpportunity.collectAsStateWithLifecycle()
-    val capitalProtection by viewModel.capitalProtectionStatus.collectAsStateWithLifecycle()
-    val feedConnection by viewModel.feedConnectionState.collectAsStateWithLifecycle()
-    val dailyRisk by viewModel.dailyRiskStatus.collectAsStateWithLifecycle()
-    val eventShield by viewModel.eventShieldStatus.collectAsStateWithLifecycle()
-    val isOwnerVerified by viewModel.isOwnerVerified.collectAsStateWithLifecycle()
     val autoExits by viewModel.autoExitAlerts.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
 
@@ -214,10 +203,10 @@ fun HomeDashboardScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Official Brand Top Header
+            // 1. Official SIGNALORA AI Brand Top Header
             item(key = "header") {
                 SignaloraTopHeader(
-                    subtitle = "ADVANCED MARKET INTELLIGENCE",
+                    subtitle = "INSTITUTIONAL AI TRADING RESEARCH",
                     unreadAlerts = unreadAlerts,
                     onRefresh = { viewModel.refreshMarketData() },
                     onSearch = onNavigateSearch,
@@ -238,23 +227,17 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // 2. Market Session Clock & Interactive Live Feed Telemetry Pill
-            item(key = "clock_and_feed") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IstClockBanner(istClock = istClock, marketStatus = marketStatus)
-                    ConnectionHealthMiniStrip(
-                        feedState = feedConnection,
-                        onClick = onNavigateConnectionDashboard
-                    )
-                }
+            // 2. Live Market Status & IST Clock (Clean — no proxy/subscription/auth clutter)
+            item(key = "live_market_status") {
+                IstClockBanner(istClock = istClock, marketStatus = marketStatus)
             }
 
-            // 3. Institutional Index Spotlight: NIFTY 50 & BANKNIFTY + Secondary Benchmark Strip
+            // 3. Institutional Index Spotlight: NIFTY 50 & BANKNIFTY + Secondary Indices
             item(key = "indices_spotlight") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeaderRow(
                         title = "INDIAN MARKET BENCHMARKS",
-                        actionLabel = "All Charts",
+                        actionLabel = "Charts",
                         onAction = { onOpenSymbol("NIFTY50") }
                     )
                     Row(
@@ -289,77 +272,68 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // 4. Primary Decision Hero Card: NEXT BEST OPPORTUNITY
-            item(key = "next_best_hero") {
-                NextBestOpportunityHeroCard(
-                    opportunity = nextBestTradeOpportunity,
-                    fallbackInsight = nextBestOption,
-                    fallbackOutcome = autoScanOutcome,
-                    fallbackSignal = autoSignals.firstOrNull(),
+            // 4. Central GLOBAL BEST SIGNAL AI (1 Strongest Qualified Setup Across All 3 Engines)
+            item(key = "global_best_signal") {
+                GlobalBestSignalHeroCard(
+                    report = globalBestReport,
+                    matchedOpportunity = nextBestTradeOpportunity,
                     activeExitAlerts = autoExits,
-                    onReviewTrade = { opp -> onOpenTradeReview(opp) },
-                    onOpenResearch = onNavigateResearch,
-                    onOpenConnectionDashboard = onNavigateConnectionDashboard,
-                    onInspectSymbol = onOpenSymbol
+                    onInspectSymbol = onOpenSymbol,
+                    onAskAiAssistant = onNavigateAiAssistant,
+                    onReviewTrade = onOpenTradeReview,
+                    onViewHistory = onNavigateHistory
                 )
             }
 
-            // 5. Institutional Quick Access Workspace (2x4 Tiles + AI Research Spotlight)
-            item(key = "quick_workspace") {
+            // 5. Three Independent AI Market Engines (Equity Stocks, Stock Options F&O, Index Options F&O)
+            item(key = "three_engines_header") {
+                SectionHeaderRow(
+                    title = "THREE INDEPENDENT AI ENGINES",
+                    actionLabel = "Analytics",
+                    onAction = onNavigateResearch
+                )
+            }
+
+            item(key = "engine_equity_stocks") {
+                EquityStocksEngineCard(
+                    decision = globalBestReport.equityBest,
+                    onInspectSymbol = onOpenSymbol,
+                    onOpenScanner = onNavigateScanner
+                )
+            }
+
+            item(key = "engine_stock_options") {
+                StockOptionsEngineCard(
+                    decision = globalBestReport.stockOptionsBest,
+                    onOpenStockOptions = onNavigateOptionsFor
+                )
+            }
+
+            item(key = "engine_index_options") {
+                IndexOptionsEngineCard(
+                    bestDecision = globalBestReport.indexOptionsBest,
+                    allIndices = globalBestReport.allIndexEvaluations,
+                    onOpenIndexOptions = onNavigateOptionsFor
+                )
+            }
+
+            // 6. Direct Institutional Navigation: AI Assistant, Signal History, Owner Settings
+            item(key = "institutional_portals") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionHeaderRow(
-                        title = "QUICK ACCESS WORKSPACE",
-                        actionLabel = "Scanner",
-                        onAction = onNavigateScanner
+                        title = "AI WORKSPACE & HISTORY",
+                        actionLabel = "Watchlist",
+                        onAction = onNavigateWatchlist
                     )
-                    QuickAccessWorkspaceCard(
-                        onMarketAnalysis = { onOpenSymbol("NIFTY50") },
-                        onOptionChain = onNavigateOptions,
-                        onStockOptions = { onNavigateOptionsFor("NIFTY50") },
-                        onFuturesAnalysis = { onNavigateOptionsFor("BANKNIFTY") },
-                        onEquityScanner = onNavigateScanner,
-                        onPortfolioTracker = onNavigatePortfolio,
-                        onHistoryBacktest = onNavigateResearch,
-                        onRiskFeedHealth = onNavigateConnectionDashboard,
-                        onAiAssistant = onNavigateAiAssistant,
-                        onVisualStudio = onNavigateVisualStudio
+                    InstitutionalNavigationCards(
+                        onOpenAiAssistant = onNavigateAiAssistant,
+                        onOpenSignalHistory = onNavigateHistory,
+                        onOpenOwnerSettings = onNavigateProfile
                     )
                 }
             }
 
-            // 6. Capital Protection Guardian Panel
-            item(key = "capital_guardian") {
-                CapitalProtectionHomePanel(
-                    protection = capitalProtection,
-                    dailyRisk = dailyRisk,
-                    onToggleEmergencyStop = { viewModel.toggleEmergencyStop() },
-                    onOpenGuardianSettings = onNavigateCapitalGuardian,
-                    onViewHistory = onNavigateHistory
-                )
-            }
-
-            // 7. Market Overview & Smart Auto Scan Telemetry
-            item(key = "market_overview") {
-                MarketOverviewCompactCard(
-                    niftyQuote = niftyQuote,
-                    autoScanOutcome = autoScanOutcome,
-                    eventShield = eventShield,
-                    dailyRisk = dailyRisk,
-                    lastScanIst = lastAutoScanIst,
-                    isEnginePaused = systemConfig.signalEnginePaused,
-                    isPrivateTestingBlocked = systemConfig.privateOwnerTestingMode && !isOwnerVerified,
-                    isLicensedFeed = feedConnection.connectionStatus == FeedConnectionStatus.LIVE ||
-                        (telemetry.providerMode == "LICENSED_PROXY" && telemetry.endpointConfigured),
-                    isLegalReady = systemConfig.legalComplianceVerified &&
-                        systemConfig.sebiApprovalActive &&
-                        systemConfig.privacyPolicyReviewed &&
-                        systemConfig.termsReviewed &&
-                        systemConfig.securityTested,
-                    onViewHistory = onNavigateHistory
-                )
-            }
-
-            // 8. Watchlist Preview
+            // 7. Watchlist Preview
             item(key = "watchlist_preview") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionHeaderRow(
@@ -376,12 +350,12 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // 9. Top Gainers, Top Losers & Most Active Stocks
+            // 8. Market Movers (NSE / BSE)
             item(key = "market_movers") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionHeaderRow(
                         title = "MARKET MOVERS (NSE / BSE)",
-                        actionLabel = "Full Scanner",
+                        actionLabel = "Scanner",
                         onAction = onNavigateScanner
                     )
                     MarketMoversCard(
@@ -395,39 +369,14 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // 10. Option Chain 6-Index Shortcuts
-            item(key = "option_chain_shortcuts") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionHeaderRow(
-                        title = "OPTION CHAIN SHORTCUTS (6 INDICES)",
-                        actionLabel = "Option Chain",
-                        onAction = onNavigateOptions
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val evalMap = optionEvals.associateBy { it.indexSymbol }
-                        items(IndianMarketCatalog.optionIndices, key = { it }) { idxSym ->
-                            OptionChainShortcutCard(
-                                indexSymbol = idxSym,
-                                eval = evalMap[idxSym],
-                                connectionStatus = feedConnection.connectionStatus,
-                                onClick = { onNavigateOptionsFor(idxSym) }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 11. Event Shield & Decision-Support Notice
-            item(key = "event_shield_footer") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    EventShieldCompactCard(eventShield = eventShield)
-                    Text(
-                        text = "Private Decision-Support Platform • Market research & manual review only — zero automated order execution, zero guaranteed profits.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp)
-                    )
-                }
+            // 9. Manual Execution Only Footer
+            item(key = "manual_execution_footer") {
+                Text(
+                    text = "SIGNALORA AI • Research & signal generation only — manual execution only, zero automated broker orders, zero guaranteed profits.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 2.dp, vertical = 6.dp)
+                )
             }
         }
     }
