@@ -70,6 +70,7 @@ interface MarketDataProvider {
     suspend fun runGrowwDiagnostic(action: String): GrowwDiagnosticResult =
         GrowwDiagnosticResult(ok = false, code = "UNSUPPORTED", message = "Diagnostics not supported by this provider")
     fun getCachedInstrumentMaster(): List<GrowwInstrumentRecord> = emptyList()
+    fun getInstrumentMasterBreakdown(): InstrumentMasterBreakdown = GrowwInstrumentMaster.summarize(getCachedInstrumentMaster())
     fun getReconnectAttemptCount(): Int = 0
     suspend fun reconnectFeed() {}
 }
@@ -101,8 +102,11 @@ class HybridIndianMarketDataProvider(
     private val rateLimitCooldownUntilMs = AtomicLong(0L)
     private val rateLimitRemainingRef = AtomicReference<String?>(null)
     private val lastErrorRef = AtomicReference<String?>(null)
-    private val lastUpdatedIstRef = AtomicReference<String>("Not fetched yet")
+    private val lastUpdatedIstRef = AtomicReference<String>("No market data received yet")
+    private val lastDiagnosticIstRef = AtomicReference<String>("Not checked yet")
+    private val proxyReachableRef = AtomicReference<Boolean?>(null)
     private val instrumentMasterCache = AtomicReference<List<GrowwInstrumentRecord>>(emptyList())
+    private val instrumentBreakdownRef = AtomicReference(InstrumentMasterBreakdown())
 
     override fun updateProviderConfig(mode: String, baseUrl: String) {
         providerMode = mode
@@ -115,6 +119,8 @@ class HybridIndianMarketDataProvider(
     }
 
     override fun getCachedInstrumentMaster(): List<GrowwInstrumentRecord> = instrumentMasterCache.get()
+
+    override fun getInstrumentMasterBreakdown(): InstrumentMasterBreakdown = instrumentBreakdownRef.get()
 
     override fun getReconnectAttemptCount(): Int = reconnectAttempts.get()
 
@@ -800,11 +806,12 @@ class HybridIndianMarketDataProvider(
             runCatching {
                 if (licensedProxyBaseUrl.startsWith("https://")) {
                     val req = Request.Builder()
-                        .url("$licensedProxyBaseUrl/api/v1/instruments?refresh=true")
+                        .url("$licensedProxyBaseUrl/api/v1/instruments?refresh=true&full=true")
                         .applyLicensedHeaders()
                         .get()
                         .build()
                     httpClient.newCall(req).execute().use { resp ->
+                        proxyReachableRef.set(resp.code < 500)
                         if (resp.isSuccessful) {
                             val body = resp.body?.string().orEmpty()
                             val json = JSONObject(body)
@@ -834,6 +841,20 @@ class HybridIndianMarketDataProvider(
                             }
                             if (list.isNotEmpty()) {
                                 instrumentMasterCache.set(list)
+                                val bJson = json.optJSONObject("breakdown")
+                                val breakdown = if (bJson != null) {
+                                    InstrumentMasterBreakdown(
+                                        total = bJson.optInt("total", list.size),
+                                        nseCount = bJson.optInt("nseCount", 0),
+                                        bseCount = bJson.optInt("bseCount", 0),
+                                        cashCount = bJson.optInt("cashCount", 0),
+                                        fnoCount = bJson.optInt("fnoCount", 0),
+                                        indicesCount = bJson.optInt("indicesCount", bJson.optInt("indexCount", 0))
+                                    )
+                                } else {
+                                    GrowwInstrumentMaster.summarize(list)
+                                }
+                                instrumentBreakdownRef.set(breakdown)
                                 return@runCatching list
                             }
                         }
@@ -850,6 +871,7 @@ class HybridIndianMarketDataProvider(
                     val csv = resp.body?.string().orEmpty()
                     val parsed = GrowwInstrumentMaster.parseCsv(csv)
                     instrumentMasterCache.set(parsed)
+                    instrumentBreakdownRef.set(GrowwInstrumentMaster.summarize(parsed))
                     parsed
                 }
             }
@@ -858,6 +880,7 @@ class HybridIndianMarketDataProvider(
     override suspend fun runGrowwDiagnostic(action: String): GrowwDiagnosticResult =
         withContext(Dispatchers.IO) {
             if (!licensedProxyBaseUrl.startsWith("https://")) {
+                proxyReachableRef.set(null)
                 return@withContext GrowwDiagnosticResult(
                     ok = false,
                     code = "NOT_CONFIGURED",
@@ -871,6 +894,7 @@ class HybridIndianMarketDataProvider(
                 else -> "$licensedProxyBaseUrl/api/v1/health" to false
             }
             val start = System.currentTimeMillis()
+            val diagIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
             try {
                 val builder = Request.Builder().url(endpoint).applyLicensedHeaders()
                 val req = if (isPost) {
@@ -880,6 +904,8 @@ class HybridIndianMarketDataProvider(
                 }
                 httpClient.newCall(req).execute().use { resp ->
                     lastLatencyMs.set(System.currentTimeMillis() - start)
+                    lastDiagnosticIstRef.set(diagIst)
+                    proxyReachableRef.set(resp.code < 500)
                     val body = resp.body?.string().orEmpty()
                     val json = runCatching { JSONObject(body) }.getOrNull() ?: JSONObject()
                     val code = json.optString("code", if (resp.isSuccessful) "CONNECTED" else "HTTP_${resp.code}")
@@ -890,7 +916,6 @@ class HybridIndianMarketDataProvider(
                         lastErrorRef.set("SUBSCRIPTION_REQUIRED: $message")
                     } else if (resp.isSuccessful) {
                         lastErrorRef.set(null)
-                        lastUpdatedIstRef.set(IndianMarketClock.formatIstShort(System.currentTimeMillis()))
                     }
                     GrowwDiagnosticResult(
                         ok = json.optBoolean("ok", resp.isSuccessful),
@@ -904,6 +929,8 @@ class HybridIndianMarketDataProvider(
                     )
                 }
             } catch (e: Exception) {
+                lastDiagnosticIstRef.set(diagIst)
+                proxyReachableRef.set(false)
                 lastErrorRef.set("Diagnostic error: ${e.message}")
                 GrowwDiagnosticResult(
                     ok = false,
@@ -977,7 +1004,11 @@ class HybridIndianMarketDataProvider(
                 failed < total -> "Connected (${total - failed}/$total OK)"
                 else -> "DISCONNECTED"
             },
-            lastError = lastErrorRef.get()
+            lastError = lastErrorRef.get(),
+            lastDiagnosticIst = lastDiagnosticIstRef.get(),
+            proxyReachable = proxyReachableRef.get(),
+            websocketAvailable = false,
+            transportModeLabel = "NOT AVAILABLE — REST Polling Only"
         )
     }
 

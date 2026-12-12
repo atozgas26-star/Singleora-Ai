@@ -520,3 +520,154 @@ test("Error logs are immutable and strictly readable only by Super Admin owner, 
     superAdminDb.collection("error_logs").where("severity", "in", ["ERROR", "WARNING", "CRITICAL"]).get()
   );
 });
+
+test("4-Role RBAC isolation: Owner mixed-case self-repair, Admin engine-only updates, and Staff strictly read-only", async () => {
+  const mixedCaseOwnerDb = testEnv.authenticatedContext(SUPER_ADMIN_UID, {
+    email: "AtoZGas26@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const STAFF_UID = "staff_uid_3";
+  const staffDb = testEnv.authenticatedContext(STAFF_UID, {
+    email: "staff@example.com",
+    email_verified: true,
+  }).firestore();
+  const adminDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+
+  // Seed legacy owner profile with wrong role FREE_USER, verify owner can self-repair via mixed-case verified email
+  await assertSucceeds(
+    mixedCaseOwnerDb.collection("users").doc(SUPER_ADMIN_UID).set({
+      userId: SUPER_ADMIN_UID,
+      displayName: "Owner",
+      email: "old@example.com",
+      role: "FREE_USER",
+      subscriptionTier: "FREE",
+      subscriptionStatus: "INACTIVE",
+      sebiRiskAcknowledged: false,
+      notificationsEnabled: true,
+      preferredTheme: "DARK",
+      createdAt: pastDate(5000),
+      updatedAt: pastDate(5000),
+    })
+  );
+  await assertSucceeds(
+    mixedCaseOwnerDb.collection("users").doc(SUPER_ADMIN_UID).update({
+      email: "atozgas26@gmail.com",
+      role: "SUPER_ADMIN",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Owner seeds global config with GROWW_API_PROXY and assigns ADMIN + STAFF roles
+  await assertSucceeds(
+    mixedCaseOwnerDb.collection("system_config").doc("global").set({
+      configType: "GLOBAL",
+      providerMode: "GROWW_API_PROXY",
+      providerBaseUrl: "https://proxy.example.com",
+      refreshIntervalSec: 30,
+      minConfidenceThreshold: 65,
+      minRiskReward: 1.5,
+      monthlyPriceInr: 0,
+      yearlyPriceInr: 0,
+      premiumPriceInr: 0,
+      sebiApprovalActive: false,
+      signalEnginePaused: false,
+      autoScanEnabled: true,
+      eventShieldForcePause: false,
+      currencySessionHours: "09:00-17:00 IST",
+      commoditySessionHours: "09:00-23:30 IST",
+      updatedByUid: SUPER_ADMIN_UID,
+      createdAt: pastDate(4000),
+      updatedAt: pastDate(4000),
+    })
+  );
+  await assertSucceeds(
+    mixedCaseOwnerDb.collection("admins").doc(BOB_UID).set({
+      uid: BOB_UID,
+      email: "bob@example.com",
+      displayName: "Bob Admin",
+      role: "ADMIN",
+      status: "ACTIVE",
+      permissions: ["VIEW_STATS", "MONITOR_SIGNALS", "RUN_DIAGNOSTICS", "PAUSE_ENGINE"],
+      assignedByUid: SUPER_ADMIN_UID,
+      createdAt: pastDate(4000),
+      updatedAt: pastDate(4000),
+    })
+  );
+  await assertSucceeds(
+    mixedCaseOwnerDb.collection("admins").doc(STAFF_UID).set({
+      uid: STAFF_UID,
+      email: "staff@example.com",
+      displayName: "Sam Staff",
+      role: "STAFF",
+      status: "ACTIVE",
+      permissions: ["VIEW_STATS", "MONITOR_SIGNALS"],
+      assignedByUid: SUPER_ADMIN_UID,
+      createdAt: pastDate(4000),
+      updatedAt: pastDate(4000),
+    })
+  );
+
+  // ADMIN & STAFF can read their own admins/{uid} doc, but neither can list admins or mutate roles
+  await assertSucceeds(adminDb.collection("admins").doc(BOB_UID).get());
+  await assertSucceeds(staffDb.collection("admins").doc(STAFF_UID).get());
+  await assertFails(adminDb.collection("admins").get());
+  await assertFails(staffDb.collection("admins").get());
+  await assertFails(
+    adminDb.collection("admins").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      email: "alice@example.com",
+      displayName: "Alice",
+      role: "STAFF",
+      status: "ACTIVE",
+      permissions: ["VIEW_STATS"],
+      assignedByUid: BOB_UID,
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // ADMIN can toggle engine controls only, cannot change risk limits or providerBaseUrl
+  await assertSucceeds(
+    adminDb.collection("system_config").doc("global").update({
+      signalEnginePaused: true,
+      autoScanEnabled: false,
+      eventShieldForcePause: true,
+      updatedByUid: BOB_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    adminDb.collection("system_config").doc("global").update({
+      providerBaseUrl: "https://evil.example.com",
+      updatedByUid: BOB_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // STAFF and NON_OWNER cannot modify system_config or read audit/error logs
+  await assertFails(
+    staffDb.collection("system_config").doc("global").update({
+      signalEnginePaused: false,
+      updatedByUid: STAFF_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("system_config").doc("global").update({
+      signalEnginePaused: true,
+      updatedByUid: ALICE_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(staffDb.collection("audit_logs").where("category", "in", ["AUTH"]).get());
+  await assertFails(adminDb.collection("audit_logs").where("category", "in", ["AUTH"]).get());
+  await assertFails(staffDb.collection("error_logs").where("severity", "in", ["ERROR"]).get());
+});
+

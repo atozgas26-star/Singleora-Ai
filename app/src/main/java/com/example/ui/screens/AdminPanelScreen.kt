@@ -4,6 +4,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.market.IndianMarketCatalog
 import com.example.domain.model.GrowwSubscriptionStage
 import com.example.domain.model.MarketSegment
+import com.example.domain.model.RbacTier
 import com.example.domain.model.StrikeMoneyness
 import com.example.domain.model.UserRole
 import com.example.ui.theme.LocalSignaloraColors
@@ -57,6 +60,7 @@ import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SignaloraMonoSmall
 import com.example.ui.viewmodel.SignaloraViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AdminPanelScreen(
     viewModel: SignaloraViewModel,
@@ -72,7 +76,7 @@ fun AdminPanelScreen(
     val auditLogs by viewModel.auditLogsList.collectAsStateWithLifecycle()
     val errorLogs by viewModel.errorLogsList.collectAsStateWithLifecycle()
     val localErrors by viewModel.lastDetectedErrors.collectAsStateWithLifecycle()
-    val isOwnerVerified by viewModel.isOwnerVerified.collectAsStateWithLifecycle()
+    val rbacTier by viewModel.rbacTier.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
 
     var tab by remember { mutableIntStateOf(0) }
@@ -123,14 +127,17 @@ fun AdminPanelScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("OWNER CONTROL CENTRE (PRIVATE)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    val (accessText, accessColor) = when (rbacTier) {
+                        RbacTier.OWNER -> "Verified Owner Access: atozgas26@gmail.com" to ext.buy
+                        RbacTier.ADMIN -> "Admin Access: Engine & Diagnostics Controls" to ext.electricBlue
+                        RbacTier.STAFF -> "Staff Access: Read-Only Control Centre" to ext.warning
+                        RbacTier.NON_OWNER -> "Restricted: Protected Owner Controls (Read-Only Non-Owner)" to ext.sell
+                    }
                     Text(
-                        text = if (isOwnerVerified) {
-                            "Verified Owner Access: atozgas26@gmail.com"
-                        } else {
-                            "Restricted: Protected Owner Controls (Read-Only Non-Owner)"
-                        },
+                        text = accessText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isOwnerVerified) ext.buy else ext.sell
+                        color = accessColor,
+                        modifier = Modifier.testTag("rbac_access_banner")
                     )
                 }
                 TextButton(onClick = onBack) { Text("Done") }
@@ -166,6 +173,7 @@ fun AdminPanelScreen(
 
                                 Button(
                                     onClick = { viewModel.toggleSignalEnginePaused() },
+                                    enabled = rbacTier.canEditEngineControls,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = if (systemConfig.signalEnginePaused) ext.buy else ext.sell,
                                         contentColor = PureWhite
@@ -180,12 +188,14 @@ fun AdminPanelScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     OutlinedButton(
                                         onClick = { viewModel.emergencyShutdownEngine() },
+                                        enabled = rbacTier.canEditEngineControls,
                                         modifier = Modifier.weight(1f).testTag("emergency_shutdown_button")
                                     ) {
                                         Text("Emergency Shutdown", color = ext.sell)
                                     }
                                     OutlinedButton(
                                         onClick = { viewModel.restartEngineAfterValidation() },
+                                        enabled = rbacTier.canEditEngineControls,
                                         modifier = Modifier.weight(1f).testTag("restart_after_validation_button")
                                     ) {
                                         Text("Restart (Validated)", color = ext.buy)
@@ -208,7 +218,10 @@ fun AdminPanelScreen(
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("GROWW TRADING API & FEED DIAGNOSTICS (STAGE A / STAGE B)", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue, fontWeight = FontWeight.Bold)
                                 Text("Select Market Data Provider (Device + Owner Control):", style = MaterialTheme.typography.labelSmall)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
                                     listOf(
                                         "PUBLIC_DELAYED_FEED" to "Public",
                                         "GROWW_API_PROXY" to "Groww API",
@@ -216,7 +229,8 @@ fun AdminPanelScreen(
                                         "OFFLINE_REFERENCE" to "Offline"
                                     ).forEach { (modeKey, labelText) ->
                                         FilterChip(
-                                            selected = prefs.selectedMarketProvider == modeKey || (prefs.selectedMarketProvider == "PUBLIC_DELAYED_FEED" && providerMode == modeKey),
+                                            selected = providerMode == modeKey,
+                                            enabled = rbacTier.canOperateDiagnostics,
                                             onClick = {
                                                 providerMode = modeKey
                                                 viewModel.setSelectedMarketProvider(modeKey)
@@ -247,6 +261,7 @@ fun AdminPanelScreen(
                                     }
                                     Switch(
                                         checked = prefs.growwPaidSubscriptionActive,
+                                        enabled = rbacTier.canOperateDiagnostics,
                                         onCheckedChange = { viewModel.setGrowwSubscriptionActive(it) },
                                         modifier = Modifier.testTag("groww_subscription_stage_switch")
                                     )
@@ -263,6 +278,7 @@ fun AdminPanelScreen(
                                     }
                                     Switch(
                                         checked = prefs.growwLiveFeedEnabled,
+                                        enabled = rbacTier.canOperateDiagnostics,
                                         onCheckedChange = { viewModel.setGrowwLiveFeedEnabled(it) },
                                         modifier = Modifier.testTag("groww_live_feed_switch")
                                     )
@@ -294,36 +310,36 @@ fun AdminPanelScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     OutlinedButton(
                                         onClick = { viewModel.testGrowwApiConnection() },
-                                        enabled = !diag.isRunningCheck,
+                                        enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
                                         modifier = Modifier.weight(1f).testTag("groww_test_connection_btn")
                                     ) { Text("Test API Connection") }
                                     OutlinedButton(
                                         onClick = { viewModel.validateGrowwCredentials() },
-                                        enabled = !diag.isRunningCheck,
+                                        enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
                                         modifier = Modifier.weight(1f).testTag("groww_validate_creds_btn")
                                     ) { Text("Validate Credentials") }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     OutlinedButton(
                                         onClick = { viewModel.refreshGrowwAuthentication() },
-                                        enabled = !diag.isRunningCheck,
+                                        enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
                                         modifier = Modifier.weight(1f).testTag("groww_refresh_auth_btn")
                                     ) { Text("Refresh Auth") }
                                     OutlinedButton(
                                         onClick = { viewModel.checkFeedHealthDiagnostics() },
-                                        enabled = !diag.isRunningCheck,
+                                        enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
                                         modifier = Modifier.weight(1f).testTag("groww_check_health_btn")
                                     ) { Text("Check Feed Health") }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     OutlinedButton(
                                         onClick = { viewModel.syncGrowwInstrumentMaster() },
-                                        enabled = !diag.isRunningCheck,
+                                        enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
                                         modifier = Modifier.weight(1f).testTag("groww_sync_instruments_btn")
                                     ) { Text("Sync Instruments") }
                                     Button(
                                         onClick = { viewModel.runFullGrowwDiagnostics() },
-                                        enabled = !diag.isRunningCheck,
+                                        enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
                                         colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
                                         modifier = Modifier.weight(1f).testTag("groww_full_diagnostics_btn")
                                     ) { Text("Run Full Diagnostics") }
@@ -360,78 +376,66 @@ fun AdminPanelScreen(
                             modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val canManageConfig = rbacTier.canManageAdminsAndSystemConfig
                                 Text("CAPITAL PROTECTION & COMPLIANCE GATE", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf("PUBLIC_DELAYED_FEED", "GROWW_API_PROXY", "LICENSED_PROXY", "OFFLINE_REFERENCE").forEach { m ->
-                                        val label = if (m == "GROWW_API_PROXY") "GROWW" else m.substringBefore("_")
-                                        FilterChip(
-                                            selected = providerMode == m,
-                                            onClick = {
-                                                providerMode = m
-                                                viewModel.setSelectedMarketProvider(m)
-                                            },
-                                            label = { Text(label) }
-                                        )
-                                    }
-                                }
-                                OutlinedTextField(value = proxyUrl, onValueChange = { proxyUrl = it }, label = { Text("Licensed Backend Proxy HTTPS URL (No Keys Here)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(value = proxyUrl, onValueChange = { proxyUrl = it }, enabled = canManageConfig, label = { Text("Licensed Backend Proxy HTTPS URL (No Keys Here)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text("One Best Opportunity at a Time", fontWeight = FontWeight.SemiBold)
                                         Text("Withholds new signals (NO TRADE) while an open position is active.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    Switch(checked = singleBestOnly, onCheckedChange = { singleBestOnly = it })
+                                    Switch(checked = singleBestOnly, enabled = canManageConfig, onCheckedChange = { singleBestOnly = it })
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text("Auto-Pause on Stale/Offline Data", fontWeight = FontWeight.SemiBold)
                                         Text("Forces NO TRADE if quote verification fails.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    Switch(checked = noTradeOnStale, onCheckedChange = { noTradeOnStale = it })
+                                    Switch(checked = noTradeOnStale, enabled = canManageConfig, onCheckedChange = { noTradeOnStale = it })
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text("Automatic Stock Scanner Enabled")
-                                    Switch(checked = autoScan, onCheckedChange = { autoScan = it })
+                                    Switch(checked = autoScan, enabled = canManageConfig, onCheckedChange = { autoScan = it })
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text("Automatic Index Options CE/PE Enabled")
-                                    Switch(checked = optionsAuto, onCheckedChange = { optionsAuto = it })
+                                    Switch(checked = optionsAuto, enabled = canManageConfig, onCheckedChange = { optionsAuto = it })
                                 }
 
                                 Text("Option Strike Selection Rule", style = MaterialTheme.typography.labelSmall)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     StrikeMoneyness.entries.forEach { m ->
-                                        FilterChip(selected = moneyness == m.name, onClick = { moneyness = m.name }, label = { Text(m.label) })
+                                        FilterChip(selected = moneyness == m.name, enabled = canManageConfig, onClick = { moneyness = m.name }, label = { Text(m.label) })
                                     }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(value = minConf, onValueChange = { minConf = it }, label = { Text("Min Conf (40-95)") }, singleLine = true, modifier = Modifier.weight(1f))
-                                    OutlinedTextField(value = minRr, onValueChange = { minRr = it }, label = { Text("Min R:R (e.g. 1.5)") }, singleLine = true, modifier = Modifier.weight(1f))
-                                    OutlinedTextField(value = maxRiskPct, onValueChange = { maxRiskPct = it }, label = { Text("Signal Risk %") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = minConf, onValueChange = { minConf = it }, enabled = canManageConfig, label = { Text("Min Conf (40-95)") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = minRr, onValueChange = { minRr = it }, enabled = canManageConfig, label = { Text("Min R:R (e.g. 1.5)") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = maxRiskPct, onValueChange = { maxRiskPct = it }, enabled = canManageConfig, label = { Text("Signal Risk %") }, singleLine = true, modifier = Modifier.weight(1f))
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(value = maxDailyRiskPct, onValueChange = { maxDailyRiskPct = it }, label = { Text("Daily Risk Cap %") }, singleLine = true, modifier = Modifier.weight(1f))
-                                    OutlinedTextField(value = refreshSec, onValueChange = { refreshSec = it }, label = { Text("Scan Interval (s)") }, singleLine = true, modifier = Modifier.weight(1f))
-                                    OutlinedTextField(value = expiryMin, onValueChange = { expiryMin = it }, label = { Text("Expiry (min)") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = maxDailyRiskPct, onValueChange = { maxDailyRiskPct = it }, enabled = canManageConfig, label = { Text("Daily Risk Cap %") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = refreshSec, onValueChange = { refreshSec = it }, enabled = canManageConfig, label = { Text("Scan Interval (s)") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = expiryMin, onValueChange = { expiryMin = it }, enabled = canManageConfig, label = { Text("Expiry (min)") }, singleLine = true, modifier = Modifier.weight(1f))
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(value = minVol, onValueChange = { minVol = it }, label = { Text("Min Opt Vol") }, singleLine = true, modifier = Modifier.weight(1f))
-                                    OutlinedTextField(value = minOi, onValueChange = { minOi = it }, label = { Text("Min Opt OI") }, singleLine = true, modifier = Modifier.weight(1f))
-                                    OutlinedTextField(value = maxSpread, onValueChange = { maxSpread = it }, label = { Text("Max Spread %") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = minVol, onValueChange = { minVol = it }, enabled = canManageConfig, label = { Text("Min Opt Vol") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = minOi, onValueChange = { minOi = it }, enabled = canManageConfig, label = { Text("Min Opt OI") }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = maxSpread, onValueChange = { maxSpread = it }, enabled = canManageConfig, label = { Text("Max Spread %") }, singleLine = true, modifier = Modifier.weight(1f))
                                 }
 
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text("Private Owner Testing Mode (atozgas26@gmail.com only)", modifier = Modifier.weight(1f))
-                                    Switch(checked = privateOwnerTesting, onCheckedChange = { privateOwnerTesting = it })
+                                    Switch(checked = privateOwnerTesting, enabled = canManageConfig, onCheckedChange = { privateOwnerTesting = it })
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text("News & Event Shield Enabled", modifier = Modifier.weight(1f))
-                                    Switch(checked = eventShieldEnabled, onCheckedChange = { eventShieldEnabled = it })
+                                    Switch(checked = eventShieldEnabled, enabled = canManageConfig, onCheckedChange = { eventShieldEnabled = it })
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text("Event Shield Force Pause (Manual Macro Override)", modifier = Modifier.weight(1f))
-                                    Switch(checked = eventShieldForcePause, onCheckedChange = { eventShieldForcePause = it })
+                                    Switch(checked = eventShieldForcePause, enabled = canManageConfig, onCheckedChange = { eventShieldForcePause = it })
                                 }
 
                                 Surface(color = ext.warningContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -445,23 +449,23 @@ fun AdminPanelScreen(
 
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text("1. Indian Securities-Law Review Verified", modifier = Modifier.weight(1f))
-                                    Switch(checked = legalVerified, onCheckedChange = { legalVerified = it })
+                                    Switch(checked = legalVerified, enabled = canManageConfig, onCheckedChange = { legalVerified = it })
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text("2. SEBI Registration / Authorization Active", modifier = Modifier.weight(1f))
-                                    Switch(checked = sebiActive, onCheckedChange = { sebiActive = it })
+                                    Switch(checked = sebiActive, enabled = canManageConfig, onCheckedChange = { sebiActive = it })
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text("3. Privacy Policy Reviewed & Published", modifier = Modifier.weight(1f))
-                                    Switch(checked = privacyReviewed, onCheckedChange = { privacyReviewed = it })
+                                    Switch(checked = privacyReviewed, enabled = canManageConfig, onCheckedChange = { privacyReviewed = it })
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text("4. Terms & Disclaimers Reviewed", modifier = Modifier.weight(1f))
-                                    Switch(checked = termsReviewed, onCheckedChange = { termsReviewed = it })
+                                    Switch(checked = termsReviewed, enabled = canManageConfig, onCheckedChange = { termsReviewed = it })
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text("5. Zero-Trust Security & Rules Tested", modifier = Modifier.weight(1f))
-                                    Switch(checked = securityTested, onCheckedChange = { securityTested = it })
+                                    Switch(checked = securityTested, enabled = canManageConfig, onCheckedChange = { securityTested = it })
                                 }
 
                                 Button(
@@ -503,7 +507,7 @@ fun AdminPanelScreen(
                                             )
                                         )
                                     },
-                                    enabled = isOwnerVerified,
+                                    enabled = canManageConfig,
                                     modifier = Modifier.fillMaxWidth().testTag("save_owner_config_button")
                                 ) { Text("Save Owner Control & Protection Configuration") }
                             }
@@ -512,6 +516,7 @@ fun AdminPanelScreen(
                 }
 
                 1 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val canManageRoles = rbacTier.canManageAdminsAndSystemConfig
                     item {
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -519,23 +524,24 @@ fun AdminPanelScreen(
                             modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("CREATE / EDIT ADMIN", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
-                                OutlinedTextField(value = newAdminUid, onValueChange = { newAdminUid = it }, label = { Text("Target User UID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                OutlinedTextField(value = newAdminEmail, onValueChange = { newAdminEmail = it }, label = { Text("Admin Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                OutlinedTextField(value = newAdminName, onValueChange = { newAdminName = it }, label = { Text("Display Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf("ADMIN", "SUPER_ADMIN").forEach { r ->
-                                        FilterChip(selected = newAdminRole == r, onClick = { newAdminRole = r }, label = { Text(r) })
+                                Text("CREATE / EDIT STAFF & ADMIN ROLE", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue)
+                                OutlinedTextField(value = newAdminUid, onValueChange = { newAdminUid = it }, enabled = canManageRoles, label = { Text("Target User UID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(value = newAdminEmail, onValueChange = { newAdminEmail = it }, enabled = canManageRoles, label = { Text("User Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(value = newAdminName, onValueChange = { newAdminName = it }, enabled = canManageRoles, label = { Text("Display Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf("STAFF", "ADMIN", "SUPER_ADMIN").forEach { r ->
+                                        FilterChip(selected = newAdminRole == r, enabled = canManageRoles, onClick = { newAdminRole = r }, label = { Text(r) })
                                     }
                                 }
                                 Button(
                                     onClick = {
                                         if (newAdminUid.isNotBlank() && newAdminEmail.isNotBlank()) {
-                                            viewModel.upsertAdmin(newAdminUid, newAdminEmail, newAdminName.ifBlank { "Ops Admin" }, newAdminRole, "ACTIVE")
+                                            viewModel.upsertAdmin(newAdminUid, newAdminEmail, newAdminName.ifBlank { "Ops Member" }, newAdminRole, "ACTIVE")
                                         }
                                     },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) { Text("Assign Active Admin Role") }
+                                    enabled = canManageRoles,
+                                    modifier = Modifier.fillMaxWidth().testTag("assign_admin_role_button")
+                                ) { Text("Assign Active Role") }
                             }
                         }
                     }
@@ -547,10 +553,13 @@ fun AdminPanelScreen(
                                     Text("${adm.displayName} (${adm.role})", style = MaterialTheme.typography.titleSmall)
                                     Text("${adm.email} • ${adm.status}", style = MaterialTheme.typography.bodySmall)
                                 }
-                                OutlinedButton(onClick = {
-                                    val nextStatus = if (adm.status == "ACTIVE") "DISABLED" else "ACTIVE"
-                                    viewModel.upsertAdmin(adm.uid, adm.email, adm.displayName, adm.role, nextStatus)
-                                }) { Text(if (adm.status == "ACTIVE") "Disable" else "Enable") }
+                                OutlinedButton(
+                                    enabled = canManageRoles,
+                                    onClick = {
+                                        val nextStatus = if (adm.status == "ACTIVE") "DISABLED" else "ACTIVE"
+                                        viewModel.upsertAdmin(adm.uid, adm.email, adm.displayName, adm.role, nextStatus)
+                                    }
+                                ) { Text(if (adm.status == "ACTIVE") "Disable" else "Enable") }
                             }
                         }
                     }
@@ -564,8 +573,19 @@ fun AdminPanelScreen(
                                     Text("${u.email} • FREE ACCESS", style = MaterialTheme.typography.bodySmall)
                                 }
                                 if (u.roleEnum() == UserRole.FREE_USER) {
-                                    OutlinedButton(onClick = { viewModel.updateUserRoleAsSuperAdmin(u.userId, UserRole.ADMIN.name) }) {
-                                        Text("Make Admin")
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(
+                                            enabled = canManageRoles,
+                                            onClick = { viewModel.updateUserRoleAsSuperAdmin(u.userId, UserRole.STAFF.name) }
+                                        ) {
+                                            Text("Staff")
+                                        }
+                                        OutlinedButton(
+                                            enabled = canManageRoles,
+                                            onClick = { viewModel.updateUserRoleAsSuperAdmin(u.userId, UserRole.ADMIN.name) }
+                                        ) {
+                                            Text("Admin")
+                                        }
                                     }
                                 }
                             }

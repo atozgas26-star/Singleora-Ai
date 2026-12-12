@@ -95,7 +95,7 @@ fun WatchlistAndAlertsScreen(
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var showAddAlertDialog by remember { mutableStateOf(false) }
-    var editingWatchlist by remember { mutableStateOf<WatchlistDoc?>(null) }
+    var editingWatchlistId by remember { mutableStateOf<String?>(null) }
     var selectedWatchlistId by remember { mutableStateOf<String?>(null) }
     var quickAddQuery by remember { mutableStateOf("") }
     var expandedDepthSymbol by remember { mutableStateOf<String?>(null) }
@@ -194,10 +194,14 @@ fun WatchlistAndAlertsScreen(
                                             ) {
                                                 Text(activeList.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    TextButton(onClick = { editingWatchlist = activeList }) {
+                                                    TextButton(onClick = { editingWatchlistId = activeList.id }) {
                                                         Text("Browse All")
                                                     }
-                                                    IconButton(onClick = { viewModel.deleteWatchlist(activeList.id) }) {
+                                                    IconButton(onClick = {
+                                                        if (editingWatchlistId == activeList.id) editingWatchlistId = null
+                                                        selectedWatchlistId = null
+                                                        viewModel.deleteWatchlist(activeList.id)
+                                                    }) {
                                                         Icon(Icons.Default.Delete, contentDescription = "Delete Watchlist", tint = ext.sell)
                                                     }
                                                 }
@@ -386,23 +390,55 @@ fun WatchlistAndAlertsScreen(
 
     if (showCreateDialog) {
         var name by remember { mutableStateOf("") }
+        var showNameError by remember { mutableStateOf(false) }
+        val trimmedName = name.trim()
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
             title = { Text("Create Watchlist") },
-            text = { OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Watchlist Name") }, singleLine = true) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = {
+                            name = it
+                            if (showNameError) showNameError = false
+                        },
+                        label = { Text("Watchlist Name") },
+                        isError = showNameError && trimmedName.isEmpty(),
+                        singleLine = true,
+                        modifier = Modifier.testTag("create_watchlist_name_input")
+                    )
+                    if (showNameError && trimmedName.isEmpty()) {
+                        Text(
+                            text = "Enter a watchlist name (e.g. Momentum Picks).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
             confirmButton = {
-                Button(onClick = {
-                    viewModel.createWatchlist(name, listOf("NIFTY50", "RELIANCE"))
-                    showCreateDialog = false
-                }) { Text("Create") }
+                Button(
+                    enabled = trimmedName.isNotEmpty(),
+                    onClick = {
+                        if (trimmedName.isEmpty()) {
+                            showNameError = true
+                        } else {
+                            viewModel.createWatchlist(trimmedName, listOf("NIFTY50", "RELIANCE"))
+                            showCreateDialog = false
+                        }
+                    }
+                ) { Text("Create") }
             },
             dismissButton = { TextButton(onClick = { showCreateDialog = false }) { Text("Cancel") } }
         )
     }
 
+    val editingWatchlist = (watchlistsState as? UiState.Success)?.data
+        ?.firstOrNull { it.id == editingWatchlistId }
     editingWatchlist?.let { wl ->
         AlertDialog(
-            onDismissRequest = { editingWatchlist = null },
+            onDismissRequest = { editingWatchlistId = null },
             title = { Text("Manage Symbols in ${wl.name}") },
             text = {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -412,36 +448,71 @@ fun WatchlistAndAlertsScreen(
                             selected = active,
                             onClick = {
                                 viewModel.toggleSymbolInWatchlist(wl, inst.symbol)
-                                editingWatchlist = null
                             },
                             label = { Text(inst.symbol) }
                         )
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { editingWatchlist = null }) { Text("Done") } }
+            confirmButton = { TextButton(onClick = { editingWatchlistId = null }) { Text("Done") } }
         )
     }
 
     if (showAddAlertDialog) {
         var sym by remember { mutableStateOf("RELIANCE") }
         var priceText by remember { mutableStateOf("") }
+        val normalizedSym = sym.trim().uppercase(Locale.US)
+        val matchedInstrument = remember(normalizedSym) { IndianMarketCatalog.findBySymbol(normalizedSym) }
+        val parsedPrice = priceText.trim().toDoubleOrNull()
+        val isSymbolValid = matchedInstrument != null
+        val isPriceValid = parsedPrice != null && parsedPrice > 0.0
         AlertDialog(
             onDismissRequest = { showAddAlertDialog = false },
             title = { Text("Create Price Alert") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = sym, onValueChange = { sym = it.uppercase() }, label = { Text("Symbol (e.g. RELIANCE, NIFTY50)") }, singleLine = true)
-                    OutlinedTextField(value = priceText, onValueChange = { priceText = it }, label = { Text("Target Price (INR)") }, singleLine = true)
+                    OutlinedTextField(
+                        value = sym,
+                        onValueChange = { sym = it.uppercase(Locale.US) },
+                        label = { Text("Symbol (e.g. RELIANCE, NIFTY50)") },
+                        isError = normalizedSym.isNotEmpty() && !isSymbolValid,
+                        singleLine = true,
+                        modifier = Modifier.testTag("alert_symbol_input")
+                    )
+                    if (normalizedSym.isNotEmpty() && !isSymbolValid) {
+                        Text(
+                            text = "Unknown NSE/BSE symbol. Choose a supported catalog symbol (e.g. RELIANCE, TCS, NIFTY50).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    OutlinedTextField(
+                        value = priceText,
+                        onValueChange = { priceText = it },
+                        label = { Text("Target Price (INR > 0)") },
+                        isError = priceText.isNotEmpty() && !isPriceValid,
+                        singleLine = true,
+                        modifier = Modifier.testTag("alert_price_input")
+                    )
+                    if (priceText.isNotEmpty() && !isPriceValid) {
+                        Text(
+                            text = "Enter a valid positive INR target price.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val price = priceText.toDoubleOrNull() ?: 0.0
-                    val inst = IndianMarketCatalog.findBySymbol(sym)
-                    viewModel.createPriceAlert(sym, inst?.exchange?.name ?: "NSE", price)
-                    showAddAlertDialog = false
-                }) { Text("Save Alert") }
+                Button(
+                    enabled = isSymbolValid && isPriceValid,
+                    onClick = {
+                        val inst = matchedInstrument ?: return@Button
+                        val price = parsedPrice ?: return@Button
+                        viewModel.createPriceAlert(inst.symbol, inst.exchange.name, price)
+                        showAddAlertDialog = false
+                    }
+                ) { Text("Save Alert") }
             },
             dismissButton = { TextButton(onClick = { showAddAlertDialog = false }) { Text("Cancel") } }
         )

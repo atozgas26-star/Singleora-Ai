@@ -1,5 +1,7 @@
 package com.example.domain.model
 
+import com.example.data.market.InstrumentMasterBreakdown
+
 enum class TradeActionType(val label: String, val isLongDirection: Boolean, val isIntradayShortOnly: Boolean = false) {
     BUY_CE("BUY CE", true),
     BUY_PE("BUY PE", true),
@@ -69,6 +71,7 @@ data class GrowwDiagnosticsState(
     val authStatus: String = "Not authenticated",
     val tokenExpiryIst: String? = null,
     val instrumentMasterCount: Int = 0,
+    val instrumentBreakdown: InstrumentMasterBreakdown = InstrumentMasterBreakdown(),
     val lastDiagnosticMessage: String = "Awaiting Owner diagnostic test",
     val lastCheckedIst: String = "Not checked yet",
     val isRunningCheck: Boolean = false
@@ -161,7 +164,15 @@ data class FeedConnectionDashboardState(
     val feedErrors: List<String>,
     val subscriptionStage: GrowwSubscriptionStage = GrowwSubscriptionStage.FREE_TRIAL_STAGE_A,
     val liveFeedEnabled: Boolean = false,
-    val instrumentMasterCount: Int = 0
+    val instrumentMasterCount: Int = 0,
+    val unavailableSymbolsCount: Int = 0,
+    val validQuotesCount: Int = 0,
+    val lastMarketDataIst: String = "No market data received yet",
+    val lastDiagnosticIst: String = "Not checked yet",
+    val proxyHealthStatus: String = "Not checked",
+    val providerAuthStatus: String = "Not verified",
+    val websocketStatus: String = "NOT AVAILABLE — REST Polling Only",
+    val instrumentBreakdown: InstrumentMasterBreakdown = InstrumentMasterBreakdown()
 )
 
 data class CapitalProtectionConfig(

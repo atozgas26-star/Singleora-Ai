@@ -465,20 +465,26 @@ fun ConnectionDashboardScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
                 ) {
+                    val bd = state.instrumentBreakdown
+                    val instrumentSummary = if (bd.total > 0) {
+                        "${state.instrumentMasterCount} total (NSE ${bd.nseCount} / BSE ${bd.bseCount} • Cash ${bd.cashCount} / F&O ${bd.fnoCount} / Idx ${bd.indicesCount})"
+                    } else {
+                        "${state.instrumentMasterCount} contracts"
+                    }
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("PROVIDER TELEMETRY & DATA INTEGRITY", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue, fontWeight = FontWeight.Bold)
+                        Text("7-PART LIVE FEED TELEMETRY & DATA INTEGRITY", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue, fontWeight = FontWeight.Bold)
                         TelemetryRow("Provider Name", state.providerName)
                         TelemetryRow("Connection Status", state.connectionStatus.label)
-                        TelemetryRow("Subscription Stage", state.subscriptionStage.label)
-                        TelemetryRow("Live Feed Toggle", if (state.liveFeedEnabled) "Enabled" else "Paused")
-                        TelemetryRow("Instrument Master", "${state.instrumentMasterCount} contracts")
-                        TelemetryRow("Last Successful Update", state.lastSuccessfulUpdateIst)
-                        TelemetryRow("Exchange Data Timestamp", state.dataTimestampIst)
+                        TelemetryRow("1. Backend Proxy Health", "${state.proxyHealthStatus} • Diag: ${state.lastDiagnosticIst}")
+                        TelemetryRow("2. Provider Auth", state.providerAuthStatus)
+                        TelemetryRow("3. Subscription Entitlement", "${state.subscriptionStage.label} (${if (state.liveFeedEnabled) "Feed Enabled" else "Paused"})")
+                        TelemetryRow("4. Instrument Master", instrumentSummary)
+                        TelemetryRow("5. Market Data Reception", "${state.lastMarketDataIst} • Exch TS: ${state.dataTimestampIst}")
+                        TelemetryRow("   Quotes Breakdown", "${state.validQuotesCount} valid • ${state.staleSymbolsCount} stale • ${state.unavailableSymbolsCount} unavailable")
+                        TelemetryRow("6. WebSocket Live Feed", state.websocketStatus)
+                        TelemetryRow("7. Option-Chain Status", "${state.optionChainStatus} (${state.activeContractsCount} contracts)")
                         TelemetryRow("Exchange Market Status", state.marketStatus.label)
-                        TelemetryRow("Option-Chain Status", state.optionChainStatus)
-                        TelemetryRow("Active Option Contracts", "${state.activeContractsCount}")
                         TelemetryRow("Futures Feeds Verified", "${state.futuresFeedsReadyCount}")
-                        TelemetryRow("Stale Symbols Detected", "${state.staleSymbolsCount}")
                         TelemetryRow("Rate Limit Remaining", state.rateLimitRemaining)
                         TelemetryRow("Latency / Reconnects", "${state.lastLatencyMs} ms / ${state.reconnectAttemptCount} attempts")
                     }
@@ -696,7 +702,7 @@ fun MoreHubScreen(
 ) {
     val feedState by viewModel.feedConnectionState.collectAsStateWithLifecycle()
     val cpStatus by viewModel.capitalProtectionStatus.collectAsStateWithLifecycle()
-    val isOwnerVerified by viewModel.isOwnerVerified.collectAsStateWithLifecycle()
+    val rbacTier by viewModel.rbacTier.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
 
     val itemsList = buildList {
@@ -710,8 +716,8 @@ fun MoreHubScreen(
         add(Triple("Signalora AI Assistant", "Grounded market & technical research chat", Icons.Default.AutoAwesome to onNavigateAiAssistant))
         add(Triple("AI Visual Studio", "Create market visual charts & reports", Icons.Default.Brush to onNavigateVisualStudio))
         add(Triple("Private Profile & Disclosures", "Theme, legal compliance & risk disclosures", Icons.Default.Person to onNavigateProfile))
-        if (isOwnerVerified) {
-            add(Triple("Owner Control Centre", "Private configuration (${SignaloraRepository.BOOTSTRAPPED_SUPER_ADMIN_EMAIL})", Icons.Default.AdminPanelSettings to onNavigateAdminPanel))
+        if (rbacTier.canViewControlCentre) {
+            add(Triple("Owner Control Centre", "${rbacTier.label} • ${SignaloraRepository.BOOTSTRAPPED_SUPER_ADMIN_EMAIL}", Icons.Default.AdminPanelSettings to onNavigateAdminPanel))
         }
     }
 

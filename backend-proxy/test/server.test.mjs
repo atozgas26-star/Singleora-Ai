@@ -170,3 +170,43 @@ test('Order execution endpoints are permanently blocked with 403 ORDER_EXECUTION
     await srv.close();
   }
 });
+
+test('Full instrument CSV parsing returns all >500 rows with breakdown and health explicitly reports REST polling only', async () => {
+  const header = 'exchange,exchange_token,trading_symbol,groww_symbol,name,instrument_type,segment,underlying_symbol,expiry_date,strike_price,lot_size,tick_size,buy_allowed,sell_allowed';
+  const rows = [header];
+  for (let i = 1; i <= 750; i++) {
+    rows.push(`NSE,${i},SYM${i},NSE-SYM${i},Company ${i},EQ,CASH,SYM${i},,,1,0.05,1,1`);
+  }
+  rows.push('BSE,9001,SENSEX26MAY80000CE,BSE-SENSEX-26May26-80000-CE,SENSEX CE,CE,FNO,SENSEX,2026-05-26,80000,20,0.05,1,1');
+  const bigCsv = rows.join('\n');
+
+  const parsed = parseInstrumentCsv(bigCsv);
+  assert.equal(parsed.length, 751);
+
+  const mockFetch = async (url) => {
+    if (String(url).includes('instrument.csv')) {
+      return new Response(bigCsv, { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+  const srv = await startTestServer({ GROWW_SUBSCRIPTION_ACTIVE: 'false', GROWW_PROVIDER_ENABLED: 'true' }, mockFetch);
+  try {
+    const instResp = await fetch(`${srv.baseUrl}/api/v1/instruments?full=true`);
+    assert.equal(instResp.status, 200);
+    const instJson = await instResp.json();
+    assert.equal(instJson.totalCached, 751);
+    assert.equal(instJson.returnedCount, 751);
+    assert.equal(instJson.instruments.length, 751);
+    assert.equal(instJson.breakdown.nseCount, 750);
+    assert.equal(instJson.breakdown.bseCount, 1);
+
+    const healthResp = await fetch(`${srv.baseUrl}/api/v1/health`);
+    assert.equal(healthResp.status, 200);
+    const healthJson = await healthResp.json();
+    assert.equal(healthJson.websocketImplemented, false);
+    assert.equal(healthJson.transportMode, 'REST_POLLING_ONLY');
+  } finally {
+    await srv.close();
+  }
+});
+

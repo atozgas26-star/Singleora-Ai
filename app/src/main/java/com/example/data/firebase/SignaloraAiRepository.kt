@@ -44,7 +44,7 @@ enum class StudioAspectRatio(val label: String, val sdkRatio: AspectRatio) {
 
 /**
  * Firebase AI Logic integration for Signalora AI Assistant, Signal Explainer,
- * and Visual Studio (gemini-nano-banana-3 with 1K/2K/4K resolution selector).
+ * and Visual Studio (gemini-nano-banana-2.1 with 1K/2K/4K resolution selector).
  */
 class SignaloraAiRepository {
 
@@ -52,7 +52,7 @@ class SignaloraAiRepository {
         private const val TAG = "SignaloraAiRepo"
         private const val PRIMARY_MODEL = "gemini-4-hydrogen"
         private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-        private const val IMAGE_MODEL = "gemini-nano-banana-3"
+        private const val IMAGE_MODEL = "gemini-nano-banana-2.1"
         private const val PRIMARY_TIMEOUT_MS = 25_000L
         private const val FALLBACK_TIMEOUT_MS = 35_000L
         private const val IMAGE_TIMEOUT_MS = 60_000L
@@ -249,7 +249,7 @@ class SignaloraAiRepository {
     }
 
     /**
-     * Generates a visual market briefing or chart graphic using gemini-nano-banana-3
+     * Generates a visual market briefing or chart graphic using gemini-nano-banana-2.1
      * with user-selected 1K / 2K / 4K resolution and aspect ratio.
      */
     suspend fun generateMarketVisual(

@@ -19,7 +19,7 @@ export function computeGrowwChecksum(apiSecret, timestampSec) {
  * Parses Official Groww instrument.csv rows into structured contracts.
  * Supports flexible header column positions.
  */
-export function parseInstrumentCsv(csvText, limit = 500) {
+export function parseInstrumentCsv(csvText, limit = Number.POSITIVE_INFINITY) {
   if (!csvText || typeof csvText !== 'string') return [];
   const lines = csvText
     .split(/\r?\n/)
@@ -143,11 +143,36 @@ export class GrowwApiClient {
       accessTokenPresent: this.hasActiveToken(),
       tokenExpiryIst: this.tokenExpiryIst,
       instrumentMasterCachedCount: this.instrumentCache.items.length,
+      websocketImplemented: false,
+      transportMode: 'REST_POLLING_ONLY',
       executionDisabled: true
     };
   }
 
-  async fetchInstrumentMaster({ underlying, segment, exchange, forceRefresh = false } = {}) {
+  computeBreakdown(records) {
+    let nseCount = 0;
+    let bseCount = 0;
+    let cashCount = 0;
+    let fnoCount = 0;
+    let indicesCount = 0;
+    for (const r of records) {
+      if (r.exchange === 'BSE') bseCount += 1;
+      else nseCount += 1;
+      if (r.segment === 'FNO') fnoCount += 1;
+      else if (r.segment === 'CASH') cashCount += 1;
+      if (String(r.instrumentType || '').toUpperCase() === 'IDX') indicesCount += 1;
+    }
+    return {
+      total: records.length,
+      nseCount,
+      bseCount,
+      cashCount,
+      fnoCount,
+      indicesCount
+    };
+  }
+
+  async fetchInstrumentMaster({ underlying, segment, exchange, forceRefresh = false, full = false, limit } = {}) {
     const cacheAgeMs = Date.now() - this.instrumentCache.fetchedAtMs;
     if (forceRefresh || this.instrumentCache.items.length === 0 || cacheAgeMs > 6 * 60 * 60 * 1000) {
       const resp = await this.fetchImpl(GROWW_INSTRUMENT_CSV_URL, {
@@ -159,7 +184,7 @@ export class GrowwApiClient {
       const csv = await resp.text();
       this.instrumentCache = {
         fetchedAtMs: Date.now(),
-        items: parseInstrumentCsv(csv, 15000)
+        items: parseInstrumentCsv(csv)
       };
     }
 
@@ -180,10 +205,16 @@ export class GrowwApiClient {
         r.growwSymbol.toUpperCase().includes(u)
       );
     }
+    const resolvedLimit = full
+      ? items.length
+      : (Number.isFinite(limit) && limit > 0 ? limit : 250);
+    const returned = items.slice(0, resolvedLimit);
     return {
       totalCached: this.instrumentCache.items.length,
       matchedCount: items.length,
-      instruments: items.slice(0, 250)
+      returnedCount: returned.length,
+      breakdown: this.computeBreakdown(this.instrumentCache.items),
+      instruments: returned
     };
   }
 

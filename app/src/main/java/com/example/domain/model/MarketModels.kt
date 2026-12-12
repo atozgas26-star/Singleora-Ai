@@ -384,7 +384,11 @@ data class ProviderTelemetry(
     val rateLimitRemaining: String,
     val lastUpdatedIst: String,
     val connectionStatus: String,
-    val lastError: String?
+    val lastError: String?,
+    val lastDiagnosticIst: String = "Not checked yet",
+    val proxyReachable: Boolean? = null,
+    val websocketAvailable: Boolean = false,
+    val transportModeLabel: String = "NOT AVAILABLE — REST Polling Only"
 )
 
 enum class AutomaticScanStatus(val label: String) {

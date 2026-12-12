@@ -73,7 +73,7 @@ fun ResearchScreen(
     val nextBestOption by viewModel.nextBestOptionInsight.collectAsStateWithLifecycle()
     val twelvePointExplanation by viewModel.twelvePointOptionExplanation.collectAsStateWithLifecycle()
     val isExplainingOptionAi by viewModel.isExplainingOptionAi.collectAsStateWithLifecycle()
-    val aiExplanation by viewModel.aiSignalExplanation.collectAsStateWithLifecycle()
+    val aiExplanations by viewModel.aiSignalExplanations.collectAsStateWithLifecycle()
     val historyState by viewModel.signalHistoryState.collectAsStateWithLifecycle()
     val lastAutoScanIst by viewModel.lastAutoScanIst.collectAsStateWithLifecycle()
     val backtestReport by viewModel.walkForwardBacktestReport.collectAsStateWithLifecycle()
@@ -126,7 +126,7 @@ fun ResearchScreen(
                             SingleBestRecommendationCard(
                                 categoryTitle = "SINGLE BEST EQUITY RESEARCH PICK",
                                 signal = bestEquitySignal,
-                                aiExplanationState = aiExplanation,
+                                aiExplanationState = aiExplanations[bestEquitySignal.id] ?: UiState.Success(""),
                                 onExplainWithAi = { viewModel.explainSpecificSignalWithAi(bestEquitySignal) },
                                 onSaveRecord = { viewModel.recordSignalManually(bestEquitySignal) },
                                 onOpenChart = { onOpenSymbol(bestEquitySignal.instrument.symbol) }
@@ -151,7 +151,7 @@ fun ResearchScreen(
                             SingleBestRecommendationCard(
                                 categoryTitle = "SINGLE BEST DERIVATIVE PICK",
                                 signal = bestDerivativeSignal,
-                                aiExplanationState = aiExplanation,
+                                aiExplanationState = aiExplanations[bestDerivativeSignal.id] ?: UiState.Success(""),
                                 onExplainWithAi = { viewModel.explainSpecificSignalWithAi(bestDerivativeSignal) },
                                 onSaveRecord = { viewModel.recordSignalManually(bestDerivativeSignal) },
                                 onOpenChart = { onOpenSymbol(bestDerivativeSignal.instrument.symbol) }

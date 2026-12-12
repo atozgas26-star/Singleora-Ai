@@ -139,9 +139,13 @@ fun PortfolioScreen(
                         color = if (dailyRisk.isDailyCapReached) ext.sell else ext.buy
                     )
                     Text(
-                        text = "Paper-tracking analytics only — derived from signal records & live/delayed quotes without broker execution.",
+                        text = if (summary.unpricedOpenCount > 0) {
+                            "${summary.unpricedOpenCount} open signal(s) awaiting live/delayed quote (excluded from unrealized P&L) • Signals-only paper analytics."
+                        } else {
+                            "Paper-tracking analytics only — derived from signal records & live/delayed quotes without broker execution."
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (summary.unpricedOpenCount > 0) ext.warning else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -254,7 +258,8 @@ private data class PaperPortfolioSummary(
     val investedValue: Double,
     val currentValue: Double,
     val unrealizedPnl: Double,
-    val realizedPnl: Double
+    val realizedPnl: Double,
+    val unpricedOpenCount: Int = 0
 )
 
 private fun computePaperPortfolioSummary(
@@ -264,9 +269,14 @@ private fun computePaperPortfolioSummary(
 ): PaperPortfolioSummary {
     var invested = 0.0
     var current = 0.0
+    var unpricedOpen = 0
     for (rec in active) {
         val entryMid = (rec.entryLow + rec.entryHigh) / 2.0
-        val ltp = quoteMap[rec.symbol]?.lastPrice ?: entryMid
+        val ltp = quoteMap[rec.symbol]?.lastPrice
+        if (ltp == null) {
+            unpricedOpen += 1
+            continue
+        }
         val isSell = rec.signalTypeEnum() in setOf(SignalType.SELL, SignalType.STRONG_SELL)
         invested += entryMid
         current += if (isSell) entryMid + (entryMid - ltp) else ltp
@@ -282,12 +292,12 @@ private fun computePaperPortfolioSummary(
             com.example.domain.model.SignalStatus.TARGET_3_HIT,
             com.example.domain.model.SignalStatus.TARGET_ACHIEVED -> rec.target3
             com.example.domain.model.SignalStatus.STOP_LOSS_HIT -> rec.stopLoss
-            else -> entryMid
+            else -> continue
         }
         val isSell = rec.signalTypeEnum() in setOf(SignalType.SELL, SignalType.STRONG_SELL)
         realized += if (isSell) entryMid - exitPx else exitPx - entryMid
     }
-    return PaperPortfolioSummary(invested, current, unrealized, realized)
+    return PaperPortfolioSummary(invested, current, unrealized, realized, unpricedOpen)
 }
 
 private fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)

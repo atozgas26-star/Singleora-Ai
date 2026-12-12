@@ -10,8 +10,46 @@ import com.google.firebase.firestore.ServerTimestamp
 enum class UserRole {
     FREE_USER,
     PREMIUM_USER,
+    STAFF,
     ADMIN,
     SUPER_ADMIN
+}
+
+enum class RbacTier(
+    val label: String,
+    val canViewControlCentre: Boolean,
+    val canOperateDiagnostics: Boolean,
+    val canEditEngineControls: Boolean,
+    val canManageAdminsAndSystemConfig: Boolean
+) {
+    OWNER(
+        label = "Verified Owner (Full Control)",
+        canViewControlCentre = true,
+        canOperateDiagnostics = true,
+        canEditEngineControls = true,
+        canManageAdminsAndSystemConfig = true
+    ),
+    ADMIN(
+        label = "Admin (Engine & Diagnostics)",
+        canViewControlCentre = true,
+        canOperateDiagnostics = true,
+        canEditEngineControls = true,
+        canManageAdminsAndSystemConfig = false
+    ),
+    STAFF(
+        label = "Staff (Read-Only Monitoring)",
+        canViewControlCentre = true,
+        canOperateDiagnostics = false,
+        canEditEngineControls = false,
+        canManageAdminsAndSystemConfig = false
+    ),
+    NON_OWNER(
+        label = "Restricted (Non-Owner Read-Only)",
+        canViewControlCentre = false,
+        canOperateDiagnostics = false,
+        canEditEngineControls = false,
+        canManageAdminsAndSystemConfig = false
+    )
 }
 
 enum class SubscriptionTier(val label: String) {

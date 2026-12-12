@@ -1,9 +1,11 @@
 package com.example.domain.analysis
 
+import com.example.data.market.InstrumentMasterBreakdown
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.FeedConnectionDashboardState
 import com.example.domain.model.FeedConnectionStatus
 import com.example.domain.model.FuturesContract
+import com.example.domain.model.GrowwDiagnosticsState
 import com.example.domain.model.GrowwSubscriptionStage
 import com.example.domain.model.MarketQuote
 import com.example.domain.model.MarketSegment
@@ -14,7 +16,7 @@ import com.example.domain.time.IndianMarketClock
 
 /**
  * Validates exchange timestamps, stale quotes/option chains, subscription/authentication errors,
- * and market-closed weekends/holidays without misreporting closed sessions as disconnected.
+ * and market-closed weekends/holidays without misreporting closed sessions or unavailable quotes as stale.
  */
 object LiveDataValidationEngine {
 
@@ -50,8 +52,8 @@ object LiveDataValidationEngine {
         quote: MarketQuote,
         nowEpochMillis: Long = System.currentTimeMillis()
     ): Boolean {
-        if (quote.freshness == DataFreshness.UNAVAILABLE || quote.lastPrice == null) return true
-        if (quote.freshness != DataFreshness.REAL_TIME) return false
+        // UNAVAILABLE quotes (e.g., Stage A Free Trial / paused / disconnected) are NOT stale live quotes.
+        if (quote.freshness != DataFreshness.REAL_TIME || quote.lastPrice == null) return false
         val marketStatus = IndianMarketClock.getMarketStatus(quote.instrument.segment, nowEpochMillis)
         val ts = quote.exchangeTimestampEpochSec ?: return false
         return (marketStatus == MarketStatus.MARKET_OPEN || marketStatus == MarketStatus.SPECIAL_SESSION) &&
@@ -69,7 +71,9 @@ object LiveDataValidationEngine {
         nowEpochMillis: Long = System.currentTimeMillis(),
         growwPaidSubscriptionActive: Boolean = false,
         growwLiveFeedEnabled: Boolean = false,
-        instrumentMasterCount: Int = 0
+        instrumentMasterCount: Int = 0,
+        instrumentBreakdown: InstrumentMasterBreakdown = InstrumentMasterBreakdown(),
+        diagnosticsState: GrowwDiagnosticsState? = null
     ): FeedConnectionDashboardState {
         val marketStatus = IndianMarketClock.getMarketStatus(MarketSegment.EQUITY_INTRADAY, nowEpochMillis)
         val isExchangeClosed = marketStatus == MarketStatus.MARKET_CLOSED || marketStatus == MarketStatus.HOLIDAY
@@ -85,7 +89,9 @@ object LiveDataValidationEngine {
         val staleChains = optionChains.values.count { ch ->
             ch.freshness == DataFreshness.REAL_TIME && isOptionChainStale(ch, nowEpochMillis)
         }
+        val staleQuotes = quotes.count { isQuoteStaleDuringOpenMarket(it, nowEpochMillis) }
         val validQuotes = quotes.count { it.freshness != DataFreshness.UNAVAILABLE && it.lastPrice != null }
+        val unavailableQuotes = quotes.count { it.freshness == DataFreshness.UNAVAILABLE || it.lastPrice == null }
 
         val errMsgUpper = telemetry.lastError.orEmpty().uppercase()
         val hasAuthFailure = errMsgUpper.contains("AUTHENTICATION_FAILED") ||
@@ -164,27 +170,64 @@ object LiveDataValidationEngine {
             else -> "DEMO / SPOT ONLY — Option Chain Unavailable (Never Fabricated)"
         }
 
-        val latestQuoteTs = quotes.mapNotNull { it.exchangeTimestampEpochSec }.maxOrNull()
+        val latestQuoteTs = quotes
+            .filter { it.freshness != DataFreshness.UNAVAILABLE && it.lastPrice != null }
+            .mapNotNull { it.exchangeTimestampEpochSec }
+            .maxOrNull()
+        val hasReceivedMarketData = validQuotes > 0 || activeContracts > 0 || futuresReady > 0
         val dataTsIst = latestQuoteTs?.let { IndianMarketClock.formatIstShort(it * 1000L) }
-            ?: telemetry.lastUpdatedIst
+            ?: if (hasReceivedMarketData) telemetry.lastUpdatedIst else "No market data received yet"
+        val marketDataIst = if (hasReceivedMarketData) telemetry.lastUpdatedIst else "No market data received yet"
+
+        val lastDiagIst = diagnosticsState?.lastCheckedIst
+            ?.takeIf { it.isNotBlank() && it != "Not checked yet" }
+            ?: telemetry.lastDiagnosticIst
+
+        val proxyHealthStatus = when {
+            !isProxyMode -> "Direct Public / Local Feed"
+            !endpointConfigured -> "NOT CONFIGURED (Set HTTPS Proxy URL)"
+            telemetry.proxyReachable == true -> "REACHABLE (${telemetry.lastLatencyMs} ms)"
+            telemetry.proxyReachable == false -> "UNREACHABLE / ERROR"
+            telemetry.totalRequests > 0 && telemetry.failedRequests < telemetry.totalRequests -> "REACHABLE (${telemetry.lastLatencyMs} ms)"
+            else -> "Configured (Run Test Connection or Refresh)"
+        }
+
+        val providerAuthStatus = when {
+            !isProxyMode -> "N/A ($providerName)"
+            hasAuthFailure -> "AUTHENTICATION FAILED"
+            diagnosticsState != null && diagnosticsState.authStatus != "Not verified" -> {
+                val expirySuffix = diagnosticsState.tokenExpiryIst?.let { " • Exp: $it" }.orEmpty()
+                "${diagnosticsState.authStatus}$expirySuffix"
+            }
+            !endpointConfigured -> "Proxy Not Configured"
+            else -> "Not Verified Yet"
+        }
 
         return FeedConnectionDashboardState(
             providerName = providerName,
             connectionStatus = status,
-            lastSuccessfulUpdateIst = telemetry.lastUpdatedIst,
+            lastSuccessfulUpdateIst = marketDataIst,
             dataTimestampIst = dataTsIst,
             marketStatus = marketStatus,
             optionChainStatus = ocStatus,
             activeContractsCount = activeContracts,
             futuresFeedsReadyCount = futuresReady,
-            staleSymbolsCount = staleChains + quotes.count { isQuoteStaleDuringOpenMarket(it, nowEpochMillis) },
+            staleSymbolsCount = staleChains + staleQuotes,
             reconnectAttemptCount = reconnectAttempts,
             rateLimitRemaining = telemetry.rateLimitRemaining,
             lastLatencyMs = telemetry.lastLatencyMs,
             feedErrors = errors.distinct(),
             subscriptionStage = stage,
             liveFeedEnabled = growwLiveFeedEnabled,
-            instrumentMasterCount = instrumentMasterCount
+            instrumentMasterCount = maxOf(instrumentMasterCount, instrumentBreakdown.total),
+            unavailableSymbolsCount = unavailableQuotes,
+            validQuotesCount = validQuotes,
+            lastMarketDataIst = marketDataIst,
+            lastDiagnosticIst = lastDiagIst,
+            proxyHealthStatus = proxyHealthStatus,
+            providerAuthStatus = providerAuthStatus,
+            websocketStatus = telemetry.transportModeLabel,
+            instrumentBreakdown = instrumentBreakdown
         )
     }
 }

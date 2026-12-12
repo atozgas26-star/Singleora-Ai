@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -346,6 +347,7 @@ fun HomeDashboardScreen(
                         OptionChainShortcutCard(
                             indexSymbol = idxSym,
                             eval = evalMap[idxSym],
+                            connectionStatus = feedConnection.connectionStatus,
                             onClick = { onNavigateOptionsFor(idxSym) }
                         )
                     }
@@ -808,6 +810,7 @@ private fun QuickNavPill(
     val ext = LocalSignaloraColors.current
     Column(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp, horizontal = 2.dp),
@@ -1137,6 +1140,7 @@ private fun CompactQuoteRow(
 private fun OptionChainShortcutCard(
     indexSymbol: String,
     eval: IndexOptionEvaluation?,
+    connectionStatus: FeedConnectionStatus,
     onClick: () -> Unit
 ) {
     val ext = LocalSignaloraColors.current
@@ -1144,6 +1148,15 @@ private fun OptionChainShortcutCard(
         OptionContractType.CE -> ext.buy
         OptionContractType.PE -> ext.sell
         else -> ext.hold
+    }
+    val (chainStatusLabel, chainStatusColor) = when {
+        eval?.isLiveContractValidated == true -> "LIVE CHAIN" to ext.buy
+        connectionStatus == FeedConnectionStatus.SUBSCRIPTION_REQUIRED -> "SUBSCRIPTION REQ" to ext.sell
+        connectionStatus == FeedConnectionStatus.AUTHENTICATION_FAILED -> "AUTH FAILED" to ext.sell
+        connectionStatus == FeedConnectionStatus.MARKET_CLOSED -> "MARKET CLOSED" to ext.electricBlue
+        connectionStatus == FeedConnectionStatus.FEED_DISCONNECTED -> "FEED DISCONNECTED" to ext.sell
+        connectionStatus == FeedConnectionStatus.STALE_OPTION_CHAIN -> "STALE CHAIN" to ext.warning
+        else -> "CHAIN / DEMO" to ext.electricBlue
     }
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1176,9 +1189,9 @@ private fun OptionChainShortcutCard(
                 style = SignaloraMonoSmall
             )
             Text(
-                text = if (eval?.isLiveContractValidated == true) "LIVE CHAIN" else "CHAIN / DEMO",
+                text = chainStatusLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (eval?.isLiveContractValidated == true) ext.buy else ext.electricBlue
+                color = chainStatusColor
             )
         }
     }

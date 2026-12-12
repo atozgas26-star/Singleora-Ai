@@ -55,6 +55,7 @@ import com.example.domain.model.OptionChainSnapshot
 import com.example.domain.model.OptionContractType
 import com.example.domain.model.ProviderTelemetry
 import com.example.domain.model.PublishedSignalDoc
+import com.example.domain.model.RbacTier
 import com.example.domain.model.ScannerPreset
 import com.example.domain.model.ScannerResult
 import com.example.domain.model.SignalRecordDoc
@@ -76,6 +77,7 @@ import com.example.notifications.SignalAlertChannel
 import com.example.notifications.SignalNotificationDispatcher
 import com.example.ui.theme.AppThemeMode
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -131,12 +133,50 @@ class SignaloraViewModel(
     private val marketDataProvider: MarketDataProvider,
     private val aiRepository: SignaloraAiRepository,
     private val prefsRepository: PreferencesRepository,
-    private val notificationDispatcher: SignalNotificationDispatcher? = null
+    private val notificationDispatcher: SignalNotificationDispatcher? = null,
+    private val authEmailOverride: String? = null,
+    private val authEmailVerifiedOverride: Boolean? = null
 ) : ViewModel() {
 
     companion object {
         private const val TAG = "SignaloraVM"
         private const val STOP_TIMEOUT_MS = 5000L
+
+        fun computeRbacTier(
+            profile: UserProfile?,
+            adminDoc: AdminRoleDoc?,
+            authIdentity: Pair<String?, Boolean>
+        ): RbacTier {
+            val (authEmail, authVerified) = authIdentity
+            val isBootstrappedOwner = authEmail != null &&
+                authVerified &&
+                authEmail.equals(SignaloraRepository.BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ignoreCase = true)
+            if (isBootstrappedOwner) return RbacTier.OWNER
+
+            if (adminDoc != null && adminDoc.status.equals("ACTIVE", ignoreCase = true)) {
+                when (adminDoc.role.uppercase(Locale.US)) {
+                    UserRole.SUPER_ADMIN.name -> return RbacTier.OWNER
+                    UserRole.ADMIN.name -> return RbacTier.ADMIN
+                    UserRole.STAFF.name -> return RbacTier.STAFF
+                }
+            }
+
+            // Fallback to server-controlled UserProfile.role when admins/{uid} hasn't loaded or doesn't exist.
+            // Note: OWNER from profile alone still requires verified owner email unless no authIdentity exists and profile role is ADMIN/STAFF.
+            return when (profile?.roleEnum()) {
+                UserRole.SUPER_ADMIN -> {
+                    val profEmail = profile.email.trim()
+                    if (authEmail == null && profEmail.equals(SignaloraRepository.BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ignoreCase = true)) {
+                        RbacTier.OWNER
+                    } else {
+                        RbacTier.NON_OWNER
+                    }
+                }
+                UserRole.ADMIN -> RbacTier.ADMIN
+                UserRole.STAFF -> RbacTier.STAFF
+                else -> RbacTier.NON_OWNER
+            }
+        }
     }
 
     // Live IST Clock & Exchange Status
@@ -222,15 +262,46 @@ class SignaloraViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
-    val isOwnerVerified: StateFlow<Boolean> = userProfileState
-        .map { state ->
-            val profile = (state as? UiState.Success)?.data
-            val authUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-            val email = profile?.email ?: authUser?.email
-            val verified = authUser?.isEmailVerified ?: true
-            verified && email.equals(SignaloraRepository.BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ignoreCase = true)
+    val myAdminRoleState: StateFlow<AdminRoleDoc?> = repository.observeMyAdminRole(currentUserId)
+        .catch { err ->
+            val fs = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+            if (fs == null && err is CancellationException) throw err
+            emit(null)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), false)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
+
+    private val _authIdentity = MutableStateFlow(readInitialAuthIdentity())
+
+    private fun readInitialAuthIdentity(): Pair<String?, Boolean> {
+        if (authEmailOverride != null) {
+            return authEmailOverride.trim().ifBlank { null } to (authEmailVerifiedOverride ?: false)
+        }
+        val u = runCatching { Firebase.auth.currentUser }.getOrNull()
+        return u?.email?.trim()?.ifBlank { null } to (u?.isEmailVerified ?: false)
+    }
+
+
+
+    val rbacTier: StateFlow<RbacTier> = combine(
+        userProfileState,
+        myAdminRoleState,
+        _authIdentity
+    ) { profileState, adminDoc, authIdentity ->
+        val profile = (profileState as? UiState.Success)?.data
+        computeRbacTier(profile, adminDoc, authIdentity)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        computeRbacTier(null, null, _authIdentity.value)
+    )
+
+    val isOwnerVerified: StateFlow<Boolean> = rbacTier
+        .map { it == RbacTier.OWNER }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            rbacTier.value == RbacTier.OWNER
+        )
 
     val dailyRiskStatus: StateFlow<DailyRiskStatus> = combine(
         signalHistoryState,
@@ -323,7 +394,9 @@ class SignaloraViewModel(
             quotes = emptyList(),
             optionChains = emptyMap(),
             futuresMap = emptyMap(),
-            reconnectAttempts = marketDataProvider.getReconnectAttemptCount()
+            reconnectAttempts = marketDataProvider.getReconnectAttemptCount(),
+            instrumentBreakdown = marketDataProvider.getInstrumentMasterBreakdown(),
+            diagnosticsState = null
         )
     )
     val feedConnectionState: StateFlow<FeedConnectionDashboardState> = _feedConnectionState.asStateFlow()
@@ -384,8 +457,19 @@ class SignaloraViewModel(
     private val _signalStatusNotice = MutableStateFlow<String?>(null)
     val signalStatusNotice: StateFlow<String?> = _signalStatusNotice.asStateFlow()
 
-    private val _aiSignalExplanation = MutableStateFlow<UiState<String>>(UiState.Success(""))
-    val aiSignalExplanation: StateFlow<UiState<String>> = _aiSignalExplanation.asStateFlow()
+    private val _aiSignalExplanations = MutableStateFlow<Map<String, UiState<String>>>(emptyMap())
+    val aiSignalExplanations: StateFlow<Map<String, UiState<String>>> = _aiSignalExplanations.asStateFlow()
+
+    val aiSignalExplanation: StateFlow<UiState<String>> = combine(
+        _aiSignalExplanations,
+        _generatedSignal
+    ) { map, sig ->
+        if (sig != null) {
+            map[sig.id] ?: UiState.Success("")
+        } else {
+            map.values.lastOrNull() ?: UiState.Success("")
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiState.Success(""))
 
     // Scanner State
     private val _scannerFilter = MutableStateFlow(ScannerFilterState())
@@ -439,7 +523,7 @@ class SignaloraViewModel(
     private val _aiChatError = MutableStateFlow<String?>(null)
     val aiChatError: StateFlow<String?> = _aiChatError.asStateFlow()
 
-    // AI Visual Studio State (gemini-nano-banana-3 with 1K/2K/4K resolution)
+    // AI Visual Studio State (gemini-nano-banana-2.1 with 1K/2K/4K resolution)
     private val _selectedResolution = MutableStateFlow(StudioImageResolution.RES_1K)
     val selectedResolution: StateFlow<StudioImageResolution> = _selectedResolution.asStateFlow()
 
@@ -472,10 +556,25 @@ class SignaloraViewModel(
         }
     }
 
+    private val authStateListener: FirebaseAuth.AuthStateListener? = if (authEmailOverride == null) {
+        FirebaseAuth.AuthStateListener { firebaseAuth ->
+            val u = firebaseAuth.currentUser
+            _authIdentity.value = u?.email?.trim()?.ifBlank { null } to (u?.isEmailVerified ?: false)
+        }
+    } else {
+        null
+    }
+
     init {
+        authStateListener?.let { listener ->
+            runCatching { Firebase.auth.addAuthStateListener(listener) }
+        }
         startIstClockLoop()
         viewModelScope.launch {
-            repository.ensureUserProfileExists()
+            val res = repository.ensureUserProfileExists()
+            res.onFailure { err ->
+                Log.w(TAG, "ensureUserProfileExists failed", err)
+            }
         }
         viewModelScope.launch {
             combine(systemConfig, localPreferences) { cfg, prefs -> cfg to prefs }
@@ -600,11 +699,12 @@ class SignaloraViewModel(
     }
 
     private fun isCurrentUserOwner(): Boolean {
-        val profile = (userProfileState.value as? UiState.Success)?.data
-        val authUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-        val email = profile?.email ?: authUser?.email
-        val verified = authUser?.isEmailVerified ?: true
-        return verified && email.equals(SignaloraRepository.BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ignoreCase = true)
+        return rbacTier.value == RbacTier.OWNER ||
+            computeRbacTier(
+                profile = (userProfileState.value as? UiState.Success)?.data,
+                adminDoc = myAdminRoleState.value,
+                authIdentity = _authIdentity.value
+            ) == RbacTier.OWNER
     }
 
     private suspend fun runAutomaticEngines(
@@ -812,7 +912,9 @@ class SignaloraViewModel(
             nowEpochMillis = now,
             growwPaidSubscriptionActive = prefs.growwPaidSubscriptionActive,
             growwLiveFeedEnabled = prefs.growwLiveFeedEnabled,
-            instrumentMasterCount = _instrumentMasterCount.value
+            instrumentMasterCount = _instrumentMasterCount.value,
+            instrumentBreakdown = marketDataProvider.getInstrumentMasterBreakdown(),
+            diagnosticsState = _growwDiagnosticsState.value
         )
         _feedConnectionState.value = feedState
         recordFeedAndSessionTransitions(feedState, prefs, nowIst, todayPrefix)
@@ -972,7 +1074,6 @@ class SignaloraViewModel(
         _selectedTimeframe.value = timeframe
         _generatedSignal.value = null
         _signalStatusNotice.value = null
-        _aiSignalExplanation.value = UiState.Success("")
 
         viewModelScope.launch {
             val inst = IndianMarketCatalog.findBySymbol(symbol) ?: return@launch
@@ -1058,12 +1159,13 @@ class SignaloraViewModel(
 
     fun explainSpecificSignalWithAi(signal: TradingSignal) {
         viewModelScope.launch {
-            _aiSignalExplanation.value = UiState.Loading
+            _aiSignalExplanations.value = _aiSignalExplanations.value + (signal.id to UiState.Loading)
             val res = aiRepository.explainSignal(signal)
-            _aiSignalExplanation.value = res.fold(
+            val state = res.fold(
                 onSuccess = { UiState.Success(it) },
                 onFailure = { UiState.Error(it.localizedMessage ?: "AI explanation failed.") }
             )
+            _aiSignalExplanations.value = _aiSignalExplanations.value + (signal.id to state)
         }
     }
 
@@ -1162,24 +1264,17 @@ class SignaloraViewModel(
     // --- GROWW API & FEED DIAGNOSTICS (OWNER CONTROLS) ---
 
     fun setSelectedMarketProvider(provider: String) {
+        if (!rbacTier.value.canOperateDiagnostics) {
+            _feedbackMessage.value = "Restricted: Admin or Owner access required to switch market provider."
+            return
+        }
         viewModelScope.launch {
             prefsRepository.setSelectedMarketProvider(provider)
             val cfg = systemConfig.value
             val prefs = localPreferences.value.copy(selectedMarketProvider = provider)
             marketDataProvider.updateProviderConfig(provider, cfg.providerBaseUrl)
             _providerTelemetry.value = marketDataProvider.getTelemetry()
-            _feedConnectionState.value = LiveDataValidationEngine.buildConnectionDashboardState(
-                providerMode = provider,
-                endpointConfigured = cfg.providerBaseUrl.startsWith("https://") || _providerTelemetry.value.endpointConfigured,
-                telemetry = _providerTelemetry.value,
-                quotes = _marketQuotes.value,
-                optionChains = _allOptionChains.value,
-                futuresMap = _allFuturesContracts.value,
-                reconnectAttempts = marketDataProvider.getReconnectAttemptCount(),
-                growwPaidSubscriptionActive = prefs.growwPaidSubscriptionActive,
-                growwLiveFeedEnabled = prefs.growwLiveFeedEnabled,
-                instrumentMasterCount = _instrumentMasterCount.value
-            )
+            rebuildFeedConnectionDashboardState(effModeOverride = provider, paidOverride = prefs.growwPaidSubscriptionActive, liveOverride = prefs.growwLiveFeedEnabled)
             appendFeedHealthLog(
                 status = if (provider == "GROWW_API_PROXY" && !prefs.growwPaidSubscriptionActive) {
                     FeedConnectionStatus.SUBSCRIPTION_REQUIRED
@@ -1195,6 +1290,10 @@ class SignaloraViewModel(
     }
 
     fun setGrowwSubscriptionActive(active: Boolean) {
+        if (!rbacTier.value.canOperateDiagnostics) {
+            _feedbackMessage.value = "Restricted: Admin or Owner access required to change subscription stage."
+            return
+        }
         viewModelScope.launch {
             prefsRepository.setGrowwSubscriptionActive(active)
             val cfg = systemConfig.value
@@ -1205,18 +1304,7 @@ class SignaloraViewModel(
                 liveFeedEnabled = prefs.growwLiveFeedEnabled
             )
             _providerTelemetry.value = marketDataProvider.getTelemetry()
-            _feedConnectionState.value = LiveDataValidationEngine.buildConnectionDashboardState(
-                providerMode = effMode,
-                endpointConfigured = cfg.providerBaseUrl.startsWith("https://") || _providerTelemetry.value.endpointConfigured,
-                telemetry = _providerTelemetry.value,
-                quotes = _marketQuotes.value,
-                optionChains = _allOptionChains.value,
-                futuresMap = _allFuturesContracts.value,
-                reconnectAttempts = marketDataProvider.getReconnectAttemptCount(),
-                growwPaidSubscriptionActive = active,
-                growwLiveFeedEnabled = prefs.growwLiveFeedEnabled,
-                instrumentMasterCount = _instrumentMasterCount.value
-            )
+            rebuildFeedConnectionDashboardState(effModeOverride = effMode, paidOverride = active, liveOverride = prefs.growwLiveFeedEnabled)
             _feedbackMessage.value = if (active) {
                 "Stage B Paid Subscription mode enabled."
             } else {
@@ -1227,6 +1315,10 @@ class SignaloraViewModel(
     }
 
     fun setGrowwLiveFeedEnabled(enabled: Boolean) {
+        if (!rbacTier.value.canOperateDiagnostics) {
+            _feedbackMessage.value = "Restricted: Admin or Owner access required to toggle live feed."
+            return
+        }
         viewModelScope.launch {
             prefsRepository.setGrowwLiveFeedEnabled(enabled)
             val cfg = systemConfig.value
@@ -1237,48 +1329,72 @@ class SignaloraViewModel(
                 liveFeedEnabled = enabled
             )
             _providerTelemetry.value = marketDataProvider.getTelemetry()
-            _feedConnectionState.value = LiveDataValidationEngine.buildConnectionDashboardState(
-                providerMode = effMode,
-                endpointConfigured = cfg.providerBaseUrl.startsWith("https://") || _providerTelemetry.value.endpointConfigured,
-                telemetry = _providerTelemetry.value,
-                quotes = _marketQuotes.value,
-                optionChains = _allOptionChains.value,
-                futuresMap = _allFuturesContracts.value,
-                reconnectAttempts = marketDataProvider.getReconnectAttemptCount(),
-                growwPaidSubscriptionActive = prefs.growwPaidSubscriptionActive,
-                growwLiveFeedEnabled = enabled,
-                instrumentMasterCount = _instrumentMasterCount.value
-            )
+            rebuildFeedConnectionDashboardState(effModeOverride = effMode, paidOverride = prefs.growwPaidSubscriptionActive, liveOverride = enabled)
             _feedbackMessage.value = if (enabled) "Groww Live Feed enabled." else "Groww Live Feed paused."
             if (enabled && !_isRefreshingMarket.value) refreshMarketData()
         }
     }
 
+    private fun rebuildFeedConnectionDashboardState(
+        effModeOverride: String? = null,
+        paidOverride: Boolean? = null,
+        liveOverride: Boolean? = null
+    ) {
+        val cfg = systemConfig.value
+        val prefs = localPreferences.value
+        val effMode = effModeOverride ?: effectiveProviderMode(cfg, prefs)
+        val telemetry = marketDataProvider.getTelemetry()
+        _providerTelemetry.value = telemetry
+        _feedConnectionState.value = LiveDataValidationEngine.buildConnectionDashboardState(
+            providerMode = effMode,
+            endpointConfigured = cfg.providerBaseUrl.startsWith("https://") || telemetry.endpointConfigured,
+            telemetry = telemetry,
+            quotes = _marketQuotes.value,
+            optionChains = _allOptionChains.value,
+            futuresMap = _allFuturesContracts.value,
+            reconnectAttempts = marketDataProvider.getReconnectAttemptCount(),
+            growwPaidSubscriptionActive = paidOverride ?: prefs.growwPaidSubscriptionActive,
+            growwLiveFeedEnabled = liveOverride ?: prefs.growwLiveFeedEnabled,
+            instrumentMasterCount = _instrumentMasterCount.value,
+            instrumentBreakdown = marketDataProvider.getInstrumentMasterBreakdown(),
+            diagnosticsState = _growwDiagnosticsState.value
+        )
+    }
+
     fun syncGrowwInstrumentMaster() {
+        if (!rbacTier.value.canOperateDiagnostics) {
+            _feedbackMessage.value = "Restricted: Admin or Owner access required to sync instruments."
+            return
+        }
         viewModelScope.launch {
             _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(isRunningCheck = true)
             val res = marketDataProvider.syncGrowwInstrumentMaster()
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
             res.onSuccess { list ->
-                _instrumentMasterCount.value = list.size
+                val breakdown = marketDataProvider.getInstrumentMasterBreakdown()
+                val totalCount = maxOf(list.size, breakdown.total)
+                _instrumentMasterCount.value = totalCount
                 _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(
-                    instrumentMasterCount = list.size,
-                    lastDiagnosticMessage = "Synced ${list.size} official Groww contracts (NSE/BSE).",
+                    instrumentMasterCount = totalCount,
+                    instrumentBreakdown = breakdown,
+                    lastDiagnosticMessage = "Synced $totalCount official Groww contracts (NSE ${breakdown.nseCount} / BSE ${breakdown.bseCount} • Cash ${breakdown.cashCount} / F&O ${breakdown.fnoCount}).",
                     lastCheckedIst = nowIst,
                     isRunningCheck = false
                 )
+                rebuildFeedConnectionDashboardState()
                 appendFeedHealthLog(
                     status = _feedConnectionState.value.connectionStatus,
                     providerName = "Groww Instrument Master",
-                    message = "Synced ${list.size} contracts from official instrument.csv"
+                    message = "Synced $totalCount contracts from official instrument.csv"
                 )
-                _feedbackMessage.value = "Synced ${list.size} Groww instruments."
+                _feedbackMessage.value = "Synced $totalCount Groww instruments."
             }.onFailure { err ->
                 _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(
                     lastDiagnosticMessage = "Instrument sync failed: ${err.localizedMessage}",
                     lastCheckedIst = nowIst,
                     isRunningCheck = false
                 )
+                rebuildFeedConnectionDashboardState()
                 _feedbackMessage.value = "Instrument sync failed: ${err.localizedMessage}"
             }
         }
@@ -1290,25 +1406,31 @@ class SignaloraViewModel(
     fun checkFeedHealthDiagnostics() = runGrowwDiagnosticAction("health", "Feed Health Check")
 
     fun runFullGrowwDiagnostics() {
+        if (!rbacTier.value.canOperateDiagnostics) {
+            _feedbackMessage.value = "Restricted: Admin or Owner access required to run diagnostics."
+            return
+        }
         viewModelScope.launch {
             _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(isRunningCheck = true)
             val master = marketDataProvider.syncGrowwInstrumentMaster()
-            val count = master.getOrNull()?.size ?: _instrumentMasterCount.value
+            val breakdown = marketDataProvider.getInstrumentMasterBreakdown()
+            val count = maxOf(master.getOrNull()?.size ?: _instrumentMasterCount.value, breakdown.total)
             _instrumentMasterCount.value = count
             val conn = marketDataProvider.runGrowwDiagnostic("test-connection")
             val creds = marketDataProvider.runGrowwDiagnostic("validate-credentials")
             val health = marketDataProvider.runGrowwDiagnostic("health")
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
-            _providerTelemetry.value = marketDataProvider.getTelemetry()
             _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(
                 credentialsStatus = if (creds.credentialsConfigured) "Configured on Backend Proxy" else creds.message,
                 authStatus = if (creds.accessTokenPresent) "Access Token Present (${conn.code})" else creds.code,
                 tokenExpiryIst = conn.tokenExpiryIst ?: creds.tokenExpiryIst ?: health.tokenExpiryIst,
                 instrumentMasterCount = maxOf(count, conn.instrumentCount),
+                instrumentBreakdown = breakdown,
                 lastDiagnosticMessage = "Full Diagnostics: ${conn.code} • ${creds.message}",
                 lastCheckedIst = nowIst,
                 isRunningCheck = false
             )
+            rebuildFeedConnectionDashboardState()
             appendFeedHealthLog(
                 status = mapDiagnosticCodeToStatus(conn.code),
                 providerName = "Groww Full Diagnostics",
@@ -1319,23 +1441,28 @@ class SignaloraViewModel(
     }
 
     private fun runGrowwDiagnosticAction(action: String, label: String) {
+        if (!rbacTier.value.canOperateDiagnostics) {
+            _feedbackMessage.value = "Restricted: Admin or Owner access required to run diagnostics."
+            return
+        }
         viewModelScope.launch {
             _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(isRunningCheck = true)
             val res = marketDataProvider.runGrowwDiagnostic(action)
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
-            _providerTelemetry.value = marketDataProvider.getTelemetry()
             if (res.instrumentCount > 0) {
-                _instrumentMasterCount.value = res.instrumentCount
+                _instrumentMasterCount.value = maxOf(_instrumentMasterCount.value, res.instrumentCount)
             }
             _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(
                 credentialsStatus = if (res.credentialsConfigured) "Configured on Proxy" else _growwDiagnosticsState.value.credentialsStatus,
                 authStatus = if (res.accessTokenPresent) "Token Active (${res.code})" else res.code,
                 tokenExpiryIst = res.tokenExpiryIst ?: _growwDiagnosticsState.value.tokenExpiryIst,
                 instrumentMasterCount = maxOf(_instrumentMasterCount.value, res.instrumentCount),
+                instrumentBreakdown = marketDataProvider.getInstrumentMasterBreakdown(),
                 lastDiagnosticMessage = "$label: ${res.message}",
                 lastCheckedIst = nowIst,
                 isRunningCheck = false
             )
+            rebuildFeedConnectionDashboardState()
             appendFeedHealthLog(
                 status = mapDiagnosticCodeToStatus(res.code),
                 providerName = "Groww $label",
@@ -1435,8 +1562,13 @@ class SignaloraViewModel(
     // --- WATCHLIST & ALERTS ---
 
     fun createWatchlist(name: String, symbols: List<String>) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            _feedbackMessage.value = "Watchlist name is required."
+            return
+        }
         viewModelScope.launch {
-            val res = repository.saveWatchlist(currentUserId, null, name, symbols)
+            val res = repository.saveWatchlist(currentUserId, null, trimmed, symbols)
             _feedbackMessage.value = if (res.isSuccess) "Watchlist created." else res.exceptionOrNull()?.message
         }
     }
@@ -1459,14 +1591,24 @@ class SignaloraViewModel(
     }
 
     fun createPriceAlert(symbol: String, exchange: String, targetPrice: Double) {
+        val normalized = symbol.trim().uppercase(Locale.US)
+        val matched = IndianMarketCatalog.findBySymbol(normalized)
+        if (matched == null) {
+            _feedbackMessage.value = "Unknown symbol '$symbol'. Select a valid NSE/BSE symbol from catalog."
+            return
+        }
+        if (targetPrice <= 0.0 || targetPrice.isNaN() || targetPrice.isInfinite()) {
+            _feedbackMessage.value = "Target price must be greater than ₹0."
+            return
+        }
         viewModelScope.launch {
             val res = repository.createAlert(
                 userId = currentUserId,
-                symbol = symbol,
-                exchange = exchange,
+                symbol = matched.symbol,
+                exchange = matched.exchange.name,
                 alertType = "PRICE_ALERT",
                 targetPrice = targetPrice,
-                message = "Price alert set for $symbol ($exchange) at ₹${"%.2f".format(targetPrice)}"
+                message = "Price alert set for ${matched.symbol} (${matched.exchange.name}) at ₹${"%.2f".format(targetPrice)}"
             )
             _feedbackMessage.value = if (res.isSuccess) "Price alert saved." else res.exceptionOrNull()?.message
         }
@@ -1662,7 +1804,7 @@ class SignaloraViewModel(
         }
     }
 
-    // --- AI VISUAL STUDIO (gemini-nano-banana-3 with 1K / 2K / 4K) ---
+    // --- AI VISUAL STUDIO (gemini-nano-banana-2.1 with 1K / 2K / 4K) ---
 
     fun setVisualResolution(res: StudioImageResolution) {
         _selectedResolution.value = res
@@ -1718,20 +1860,43 @@ class SignaloraViewModel(
     }
 
     fun toggleSignalEnginePaused() {
+        val tier = rbacTier.value
+        if (!tier.canEditEngineControls) {
+            _feedbackMessage.value = "Restricted: Admin or Owner access required to pause or resume the signal engine."
+            return
+        }
         val current = systemConfig.value
         val next = current.copy(signalEnginePaused = !current.signalEnginePaused)
-        saveSystemConfigAsSuperAdmin(next)
+        if (tier.canManageAdminsAndSystemConfig) {
+            saveSystemConfigAsSuperAdmin(next)
+        } else {
+            updateEngineStateAsAdmin(next.signalEnginePaused, next.autoScanEnabled, next.eventShieldForcePause)
+        }
     }
 
     fun emergencyShutdownEngine() {
+        val tier = rbacTier.value
+        if (!tier.canEditEngineControls) {
+            _feedbackMessage.value = "Restricted: Admin or Owner access required for emergency shutdown."
+            return
+        }
         val next = systemConfig.value.copy(
             signalEnginePaused = true,
             autoScanEnabled = false
         )
-        saveSystemConfigAsSuperAdmin(next)
+        if (tier.canManageAdminsAndSystemConfig) {
+            saveSystemConfigAsSuperAdmin(next)
+        } else {
+            updateEngineStateAsAdmin(next.signalEnginePaused, next.autoScanEnabled, next.eventShieldForcePause)
+        }
     }
 
     fun restartEngineAfterValidation() {
+        val tier = rbacTier.value
+        if (!tier.canEditEngineControls) {
+            _feedbackMessage.value = "Restricted: Admin or Owner access required to restart the engine."
+            return
+        }
         val cfg = systemConfig.value
         val telemetry = marketDataProvider.getTelemetry()
         val hasValidRiskBounds = cfg.maxRiskPerTradePct in 0.1..5.0 && cfg.maxDailyRiskPct >= cfg.maxRiskPerTradePct
@@ -1745,11 +1910,34 @@ class SignaloraViewModel(
             autoScanEnabled = true,
             eventShieldForcePause = false
         )
-        saveSystemConfigAsSuperAdmin(next)
+        if (tier.canManageAdminsAndSystemConfig) {
+            saveSystemConfigAsSuperAdmin(next)
+        } else {
+            updateEngineStateAsAdmin(next.signalEnginePaused, next.autoScanEnabled, next.eventShieldForcePause)
+        }
         refreshMarketData()
     }
 
+    private fun updateEngineStateAsAdmin(
+        signalEnginePaused: Boolean,
+        autoScanEnabled: Boolean,
+        eventShieldForcePause: Boolean
+    ) {
+        viewModelScope.launch {
+            val res = repository.updateEngineStateAsAdmin(signalEnginePaused, autoScanEnabled, eventShieldForcePause)
+            _feedbackMessage.value = if (res.isSuccess) {
+                if (signalEnginePaused) "Signal Engine PAUSED globally." else "Signal Engine state updated."
+            } else {
+                "Admin engine update failed: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
     fun saveSystemConfigAsSuperAdmin(config: SystemConfigDoc) {
+        if (!rbacTier.value.canManageAdminsAndSystemConfig) {
+            _feedbackMessage.value = "Restricted: Verified Owner access required to save global system configuration."
+            return
+        }
         viewModelScope.launch {
             val res = repository.saveSystemConfigAsSuperAdmin(config)
             _feedbackMessage.value = if (res.isSuccess) {
@@ -1761,18 +1949,26 @@ class SignaloraViewModel(
     }
 
     fun upsertAdmin(uid: String, email: String, name: String, role: String, status: String) {
+        if (!rbacTier.value.canManageAdminsAndSystemConfig) {
+            _feedbackMessage.value = "Restricted: Verified Owner access required to manage staff/admin roles."
+            return
+        }
         viewModelScope.launch {
-            val perms = if (role == UserRole.SUPER_ADMIN.name) {
-                listOf("ALL_SUPER_ADMIN")
-            } else {
-                listOf("VIEW_STATS", "MONITOR_SIGNALS", "MANAGE_SUPPORT")
+            val perms = when (role.uppercase(Locale.US)) {
+                UserRole.SUPER_ADMIN.name -> listOf("ALL_SUPER_ADMIN")
+                UserRole.ADMIN.name -> listOf("VIEW_STATS", "MONITOR_SIGNALS", "MANAGE_SUPPORT", "RUN_DIAGNOSTICS", "PAUSE_ENGINE")
+                else -> listOf("VIEW_STATS", "MONITOR_SIGNALS")
             }
-            val res = repository.upsertAdminAsSuperAdmin(uid, email, name, role, status, perms)
-            _feedbackMessage.value = if (res.isSuccess) "Admin role updated." else "Admin update failed: ${res.exceptionOrNull()?.message}"
+            val res = repository.upsertAdminAsSuperAdmin(uid, email, name, role.uppercase(Locale.US), status, perms)
+            _feedbackMessage.value = if (res.isSuccess) "Role assignment updated." else "Role update failed: ${res.exceptionOrNull()?.message}"
         }
     }
 
     fun updateUserRoleAsSuperAdmin(targetUserId: String, role: String) {
+        if (!rbacTier.value.canManageAdminsAndSystemConfig) {
+            _feedbackMessage.value = "Restricted: Verified Owner access required to update user roles."
+            return
+        }
         viewModelScope.launch {
             val res = repository.updateUserSubscriptionAsSuperAdmin(targetUserId, "FREE", "INACTIVE", role)
             _feedbackMessage.value = if (res.isSuccess) "User role updated (Free Equal Access preserved)." else res.exceptionOrNull()?.message
@@ -1780,6 +1976,10 @@ class SignaloraViewModel(
     }
 
     fun publishActiveSignalAsAdmin() {
+        if (!rbacTier.value.canEditEngineControls) {
+            _feedbackMessage.value = "Restricted: Admin or Owner access required to publish signals."
+            return
+        }
         val cfg = systemConfig.value
         val prefs = localPreferences.value
         val effMode = effectiveProviderMode(cfg, prefs)
@@ -1798,6 +1998,13 @@ class SignaloraViewModel(
             val res = repository.publishSignalAsAdmin(sig, "FREE")
             _feedbackMessage.value = if (res.isSuccess) "Validated free signal published to all users." else res.exceptionOrNull()?.message
         }
+    }
+
+    override fun onCleared() {
+        authStateListener?.let { listener ->
+            runCatching { Firebase.auth.removeAuthStateListener(listener) }
+        }
+        super.onCleared()
     }
 
     fun deleteAccount(onComplete: () -> Unit) {

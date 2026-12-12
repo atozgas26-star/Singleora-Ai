@@ -84,11 +84,15 @@ export function createProxyServer({ env = process.env, fetchImpl = globalThis.fe
       }
 
       if (method === 'GET' && pathname === '/api/v1/instruments') {
+        const rawLimit = url.searchParams.get('limit');
+        const parsedLimit = rawLimit ? Number.parseInt(rawLimit, 10) : undefined;
         const data = await groww.fetchInstrumentMaster({
           underlying: url.searchParams.get('underlying') || undefined,
           segment: url.searchParams.get('segment') || undefined,
           exchange: url.searchParams.get('exchange') || undefined,
-          forceRefresh: url.searchParams.get('refresh') === 'true'
+          forceRefresh: url.searchParams.get('refresh') === 'true',
+          full: url.searchParams.get('full') === 'true',
+          limit: Number.isFinite(parsedLimit) ? parsedLimit : undefined
         });
         return sendJson(res, 200, { ok: true, ...data }, rateHeaders);
       }

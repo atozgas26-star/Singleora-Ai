@@ -20,6 +20,15 @@ data class GrowwInstrumentRecord(
     val sellAllowed: Boolean = true
 )
 
+data class InstrumentMasterBreakdown(
+    val total: Int = 0,
+    val nseCount: Int = 0,
+    val bseCount: Int = 0,
+    val cashCount: Int = 0,
+    val fnoCount: Int = 0,
+    val indicesCount: Int = 0
+)
+
 /**
  * Parses and queries Groww's Official Instrument Master CSV
  * (https://growwapi-assets.groww.in/instruments/instrument.csv).
@@ -46,7 +55,7 @@ object GrowwInstrumentMaster {
         }
     }
 
-    fun parseCsv(csvText: String, maxRows: Int = 20_000): List<GrowwInstrumentRecord> {
+    fun parseCsv(csvText: String, maxRows: Int = Int.MAX_VALUE): List<GrowwInstrumentRecord> {
         if (csvText.isBlank()) return emptyList()
         val lines = csvText.lineSequence()
             .map { it.trim() }
@@ -139,6 +148,30 @@ object GrowwInstrumentMaster {
             .filter { it.instrumentType == "FUT" || it.growwSymbol.endsWith("-FUT", ignoreCase = true) }
             .sortedBy { it.expiryDate ?: "9999-12-31" }
             .firstOrNull()
+    }
+
+    fun summarize(records: List<GrowwInstrumentRecord>): InstrumentMasterBreakdown {
+        var nse = 0
+        var bse = 0
+        var cash = 0
+        var fno = 0
+        var idx = 0
+        for (r in records) {
+            if (r.exchange == Exchange.BSE) bse++ else nse++
+            when (r.segment.uppercase(Locale.US)) {
+                "FNO" -> fno++
+                "CASH" -> cash++
+            }
+            if (r.instrumentType.equals("IDX", ignoreCase = true)) idx++
+        }
+        return InstrumentMasterBreakdown(
+            total = records.size,
+            nseCount = nse,
+            bseCount = bse,
+            cashCount = cash,
+            fnoCount = fno,
+            indicesCount = idx
+        )
     }
 
     fun extractAvailableExpiries(

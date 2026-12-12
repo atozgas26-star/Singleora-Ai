@@ -71,14 +71,31 @@ class SignaloraRepository(
         return try {
             val docRef = db.collection("users").document(uid)
             val snap = docRef.get().await()
+            val isBootstrapSuper = user.isEmailVerified &&
+                user.email?.trim().equals(BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ignoreCase = true)
             if (snap.exists()) {
                 val existing = snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 if (existing != null) {
+                    val repairedEmail = (user.email ?: BOOTSTRAPPED_SUPER_ADMIN_EMAIL).trim().take(200)
+                    if (isBootstrapSuper && (existing.role != UserRole.SUPER_ADMIN.name || !existing.email.trim().equals(repairedEmail, ignoreCase = true))) {
+                        docRef.update(
+                            mapOf(
+                                "role" to UserRole.SUPER_ADMIN.name,
+                                "email" to repairedEmail,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                        logAuditInternal(
+                            category = "AUTH",
+                            action = "OWNER_PROFILE_REPAIRED",
+                            targetPath = path,
+                            details = "Restored verified owner role=SUPER_ADMIN and email"
+                        )
+                        return Result.success(existing.copy(role = UserRole.SUPER_ADMIN.name, email = repairedEmail))
+                    }
                     return Result.success(existing)
                 }
             }
-            val isBootstrapSuper = user.isEmailVerified &&
-                user.email.equals(BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ignoreCase = true)
             val initialRole = if (isBootstrapSuper) UserRole.SUPER_ADMIN.name else UserRole.FREE_USER.name
             val profile = UserProfile(
                 id = uid,
@@ -703,6 +720,43 @@ class SignaloraRepository(
         }
     }
 
+    suspend fun updateEngineStateAsAdmin(
+        signalEnginePaused: Boolean,
+        autoScanEnabled: Boolean,
+        eventShieldForcePause: Boolean
+    ): Result<Unit> {
+        val path = "system_config/global"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("system_config").document("global")
+            val existing = docRef.get().await()
+            if (!existing.exists()) {
+                return Result.failure(IllegalStateException("Global config must be initialized by Owner first."))
+            }
+            docRef.update(
+                mapOf(
+                    "signalEnginePaused" to signalEnginePaused,
+                    "autoScanEnabled" to autoScanEnabled,
+                    "eventShieldForcePause" to eventShieldForcePause,
+                    "updatedByUid" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            logAuditInternal(
+                "ADMIN",
+                "ENGINE_STATE_UPDATED",
+                path,
+                "Paused=$signalEnginePaused AutoScan=$autoScanEnabled ForcePause=$eventShieldForcePause"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateScannerTelemetryAsOwner(
         lastScanAtIst: String,
         instrumentsScannedCount: Long,
@@ -710,7 +764,7 @@ class SignaloraRepository(
         rejectedSignalsCount: Long
     ) {
         val user = auth.currentUser ?: return
-        if (!user.isEmailVerified || !user.email.equals(BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ignoreCase = true)) {
+        if (!user.isEmailVerified || !user.email?.trim().equals(BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ignoreCase = true)) {
             return
         }
         val docRef = db.collection("system_config").document("global")
@@ -742,6 +796,26 @@ class SignaloraRepository(
         } catch (_: Exception) {
             // Non-blocking telemetry update
         }
+    }
+
+    fun observeMyAdminRole(userId: String): Flow<AdminRoleDoc?> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Refusing cross-user admin role listener." }
+        val path = "admins/$userId"
+        emitAll(
+            db.collection("admins").document(userId)
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(AdminRoleDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else {
+                        null
+                    }
+                }
+                .catch { error ->
+                    unwrapAndThrowFirestoreFlowError(error, OperationType.GET, path, uid)
+                }
+        )
     }
 
     fun observeAdmins(): Flow<List<AdminRoleDoc>> = flow {

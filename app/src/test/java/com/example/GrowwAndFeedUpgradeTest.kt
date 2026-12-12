@@ -34,10 +34,14 @@ import com.example.domain.model.NewsEventItem
 import com.example.domain.model.OhlcCandle
 import com.example.domain.model.OptionChainSnapshot
 import com.example.domain.model.ProviderTelemetry
+import com.example.domain.model.RbacTier
 import com.example.domain.model.SegmentAvailabilityStatus
 import com.example.domain.model.SignalConfirmationStage
 import com.example.domain.model.Timeframe
 import com.example.domain.model.TradeActionType
+import com.example.domain.model.UserProfile
+import com.example.domain.model.AdminRoleDoc
+import com.example.domain.model.UserRole
 import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.ConnectionDashboardScreen
 import com.example.ui.theme.AppThemeMode
@@ -53,6 +57,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -412,7 +417,9 @@ class GrowwAndFeedUpgradeTest {
             repository = SignaloraRepository(FirebaseFirestore.getInstance()),
             marketDataProvider = createStageAFakeProvider(),
             aiRepository = SignaloraAiRepository(),
-            prefsRepository = PreferencesRepository(context)
+            prefsRepository = PreferencesRepository(context),
+            authEmailOverride = SignaloraRepository.BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
+            authEmailVerifiedOverride = true
         )
         vm.setSelectedMarketProvider("GROWW_API_PROXY")
 
@@ -441,7 +448,9 @@ class GrowwAndFeedUpgradeTest {
             repository = SignaloraRepository(FirebaseFirestore.getInstance()),
             marketDataProvider = createStageAFakeProvider(),
             aiRepository = SignaloraAiRepository(),
-            prefsRepository = PreferencesRepository(context)
+            prefsRepository = PreferencesRepository(context),
+            authEmailOverride = SignaloraRepository.BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
+            authEmailVerifiedOverride = true
         )
         vm.setSelectedMarketProvider("GROWW_API_PROXY")
 
@@ -457,5 +466,128 @@ class GrowwAndFeedUpgradeTest {
         composeTestRule.onNodeWithTag("groww_subscription_stage_switch").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("groww_test_connection_btn").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("groww_full_diagnostics_btn").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `UNAVAILABLE quotes are not miscounted as stale symbols and diagnostics do not forge market data timestamp`() = runBlocking {
+        val tuesdayOpenIst = istEpoch(2026, Calendar.MAY, 12, 11, 0)
+        val provider = HybridIndianMarketDataProvider(stubHttpClient(200, """{"ok":true,"code":"CONNECTED","message":"Proxy healthy"}"""))
+        provider.updateProviderConfig("GROWW_API_PROXY", "https://proxy.signalora.example")
+        provider.updateGrowwSettings(paidSubscriptionActive = false, liveFeedEnabled = false)
+
+        val diag = provider.runGrowwDiagnostic("health")
+        assertTrue(diag.ok)
+        val telemetry = provider.getTelemetry()
+        assertEquals("No market data received yet", telemetry.lastUpdatedIst)
+        assertFalse(telemetry.websocketAvailable)
+
+        val unavailableBatch = IndianMarketCatalog.instruments.map { inst ->
+            MarketQuote(
+                instrument = inst,
+                lastPrice = null,
+                open = null,
+                high = null,
+                low = null,
+                previousClose = null,
+                volume = null,
+                changePercent = null,
+                exchangeTimestampEpochSec = null,
+                exchangeTimestampIst = "12 May 2026",
+                fetchedAtIst = "12 May 2026",
+                freshness = DataFreshness.UNAVAILABLE,
+                sourceLabel = "Groww Stage A"
+            )
+        }
+        val state = LiveDataValidationEngine.buildConnectionDashboardState(
+            providerMode = "GROWW_API_PROXY",
+            endpointConfigured = true,
+            telemetry = telemetry,
+            quotes = unavailableBatch,
+            optionChains = emptyMap(),
+            futuresMap = emptyMap(),
+            reconnectAttempts = 0,
+            nowEpochMillis = tuesdayOpenIst,
+            growwPaidSubscriptionActive = false,
+            growwLiveFeedEnabled = false
+        )
+        assertEquals(0, state.staleSymbolsCount)
+        assertEquals(unavailableBatch.size, state.unavailableSymbolsCount)
+        assertEquals(0, state.validQuotesCount)
+        assertEquals("No market data received yet", state.lastMarketDataIst)
+    }
+
+    @Test
+    fun `GrowwInstrumentMaster parses over 25000 CSV rows without truncation and computes exchange breakdown`() {
+        val header = "exchange,exchange_token,trading_symbol,groww_symbol,name,instrument_type,segment,underlying_symbol,expiry_date,strike_price,lot_size,tick_size,buy_allowed,sell_allowed"
+        val sb = StringBuilder(header).append('\n')
+        for (i in 1..20500) {
+            sb.append("NSE,").append(i).append(",SYM").append(i).append(",NSE-SYM").append(i)
+                .append(",Company ").append(i).append(",EQ,CASH,SYM").append(i).append(",,,1,0.05,1,1\n")
+        }
+        sb.append("BSE,99999,SENSEX26MAY80000CE,BSE-SENSEX-28May2026-80000-CE,SENSEX CE,CE,FNO,SENSEX,2026-05-28,80000,20,0.05,1,1\n")
+        val parsed = GrowwInstrumentMaster.parseCsv(sb.toString())
+        assertEquals(20501, parsed.size)
+        val breakdown = GrowwInstrumentMaster.summarize(parsed)
+        assertEquals(20501, breakdown.total)
+        assertEquals(20500, breakdown.nseCount)
+        assertEquals(1, breakdown.bseCount)
+        assertEquals(20500, breakdown.cashCount)
+        assertEquals(1, breakdown.fnoCount)
+    }
+
+    @Test
+    fun `RBAC computes 4 distinct tiers case-insensitively and restricts non-owner access banner in UI`() {
+        assertEquals(
+            RbacTier.OWNER,
+            SignaloraViewModel.computeRbacTier(
+                profile = UserProfile(userId = "u1", email = "other@example.com", role = UserRole.FREE_USER.name),
+                adminDoc = null,
+                authIdentity = "AtoZGas26@gmail.com" to true
+            )
+        )
+        assertEquals(
+            RbacTier.ADMIN,
+            SignaloraViewModel.computeRbacTier(
+                profile = null,
+                adminDoc = AdminRoleDoc(uid = "u2", role = UserRole.ADMIN.name, status = "ACTIVE"),
+                authIdentity = "ops@example.com" to true
+            )
+        )
+        assertEquals(
+            RbacTier.STAFF,
+            SignaloraViewModel.computeRbacTier(
+                profile = UserProfile(userId = "u3", role = UserRole.STAFF.name),
+                adminDoc = null,
+                authIdentity = "staff@example.com" to true
+            )
+        )
+        assertEquals(
+            RbacTier.NON_OWNER,
+            SignaloraViewModel.computeRbacTier(
+                profile = UserProfile(userId = "u4", role = UserRole.FREE_USER.name),
+                adminDoc = null,
+                authIdentity = "trader@example.com" to true
+            )
+        )
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val nonOwnerVm = SignaloraViewModel(
+            currentUserId = "regular-user",
+            repository = SignaloraRepository(FirebaseFirestore.getInstance()),
+            marketDataProvider = createStageAFakeProvider(),
+            aiRepository = SignaloraAiRepository(),
+            prefsRepository = PreferencesRepository(context),
+            authEmailOverride = "trader@example.com",
+            authEmailVerifiedOverride = true
+        )
+        composeTestRule.setContent {
+            SignaloraTheme(themeMode = AppThemeMode.DARK) {
+                AdminPanelScreen(viewModel = nonOwnerVm, onBack = {})
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("rbac_access_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Restricted: Protected Owner Controls (Read-Only Non-Owner)")
+            .assertIsDisplayed()
     }
 }

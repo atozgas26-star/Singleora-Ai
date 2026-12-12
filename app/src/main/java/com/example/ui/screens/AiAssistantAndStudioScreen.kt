@@ -264,7 +264,7 @@ private fun VisualStudioTab(viewModel: SignaloraViewModel) {
                         Spacer(Modifier.width(8.dp))
                         Column {
                             Text("SIGNALORA VISUAL STUDIO", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text("Powered by gemini-nano-banana-3 via Firebase AI Logic", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Powered by gemini-nano-banana-2.1 via Firebase AI Logic", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
 
@@ -349,7 +349,7 @@ private fun VisualStudioTab(viewModel: SignaloraViewModel) {
                         ) {
                             CircularProgressIndicator()
                             Spacer(Modifier.height(10.dp))
-                            Text("Generating ${resolution.label} image with gemini-nano-banana-3 (may take 30–60s)...", style = MaterialTheme.typography.bodySmall)
+                            Text("Generating ${resolution.label} image with gemini-nano-banana-2.1 (may take 30–60s)...", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

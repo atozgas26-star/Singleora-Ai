@@ -33,7 +33,7 @@ service cloud.firestore {
         'email_verified' in request.auth.token &&
         'email' in request.auth.token &&
         request.auth.token.email_verified == true &&
-        request.auth.token.email == 'atozgas26@gmail.com';
+        request.auth.token.email.lower() == 'atozgas26@gmail.com';
     }
 
     function isSuperAdmin() {
@@ -49,6 +49,16 @@ service cloud.firestore {
       return isSuperAdmin() || (
         isSignedIn() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in ['ADMIN', 'SUPER_ADMIN'] &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'ACTIVE'
+      );
+    }
+
+    function isStaffOrAdmin() {
+      return isAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'STAFF' &&
         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'ACTIVE'
       );
     }
@@ -59,7 +69,7 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
-        data.role in ['FREE_USER', 'PREMIUM_USER', 'ADMIN', 'SUPER_ADMIN'] &&
+        data.role in ['FREE_USER', 'PREMIUM_USER', 'STAFF', 'ADMIN', 'SUPER_ADMIN'] &&
         data.subscriptionTier in ['FREE', 'MONTHLY', 'YEARLY', 'PREMIUM'] &&
         data.subscriptionStatus in ['INACTIVE', 'ACTIVE', 'EXPIRED', 'CANCELLED'] &&
         data.sebiRiskAcknowledged is bool &&
@@ -178,7 +188,7 @@ service cloud.firestore {
       return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
-        data.role in ['ADMIN', 'SUPER_ADMIN'] &&
+        data.role in ['STAFF', 'ADMIN', 'SUPER_ADMIN'] &&
         data.status in ['ACTIVE', 'DISABLED'] &&
         data.permissions is list && data.permissions.size() <= 20 &&
         (data.permissions.size() == 0 || (data.permissions[0] is string && data.permissions[0].size() <= 60)) &&
@@ -189,7 +199,7 @@ service cloud.firestore {
 
     function isValidSystemConfig(data) {
       return data.configType is string && data.configType.size() >= 1 && data.configType.size() <= 40 &&
-        data.providerMode in ['PUBLIC_DELAYED_FEED', 'LICENSED_PROXY', 'OFFLINE_REFERENCE'] &&
+        data.providerMode in ['PUBLIC_DELAYED_FEED', 'GROWW_API_PROXY', 'LICENSED_PROXY', 'OFFLINE_REFERENCE'] &&
         data.providerBaseUrl is string && data.providerBaseUrl.size() <= 300 &&
         data.refreshIntervalSec is int && data.refreshIntervalSec >= 5 && data.refreshIntervalSec <= 3600 &&
         data.minConfidenceThreshold is int && data.minConfidenceThreshold >= 40 && data.minConfidenceThreshold <= 95 &&
@@ -253,7 +263,7 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isBootstrappedSuperAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isSuperAdmin());
 
       allow create: if isSignedIn() && isValidId(userId) && isOwner(userId) &&
         incoming().userId == request.auth.uid &&
@@ -269,6 +279,9 @@ service cloud.firestore {
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt && (
           (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'updatedAt'])) ||
+          (isBootstrappedSuperAdmin() && isOwner(userId) &&
+            incoming().role == 'SUPER_ADMIN' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'role', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'updatedAt'])) ||
           (isOwner(userId) &&
             incoming().role == existing().role &&
             incoming().subscriptionTier == existing().subscriptionTier &&
@@ -379,7 +392,7 @@ service cloud.firestore {
     // Server-verified Admin RBAC assignments
     match /admins/{adminUid} {
       allow get: if isSignedIn() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
-      allow list: if isBootstrappedSuperAdmin();
+      allow list: if isSuperAdmin();
       allow create: if isSignedIn() && isValidId(adminUid) && isSuperAdmin() &&
         incoming().uid == adminUid &&
         incoming().keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'permissions', 'assignedByUid', 'createdAt', 'updatedAt']) &&
@@ -401,17 +414,21 @@ service cloud.firestore {
         incoming().keys().hasAll(['configType', 'providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'currencySessionHours', 'commoditySessionHours', 'updatedByUid', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['configType', 'providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'legalComplianceVerified', 'singleBestSignalOnly', 'maxRiskPerTradePct', 'maxDailyRiskPct', 'noTradeOnStaleData', 'privateOwnerTestingMode', 'eventShieldEnabled', 'eventShieldForcePause', 'privacyPolicyReviewed', 'termsReviewed', 'securityTested', 'lastScanAtIst', 'instrumentsScannedCount', 'signalsGeneratedCount', 'rejectedSignalsCount', 'currencySessionHours', 'commoditySessionHours', 'signalEnginePaused', 'autoScanEnabled', 'indexOptionsAutoEnabled', 'minOptionVolume', 'minOptionOi', 'maxBidAskSpreadPct', 'preferredMoneyness', 'defaultSignalExpiryMin', 'updatedByUid', 'createdAt', 'updatedAt']) &&
         isValidSystemConfig(incoming());
-      allow update: if isSignedIn() && isValidId(configId) && isSuperAdmin() &&
+      allow update: if isSignedIn() && isValidId(configId) &&
         isValidSystemConfig(incoming()) &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'legalComplianceVerified', 'singleBestSignalOnly', 'maxRiskPerTradePct', 'maxDailyRiskPct', 'noTradeOnStaleData', 'privateOwnerTestingMode', 'eventShieldEnabled', 'eventShieldForcePause', 'privacyPolicyReviewed', 'termsReviewed', 'securityTested', 'lastScanAtIst', 'instrumentsScannedCount', 'signalsGeneratedCount', 'rejectedSignalsCount', 'currencySessionHours', 'commoditySessionHours', 'signalEnginePaused', 'autoScanEnabled', 'indexOptionsAutoEnabled', 'minOptionVolume', 'minOptionOi', 'maxBidAskSpreadPct', 'preferredMoneyness', 'defaultSignalExpiryMin', 'updatedByUid', 'updatedAt']);
+        incoming().createdAt == existing().createdAt && (
+          (isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['providerMode', 'providerBaseUrl', 'refreshIntervalSec', 'minConfidenceThreshold', 'minRiskReward', 'monthlyPriceInr', 'yearlyPriceInr', 'premiumPriceInr', 'sebiApprovalActive', 'legalComplianceVerified', 'singleBestSignalOnly', 'maxRiskPerTradePct', 'maxDailyRiskPct', 'noTradeOnStaleData', 'privateOwnerTestingMode', 'eventShieldEnabled', 'eventShieldForcePause', 'privacyPolicyReviewed', 'termsReviewed', 'securityTested', 'lastScanAtIst', 'instrumentsScannedCount', 'signalsGeneratedCount', 'rejectedSignalsCount', 'currencySessionHours', 'commoditySessionHours', 'signalEnginePaused', 'autoScanEnabled', 'indexOptionsAutoEnabled', 'minOptionVolume', 'minOptionOi', 'maxBidAskSpreadPct', 'preferredMoneyness', 'defaultSignalExpiryMin', 'updatedByUid', 'updatedAt'])) ||
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['signalEnginePaused', 'autoScanEnabled', 'eventShieldForcePause', 'updatedByUid', 'updatedAt']))
+        );
       allow delete: if false;
     }
 
     // Immutable Security & Activity Audit Logs
     match /audit_logs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) && isSuperAdmin();
-      allow list: if isBootstrappedSuperAdmin() && resource.data.category != '';
+      allow list: if isSuperAdmin() && resource.data.category != '';
       allow create: if isSignedIn() && isValidId(logId) &&
         incoming().actorUid == request.auth.uid &&
         incoming().keys().hasAll(['actorUid', 'actorEmail', 'category', 'action', 'targetPath', 'details', 'createdAt']) &&
@@ -423,7 +440,7 @@ service cloud.firestore {
     // Immutable Signal Validation & Provider Error Logs (Owner Control Centre)
     match /error_logs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) && isSuperAdmin();
-      allow list: if isBootstrappedSuperAdmin() && resource.data.severity != '';
+      allow list: if isSuperAdmin() && resource.data.severity != '';
       allow create: if isSignedIn() && isValidId(logId) &&
         incoming().actorUid == request.auth.uid &&
         incoming().keys().hasAll(['actorUid', 'symbol', 'errorCode', 'severity', 'source', 'message', 'timestampIst', 'createdAt']) &&

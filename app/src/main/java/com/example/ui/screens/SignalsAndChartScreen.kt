@@ -90,7 +90,7 @@ fun SignalsAndChartScreen(
     val autoExits by viewModel.autoExitAlerts.collectAsStateWithLifecycle()
     val lastAutoScanIst by viewModel.lastAutoScanIst.collectAsStateWithLifecycle()
     val signalNotice by viewModel.signalStatusNotice.collectAsStateWithLifecycle()
-    val aiExplanation by viewModel.aiSignalExplanation.collectAsStateWithLifecycle()
+    val aiExplanations by viewModel.aiSignalExplanations.collectAsStateWithLifecycle()
     val historyState by viewModel.signalHistoryState.collectAsStateWithLifecycle()
     val publishedSignals by viewModel.publishedSignals.collectAsStateWithLifecycle()
     val trackingFilter by viewModel.selectedTrackingModeFilter.collectAsStateWithLifecycle()
@@ -262,8 +262,8 @@ fun SignalsAndChartScreen(
                         item {
                             GeneratedSignalCard(
                                 signal = sig,
-                                aiExplanationState = aiExplanation,
-                                onExplainWithAi = { viewModel.explainCurrentSignalWithAi() },
+                                aiExplanationState = aiExplanations[sig.id] ?: UiState.Success(""),
+                                onExplainWithAi = { viewModel.explainSpecificSignalWithAi(sig) },
                                 onSaveRecord = { viewModel.recordSignalManually(sig) }
                             )
                         }
@@ -308,7 +308,7 @@ fun SignalsAndChartScreen(
                         items(autoSignals.take(6), key = { it.id }) { sig ->
                             GeneratedSignalCard(
                                 signal = sig,
-                                aiExplanationState = aiExplanation,
+                                aiExplanationState = aiExplanations[sig.id] ?: UiState.Success(""),
                                 onExplainWithAi = { viewModel.explainSpecificSignalWithAi(sig) },
                                 onSaveRecord = { viewModel.recordSignalManually(sig) }
                             )

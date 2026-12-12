@@ -66,12 +66,11 @@ fun ProfileScreen(
     val localPrefs by viewModel.localPreferences.collectAsStateWithLifecycle()
     val systemConfig by viewModel.systemConfig.collectAsStateWithLifecycle()
     val dailyRisk by viewModel.dailyRiskStatus.collectAsStateWithLifecycle()
+    val rbacTier by viewModel.rbacTier.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
 
     val profile = (profileState as? UiState.Success)?.data
-    val isAdminOrSuper = profile?.roleEnum() == UserRole.ADMIN ||
-        profile?.roleEnum() == UserRole.SUPER_ADMIN ||
-        profile?.email.equals(SignaloraRepository.BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ignoreCase = true)
+    val canOpenControlCentre = rbacTier.canViewControlCentre
 
     var showLegalDialog by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -101,7 +100,7 @@ fun ProfileScreen(
                         Text(profile?.email ?: "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Surface(color = ext.electricBlue.copy(alpha = 0.16f), shape = RoundedCornerShape(8.dp)) {
-                                Text("Role: ${profile?.role ?: "FREE_USER"}", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                Text("Role: ${rbacTier.name} (${profile?.role ?: "FREE_USER"})", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                             }
                             Surface(color = ext.buyContainer, shape = RoundedCornerShape(8.dp)) {
                                 Text(
@@ -116,7 +115,7 @@ fun ProfileScreen(
                 }
             }
 
-            if (isAdminOrSuper) {
+            if (canOpenControlCentre) {
                 item {
                     Button(
                         onClick = onOpenAdminPanel,
