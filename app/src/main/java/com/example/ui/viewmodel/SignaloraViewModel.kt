@@ -18,10 +18,14 @@ import com.example.data.market.MarketDataProvider
 import com.example.domain.analysis.AutomaticExitUpdate
 import com.example.domain.analysis.AutomaticSignalEngine
 import com.example.domain.analysis.BacktestAndValidationEngine
+import com.example.domain.analysis.FnoDashboardBundle
+import com.example.domain.analysis.FnoOptionChainSignalEngine
+import com.example.domain.analysis.FnoSignalAction
 import com.example.domain.analysis.FuturesAndOptionsIntelligenceEngine
 import com.example.domain.analysis.GlobalBestSignalReport
 import com.example.domain.analysis.LiveDataValidationEngine
 import com.example.domain.analysis.NewsEventShieldEngine
+import com.example.domain.analysis.SingleBestFnoSignal
 import com.example.domain.analysis.OptionSignalExplainer
 import com.example.domain.analysis.PerformanceAnalyticsEngine
 import com.example.domain.analysis.PerformanceReport
@@ -492,6 +496,21 @@ class SignaloraViewModel(
     )
     val globalBestSignalReport: StateFlow<GlobalBestSignalReport> = _globalBestSignalReport.asStateFlow()
 
+    private val _fnoDashboardBundle = MutableStateFlow(
+        FnoOptionChainSignalEngine.buildDashboardBundle(
+            selectedSymbol = "NIFTY50",
+            quotes = emptyList(),
+            optionChains = emptyMap(),
+            futuresMap = emptyMap(),
+            feedState = _feedConnectionState.value,
+            activeRecords = emptyList(),
+            eventShield = null,
+            enginePaused = false,
+            dailyRiskCapReached = false
+        )
+    )
+    val fnoDashboardBundle: StateFlow<FnoDashboardBundle> = _fnoDashboardBundle.asStateFlow()
+
     private val _appCheckDiagnostic = MutableStateFlow<AppCheckDiagnosticReport?>(null)
     val appCheckDiagnostic: StateFlow<AppCheckDiagnosticReport?> = _appCheckDiagnostic.asStateFlow()
 
@@ -777,17 +796,26 @@ class SignaloraViewModel(
                 _marketQuotes.value = quotes
                 _providerTelemetry.value = marketDataProvider.getTelemetry()
 
-                // Fetch option chains & futures contracts for all supported Indian indices
+                // Fetch option chains & futures contracts for all supported Indian indices (+ top NSE F&O stocks when authorized live feed is active)
+                val effModeNow = effectiveProviderMode(systemConfig.value, localPreferences.value)
+                val liveFnoAuthorized = effModeNow == "LICENSED_PROXY" ||
+                    (effModeNow == "GROWW_API_PROXY" && localPreferences.value.growwPaidSubscriptionActive)
+                val topFnoStocks = if (liveFnoAuthorized) {
+                    listOf("RELIANCE", "HDFCBANK", "ICICIBANK", "SBIN", "TCS", "INFY")
+                } else emptyList()
+                val chainTargetSymbols = (IndianMarketCatalog.optionIndices + topFnoStocks + _selectedDerivativesSymbol.value).distinct()
+
                 val chainsMap = coroutineScope {
-                    IndianMarketCatalog.optionIndices.map { sym ->
+                    chainTargetSymbols.map { sym ->
                         async { sym to marketDataProvider.fetchOptionChain(sym) }
                     }.awaitAll().toMap()
                 }
                 _allOptionChains.value = chainsMap
                 _optionChain.value = chainsMap[_selectedDerivativesSymbol.value] ?: _optionChain.value
 
+                val futuresTargetSymbols = (IndianMarketCatalog.optionIndices + _selectedDerivativesSymbol.value).distinct()
                 val futuresMap = coroutineScope {
-                    IndianMarketCatalog.optionIndices.map { sym ->
+                    futuresTargetSymbols.map { sym ->
                         async { sym to marketDataProvider.fetchFuturesContract(sym) }
                     }.awaitAll().toMap()
                 }
@@ -1099,6 +1127,25 @@ class SignaloraViewModel(
             )
         }
 
+        // 5. Advanced F&O Option Chain Analysis & Single Best F&O Trade Signal Engine (7-Pillar Confirmation)
+        _fnoDashboardBundle.value = withContext(Dispatchers.Default) {
+            FnoOptionChainSignalEngine.buildDashboardBundle(
+                selectedSymbol = _selectedDerivativesSymbol.value,
+                quotes = quotes,
+                optionChains = chainsMap,
+                futuresMap = futuresMap,
+                feedState = feedState,
+                activeRecords = currentRecords,
+                eventShield = shield,
+                enginePaused = cfg.signalEnginePaused || blockedByPrivateTesting,
+                dailyRiskCapReached = dailyRisk.isDailyCapReached || cpStatus.isRiskLocked,
+                allowOptionSellingStrategies = true,
+                minConfidence = maxOf(cfg.minConfidenceThreshold.toInt(), prefs.aiSignalMinConfidence),
+                minRiskReward = cfg.minRiskReward,
+                nowEpochMillis = now
+            )
+        }
+
         if (exitUpdates.isNotEmpty()) {
             _autoExitAlerts.value = (exitUpdates + _autoExitAlerts.value).distinctBy { "${it.recordId}_${it.newStatus.name}" }.take(25)
         }
@@ -1405,14 +1452,105 @@ class SignaloraViewModel(
         viewModelScope.launch {
             val chain = marketDataProvider.fetchOptionChain(symbol, expiryDate)
             _optionChain.value = chain
-            _allOptionChains.value = _allOptionChains.value + (symbol to chain)
-            _futuresContract.value = marketDataProvider.fetchFuturesContract(symbol)
+            val updatedChains = _allOptionChains.value + (symbol to chain)
+            _allOptionChains.value = updatedChains
+            val fut = marketDataProvider.fetchFuturesContract(symbol)
+            _futuresContract.value = fut
+            val updatedFutures = _allFuturesContracts.value + (symbol to fut)
+            _allFuturesContracts.value = updatedFutures
+            val quoteMap = _marketQuotes.value.associateBy { it.instrument.symbol }
+            _futuresReports.value = _futuresReports.value + (
+                symbol to FuturesAndOptionsIntelligenceEngine.analyzeFuturesContract(fut, quoteMap[symbol])
+            )
             _providerTelemetry.value = marketDataProvider.getTelemetry()
+
+            val currentRecords = (signalHistoryState.value as? UiState.Success)?.data.orEmpty()
+            val cfg = systemConfig.value
+            val prefs = localPreferences.value
+            _fnoDashboardBundle.value = withContext(Dispatchers.Default) {
+                FnoOptionChainSignalEngine.buildDashboardBundle(
+                    selectedSymbol = symbol,
+                    quotes = _marketQuotes.value,
+                    optionChains = updatedChains,
+                    futuresMap = updatedFutures,
+                    feedState = _feedConnectionState.value,
+                    activeRecords = currentRecords,
+                    eventShield = _eventShieldStatus.value,
+                    enginePaused = cfg.signalEnginePaused,
+                    dailyRiskCapReached = false,
+                    allowOptionSellingStrategies = true,
+                    minConfidence = maxOf(cfg.minConfidenceThreshold.toInt(), prefs.aiSignalMinConfidence),
+                    minRiskReward = cfg.minRiskReward
+                )
+            }
         }
     }
 
     fun selectOptionChainExpiry(expiry: String?) {
         loadDerivatives(_selectedDerivativesSymbol.value, expiry)
+    }
+
+    /**
+     * Manual user action to log a confirmed Single Best F&O Signal into Signal History.
+     * Strictly research/signal logging only — zero automatic broker execution.
+     */
+    fun saveSingleBestFnoSignalToHistory(signal: SingleBestFnoSignal) {
+        if (!signal.action.isActionable || signal.entryPrice == null || signal.stopLoss == null || signal.target1 == null) {
+            _feedbackMessage.value = "Cannot save: Only confirmed actionable F&O signals can be recorded."
+            return
+        }
+        val inst = IndianMarketCatalog.findBySymbol(signal.underlyingSymbol)
+            ?: IndianMarketCatalog.instruments.first()
+        val quote = _marketQuotes.value.firstOrNull { it.instrument.symbol == signal.underlyingSymbol }
+        val indicators = if (quote != null && quote.candles.size >= 15) {
+            TechnicalIndicatorEngine.analyzeAll(quote.candles)
+        } else {
+            TechnicalIndicators(
+                rsi14 = 50.0, macdLine = 0.0, macdSignal = 0.0, macdHistogram = 0.0,
+                ema9 = signal.entryPrice, ema20 = signal.entryPrice, ema50 = signal.entryPrice, ema200 = signal.entryPrice,
+                sma20 = signal.entryPrice, sma50 = signal.entryPrice, vwap = signal.entryPrice,
+                supertrendValue = signal.entryPrice, supertrendBullish = signal.action.isBullishView,
+                bollingerUpper = signal.target2 ?: signal.target1, bollingerMiddle = signal.entryPrice,
+                bollingerLower = signal.stopLoss, atr14 = kotlin.math.abs(signal.entryPrice - signal.stopLoss),
+                adx14 = 22.0, plusDi = 22.0, minusDi = 18.0,
+                support1 = signal.stopLoss, support2 = signal.stopLoss,
+                resistance1 = signal.target1, resistance2 = signal.target2 ?: signal.target1,
+                pivot = signal.entryPrice, fib382 = signal.entryPrice, fib500 = signal.entryPrice,
+                fib618 = signal.entryPrice, volumeRatio = 1.0,
+                candlestickPatterns = emptyList(), trendSummary = signal.action.label
+            )
+        }
+        val mappedSignalType = when (signal.action) {
+            FnoSignalAction.BUY_CE, FnoSignalAction.SELL_PE -> SignalType.STRONG_BUY
+            FnoSignalAction.BUY_PE, FnoSignalAction.SELL_CE -> SignalType.STRONG_SELL
+            else -> SignalType.HOLD
+        }
+        val tradingSignal = com.example.domain.model.TradingSignal(
+            id = "fno_${signal.underlyingSymbol}_${signal.strikePrice?.toInt() ?: 0}_${signal.optionType.label}_${System.currentTimeMillis()}",
+            instrument = inst,
+            signalType = mappedSignalType,
+            optionType = signal.optionType,
+            strikePrice = signal.strikePrice,
+            expiryDateIst = signal.expiryDateIst,
+            tradingSymbol = signal.contractHeadline,
+            entryLow = signal.entryPrice,
+            entryHigh = signal.entryPrice,
+            stopLoss = signal.stopLoss,
+            target1 = signal.target1,
+            target2 = signal.target2 ?: signal.target1,
+            target3 = signal.target3 ?: signal.target2 ?: signal.target1,
+            riskReward = signal.riskReward ?: 1.5,
+            confidenceScore = signal.confidenceScore,
+            timeframe = Timeframe.M15,
+            generatedAtIst = signal.generatedAtIst,
+            expiresAtIst = signal.signalValidityIst,
+            marketDataTimestampIst = signal.generatedAtIst,
+            freshness = signal.freshness,
+            indicators = indicators,
+            technicalExplanation = signal.detailedReasoning,
+            riskDisclosure = "Signals & research only. Manual execution required. No guaranteed profits."
+        )
+        recordSignalManually(tradingSignal)
     }
 
     // --- GROWW API & FEED DIAGNOSTICS (OWNER CONTROLS) ---

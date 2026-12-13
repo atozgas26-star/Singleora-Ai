@@ -52,6 +52,7 @@ import com.example.ui.theme.SignaloraMonoLarge
 import com.example.ui.theme.SignaloraMonoSmall
 import com.example.ui.viewmodel.SignaloraViewModel
 import com.example.ui.viewmodel.UiState
+import com.example.ui.components.TerminalAmbientBackground
 import java.util.Locale
 
 @Composable
@@ -89,7 +90,7 @@ fun PortfolioScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    TerminalAmbientBackground(contentAlignment = Alignment.TopCenter) {
         Column(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
             // Paper-Tracking Portfolio Summary Header
             Surface(

@@ -109,6 +109,7 @@ import com.example.ui.components.InstitutionalStatusBadge
 import com.example.ui.components.IstClockBanner
 import com.example.ui.components.SignalBadge
 import com.example.ui.components.SignaloraTopHeader
+import com.example.ui.components.TerminalAmbientBackground
 import com.example.ui.components.TradeActionChip
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.HighlightCyan
@@ -147,6 +148,8 @@ fun HomeDashboardScreen(
     val quotes by viewModel.marketQuotes.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshingMarket.collectAsStateWithLifecycle()
     val globalBestReport by viewModel.globalBestSignalReport.collectAsStateWithLifecycle()
+    val fnoBundle by viewModel.fnoDashboardBundle.collectAsStateWithLifecycle()
+    val feedState by viewModel.feedConnectionState.collectAsStateWithLifecycle()
     val watchlistsState by viewModel.watchlistsState.collectAsStateWithLifecycle()
     val alerts by viewModel.alerts.collectAsStateWithLifecycle()
     val nextBestTradeOpportunity by viewModel.nextBestTradeOpportunity.collectAsStateWithLifecycle()
@@ -167,9 +170,10 @@ fun HomeDashboardScreen(
     }
     val niftyQuote = benchmarkBySymbol["NIFTY50"] ?: placeholderQuote("NIFTY50", istClock)
     val bankNiftyQuote = benchmarkBySymbol["BANKNIFTY"] ?: placeholderQuote("BANKNIFTY", istClock)
+    val finNiftyQuote = benchmarkBySymbol["FINNIFTY"] ?: placeholderQuote("FINNIFTY", istClock)
     val secondaryBenchmarks = remember(benchmarkBySymbol) {
         IndianMarketCatalog.defaultBenchmarks
-            .filter { it != "NIFTY50" && it != "BANKNIFTY" }
+            .filter { it !in setOf("NIFTY50", "BANKNIFTY", "FINNIFTY") }
             .mapNotNull { benchmarkBySymbol[it] }
     }
 
@@ -188,12 +192,7 @@ fun HomeDashboardScreen(
     }
     var moversTab by remember { mutableIntStateOf(0) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentAlignment = Alignment.TopCenter
-    ) {
+    TerminalAmbientBackground(contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -206,7 +205,7 @@ fun HomeDashboardScreen(
             // 1. Official SIGNALORA AI Brand Top Header
             item(key = "header") {
                 SignaloraTopHeader(
-                    subtitle = "INSTITUTIONAL AI TRADING RESEARCH",
+                    subtitle = "INSTITUTIONAL AI TRADING TERMINAL",
                     unreadAlerts = unreadAlerts,
                     onRefresh = { viewModel.refreshMarketData() },
                     onSearch = onNavigateSearch,
@@ -227,18 +226,18 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // 2. Live Market Status & IST Clock (Clean — no proxy/subscription/auth clutter)
+            // 2. Live Market Status & IST Clock
             item(key = "live_market_status") {
                 IstClockBanner(istClock = istClock, marketStatus = marketStatus)
             }
 
-            // 3. Institutional Index Spotlight: NIFTY 50 & BANKNIFTY + Secondary Indices
+            // 3. Institutional Index Spotlight: NIFTY 50, BANKNIFTY & FINNIFTY + Secondary Indices
             item(key = "indices_spotlight") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeaderRow(
-                        title = "INDIAN MARKET BENCHMARKS",
-                        actionLabel = "Charts",
-                        onAction = { onOpenSymbol("NIFTY50") }
+                        title = "LIVE MARKET • NIFTY • BANKNIFTY • FINNIFTY",
+                        actionLabel = "Option Chain",
+                        onAction = onNavigateOptions
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -247,7 +246,7 @@ fun HomeDashboardScreen(
                         SpotlightIndexCard(
                             quote = niftyQuote,
                             displayName = "NIFTY 50",
-                            onClick = { onOpenSymbol("NIFTY50") },
+                            onClick = { onNavigateOptionsFor("NIFTY50") },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("home_nifty50_card")
@@ -255,24 +254,44 @@ fun HomeDashboardScreen(
                         SpotlightIndexCard(
                             quote = bankNiftyQuote,
                             displayName = "BANKNIFTY",
-                            onClick = { onOpenSymbol("BANKNIFTY") },
+                            onClick = { onNavigateOptionsFor("BANKNIFTY") },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("home_banknifty_card")
                         )
                     }
+                    SpotlightIndexCard(
+                        quote = finNiftyQuote,
+                        displayName = "FINNIFTY",
+                        onClick = { onNavigateOptionsFor("FINNIFTY") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_finnifty_card")
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(secondaryBenchmarks, key = { it.instrument.symbol }) { q ->
                             CompactBenchmarkChipCard(
                                 quote = q,
-                                onClick = { onOpenSymbol(q.instrument.symbol) }
+                                onClick = { onNavigateOptionsFor(q.instrument.symbol) }
                             )
                         }
                     }
                 }
             }
 
-            // 4. Central GLOBAL BEST SIGNAL AI (1 Strongest Qualified Setup Across All 3 Engines)
+            // 4. Prominent AI SINGLE TRADE SIGNAL (BUY CE / BUY PE / SELL CE / SELL PE / NO TRADE)
+            item(key = "ai_single_trade_signal") {
+                FnoSingleSignalHeroCard(
+                    signal = fnoBundle.singleBestSignal,
+                    dataSourceLabel = feedState.providerName,
+                    onSaveSignalToHistory = { sig -> viewModel.saveSingleBestFnoSignalToHistory(sig) },
+                    onOpenOptionChain = onNavigateOptionsFor,
+                    onAskAiAssistant = onNavigateAiAssistant,
+                    onReconnectFeed = { viewModel.reconnectMarketFeed() }
+                )
+            }
+
+            // 5. Central GLOBAL BEST SIGNAL AI (Cross-Segment Summary: Equity / Stock F&O / Index F&O)
             item(key = "global_best_signal") {
                 GlobalBestSignalHeroCard(
                     report = globalBestReport,
@@ -592,6 +611,14 @@ private fun SpotlightIndexCard(
                         )
                     }
                 }
+
+                Text(
+                    text = "${quote.sourceLabel} • ${quote.exchangeTimestampIst}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

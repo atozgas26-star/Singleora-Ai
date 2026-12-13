@@ -33,7 +33,12 @@ data class SignaloraExtendedColors(
     val cardBorder: Color,
     val elevatedSurface: Color,
     val heroGradientStart: Color,
-    val heroGradientEnd: Color
+    val heroGradientEnd: Color,
+    val glassSurface: Color,
+    val glassSurfaceTop: Color,
+    val navyGradientTop: Color,
+    val navyGradientBottom: Color,
+    val isDark: Boolean
 )
 
 private val DarkExtendedColors = SignaloraExtendedColors(
@@ -54,8 +59,13 @@ private val DarkExtendedColors = SignaloraExtendedColors(
     optionsPurpleContainer = OptionsPurpleContainer,
     cardBorder = CharcoalBorder,
     elevatedSurface = CharcoalSurfaceElevated,
-    heroGradientStart = RoyalIndigoDark,
-    heroGradientEnd = Color(0xFF152A5E)
+    heroGradientStart = Color(0xFF0E1D42),
+    heroGradientEnd = Color(0xFF1A2D63),
+    glassSurface = Color(0xE60D172E),
+    glassSurfaceTop = Color(0xF2152447),
+    navyGradientTop = CharcoalBg,
+    navyGradientBottom = NavyGradientBottom,
+    isDark = true
 )
 
 private val LightExtendedColors = SignaloraExtendedColors(
@@ -72,24 +82,29 @@ private val LightExtendedColors = SignaloraExtendedColors(
     royalIndigoContainer = RoyalIndigoContainerLight,
     cyan = Color(0xFF0284C7),
     cyanContainer = Color(0xFFE0F2FE),
-    optionsPurple = Color(0xFF7C3AED),
+    optionsPurple = OptionsPurpleDark,
     optionsPurpleContainer = Color(0xFFEDE9FE),
     cardBorder = LightBorder,
     elevatedSurface = LightSurfaceElevated,
-    heroGradientStart = RoyalIndigo,
-    heroGradientEnd = ElectricBlue
+    heroGradientStart = Color(0xFF1D4ED8),
+    heroGradientEnd = Color(0xFF4F46E5),
+    glassSurface = Color(0xF5FFFFFF),
+    glassSurfaceTop = Color(0xFFF4F8FF),
+    navyGradientTop = LightBg,
+    navyGradientBottom = Color(0xFFEAF0FA),
+    isDark = false
 )
 
 val LocalSignaloraColors = staticCompositionLocalOf { DarkExtendedColors }
 
 private val SignaloraDarkColorScheme = darkColorScheme(
-    primary = RoyalIndigoLight,
+    primary = ElectricBlue,
     onPrimary = PureWhite,
-    primaryContainer = RoyalIndigoDark,
+    primaryContainer = ElectricBlueContainer,
     onPrimaryContainer = PureWhite,
-    secondary = ElectricBlue,
+    secondary = OptionsPurple,
     onSecondary = PureWhite,
-    secondaryContainer = ElectricBlueContainer,
+    secondaryContainer = OptionsPurpleContainer,
     onSecondaryContainer = PureWhite,
     tertiary = HighlightCyan,
     onTertiary = CharcoalBg,

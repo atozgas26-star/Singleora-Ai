@@ -71,6 +71,7 @@ import com.example.ui.components.FinancialCandlestickChart
 import com.example.ui.components.MacdHistogramChart
 import com.example.ui.components.RsiOscillatorChart
 import com.example.ui.components.SignalBadge
+import com.example.ui.components.TerminalAmbientBackground
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.LocalSignaloraColors
 import com.example.ui.theme.PureWhite
@@ -115,7 +116,7 @@ fun SignalsAndChartScreen(
 
     val ext = LocalSignaloraColors.current
 
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    TerminalAmbientBackground(contentAlignment = Alignment.TopCenter) {
         Column(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
             TabRow(selectedTabIndex = selectedTab) {
                 Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Stock Chart & TA") })

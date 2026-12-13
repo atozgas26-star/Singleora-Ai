@@ -28,16 +28,19 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ReceiptLong
-import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.ShowChart
-import androidx.compose.material.icons.filled.Analytics
-import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.outlined.Analytics
-import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.CandlestickChart
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -152,9 +155,10 @@ data class MainNavTab(
 
 val SIGNALORA_MAIN_TABS = listOf(
     MainNavTab(SignaloraRoutes.HOME, "Home", Icons.Filled.Home, Icons.Outlined.Home),
-    MainNavTab(SignaloraRoutes.ORDERS, "Trade", Icons.AutoMirrored.Filled.ReceiptLong, Icons.AutoMirrored.Outlined.ReceiptLong),
-    MainNavTab(SignaloraRoutes.RESEARCH, "Analytics", Icons.Filled.Analytics, Icons.Outlined.Analytics),
-    MainNavTab(SignaloraRoutes.MORE, "More", Icons.Filled.Apps, Icons.Outlined.Apps)
+    MainNavTab(SignaloraRoutes.DERIVATIVES, "Markets", Icons.Filled.CandlestickChart, Icons.Outlined.CandlestickChart),
+    MainNavTab(SignaloraRoutes.SIGNALS, "Signals", Icons.Filled.Bolt, Icons.Outlined.Bolt),
+    MainNavTab(SignaloraRoutes.PORTFOLIO, "Portfolio", Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
+    MainNavTab(SignaloraRoutes.SETTINGS, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
 )
 
 class MainActivity : ComponentActivity() {
@@ -299,35 +303,42 @@ fun SignaloraBottomBar(
     currentRoute: String?,
     onSelectRoute: (String) -> Unit
 ) {
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp
-    ) {
-        SIGNALORA_MAIN_TABS.forEach { tab ->
-            val selected = currentRoute == tab.route
-            NavigationBarItem(
-                selected = selected,
-                onClick = { onSelectRoute(tab.route) },
-                icon = {
-                    Icon(
-                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = tab.label
-                    )
-                },
-                label = {
-                    Text(
-                        text = tab.label,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                ),
-                modifier = Modifier.testTag("nav_${tab.route}")
-            )
+    val ext = com.example.ui.theme.LocalSignaloraColors.current
+    Column {
+        HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.7f), thickness = 1.dp)
+        NavigationBar(
+            containerColor = if (ext.isDark) ext.glassSurface else MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp
+        ) {
+            SIGNALORA_MAIN_TABS.forEach { tab ->
+                val selected = currentRoute == tab.route
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = { onSelectRoute(tab.route) },
+                    icon = {
+                        Icon(
+                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = tab.label
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = tab.label,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = ext.electricBlue,
+                        selectedTextColor = ext.electricBlue,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        indicatorColor = ext.electricBlue.copy(alpha = if (ext.isDark) 0.18f else 0.12f)
+                    ),
+                    modifier = Modifier.testTag("nav_${tab.route}")
+                )
+            }
         }
     }
 }
@@ -580,7 +591,9 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                             onOpenSymbol = { sym ->
                                 viewModel.loadInstrumentDetail(sym)
                                 navController.navigate(SignaloraRoutes.SIGNALS)
-                            }
+                            },
+                            onNavigateAiAssistant = { navigateSingle(SignaloraRoutes.AI_ASSISTANT) },
+                            onNavigateHistory = { navigateSingle(SignaloraRoutes.SIGNALS_HISTORY) }
                         )
                     }
                     composable(SignaloraRoutes.DERIVATIVES) {
@@ -590,7 +603,9 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                             onOpenSymbol = { sym ->
                                 viewModel.loadInstrumentDetail(sym)
                                 navController.navigate(SignaloraRoutes.SIGNALS)
-                            }
+                            },
+                            onNavigateAiAssistant = { navigateSingle(SignaloraRoutes.AI_ASSISTANT) },
+                            onNavigateHistory = { navigateSingle(SignaloraRoutes.SIGNALS_HISTORY) }
                         )
                     }
                     composable(SignaloraRoutes.ALERTS) {
@@ -621,7 +636,11 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                     composable(SignaloraRoutes.SETTINGS) {
                         SettingsHubScreen(
                             viewModel = viewModel,
-                            onBack = { navController.popBackStack() },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTopTab(SignaloraRoutes.HOME)
+                                }
+                            },
                             onOpenAdminPanel = { navController.navigate(SignaloraRoutes.ADMIN_PANEL) },
                             onOpenConnectionDashboard = { navController.navigate(SignaloraRoutes.CONNECTION_DASHBOARD) },
                             onSignOut = {

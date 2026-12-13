@@ -138,9 +138,9 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `stoxkart top header and 4-tab bottom navigation render required trading tabs`() {
+    fun `top header and 5-tab institutional bottom navigation render required trading tabs`() {
         composeTestRule.setContent {
-            SignaloraTheme(themeMode = AppThemeMode.LIGHT) {
+            SignaloraTheme(themeMode = AppThemeMode.DARK) {
                 Column {
                     SignaloraTopHeader(
                         unreadAlerts = 2,
@@ -162,9 +162,10 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("alerts_bell_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("header_profile_button").assertIsDisplayed()
         composeTestRule.onNodeWithText("Home").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Trade").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Analytics").assertIsDisplayed()
-        composeTestRule.onNodeWithText("More").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Markets").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Signals").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Portfolio").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Settings").assertIsDisplayed()
     }
 
     @Test

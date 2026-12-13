@@ -61,9 +61,11 @@ import com.example.domain.model.ScannerPreset
 import com.example.domain.model.ScannerResult
 import com.example.ui.components.DataFreshnessChip
 import com.example.ui.components.SignalBadge
+import com.example.ui.components.TerminalAmbientBackground
 import com.example.ui.theme.LocalSignaloraColors
 import com.example.ui.theme.SignaloraMonoSmall
 import com.example.ui.viewmodel.SignaloraViewModel
+import com.example.ui.viewmodel.UiState
 import java.util.Locale
 import kotlin.math.abs
 
@@ -71,21 +73,51 @@ import kotlin.math.abs
 fun ScannerAndDerivativesScreen(
     viewModel: SignaloraViewModel,
     initialTab: Int = 0,
-    onOpenSymbol: (String) -> Unit
+    onOpenSymbol: (String) -> Unit,
+    onNavigateAiAssistant: () -> Unit = {},
+    onNavigateHistory: () -> Unit = {}
 ) {
-    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
+    val ext = LocalSignaloraColors.current
 
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    TerminalAmbientBackground(contentAlignment = Alignment.TopCenter) {
         Column(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
-            TabRow(selectedTabIndex = selectedTab) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Stock Scanner") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Option Chain & F&O") })
+            TabRow(
+                selectedTabIndex = selectedTab,
+                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                contentColor = ext.electricBlue
+            ) {
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    text = { Text("Scanner", fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Medium) },
+                    modifier = Modifier.testTag("markets_scanner_tab")
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    text = { Text("Option Chain", fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Medium) },
+                    modifier = Modifier.testTag("markets_option_chain_tab")
+                )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    text = { Text("AI Analytics", fontWeight = if (selectedTab == 2) FontWeight.Bold else FontWeight.Medium) },
+                    modifier = Modifier.testTag("markets_ai_analytics_tab")
+                )
             }
 
-            if (selectedTab == 0) {
-                StockScannerTab(viewModel = viewModel, onOpenSymbol = onOpenSymbol)
-            } else {
-                DerivativesAnalysisTab(viewModel = viewModel)
+            when (selectedTab) {
+                0 -> StockScannerTab(viewModel = viewModel, onOpenSymbol = onOpenSymbol)
+                1 -> DerivativesAnalysisTab(
+                    viewModel = viewModel,
+                    onNavigateAiAssistant = onNavigateAiAssistant
+                )
+                else -> AiAnalyticsScreenTab(
+                    viewModel = viewModel,
+                    onOpenSymbol = onOpenSymbol,
+                    onNavigateHistory = onNavigateHistory
+                )
             }
         }
     }
@@ -228,252 +260,63 @@ private fun ScannerResultCard(item: ScannerResult, onClick: () -> Unit) {
 }
 
 @Composable
-private fun DerivativesAnalysisTab(viewModel: SignaloraViewModel) {
+private fun DerivativesAnalysisTab(
+    viewModel: SignaloraViewModel,
+    onNavigateAiAssistant: () -> Unit
+) {
     val selectedSym by viewModel.selectedDerivativesSymbol.collectAsStateWithLifecycle()
     val selectedExpiry by viewModel.selectedOptionExpiry.collectAsStateWithLifecycle()
     val feedState by viewModel.feedConnectionState.collectAsStateWithLifecycle()
     val optionChain by viewModel.optionChain.collectAsStateWithLifecycle()
     val futures by viewModel.futuresContract.collectAsStateWithLifecycle()
     val futuresReports by viewModel.futuresReports.collectAsStateWithLifecycle()
-    val optionEvals by viewModel.indexOptionEvaluations.collectAsStateWithLifecycle()
-    val ext = LocalSignaloraColors.current
-    var strikeFilter by remember { mutableStateOf("ALL") }
+    val fnoBundle by viewModel.fnoDashboardBundle.collectAsStateWithLifecycle()
 
-    val fnoSymbols = (IndianMarketCatalog.optionIndices + IndianMarketCatalog.fnoEquityUnderlyings + listOf("USDINR", "GOLD")).distinct()
-    val selectedEval = optionEvals.firstOrNull { it.indexSymbol == selectedSym }
-    val futuresReport = futuresReports[selectedSym]
+    OptionChainTerminalView(
+        selectedSymbol = selectedSym,
+        selectedExpiry = selectedExpiry,
+        bundle = fnoBundle,
+        optionChain = optionChain,
+        futures = futures,
+        futuresReport = futuresReports[selectedSym],
+        feedState = feedState,
+        onSelectUnderlying = { sym -> viewModel.loadDerivatives(sym) },
+        onSelectExpiry = { exp -> viewModel.selectOptionChainExpiry(exp) },
+        onReconnectFeed = { viewModel.reconnectMarketFeed() },
+        onSaveSingleBestSignal = { sig -> viewModel.saveSingleBestFnoSignalToHistory(sig) },
+        onAskAiAssistant = onNavigateAiAssistant
+    )
+}
 
-    LazyColumn(
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // 1. Index & Stock F&O Underlying Switcher
-        item {
-            Text(
-                text = "OPTION CHAIN & CE/PE SELECTOR",
-                style = MaterialTheme.typography.labelMedium,
-                color = ext.electricBlue,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "Supports NIFTY, BANK NIFTY, FINNIFTY, MIDCPNIFTY, SENSEX, BANKEX & F&O Stock Options. Compares CE vs PE with OI, Chg OI, IV, Greeks, Volume & Bid/Ask spread without fabricating quotes.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(fnoSymbols) { sym ->
-                    FilterChip(
-                        selected = selectedSym == sym,
-                        onClick = { viewModel.loadDerivatives(sym) },
-                        label = { Text(sym) }
-                    )
-                }
-            }
-        }
+@Composable
+private fun AiAnalyticsScreenTab(
+    viewModel: SignaloraViewModel,
+    onOpenSymbol: (String) -> Unit,
+    onNavigateHistory: () -> Unit
+) {
+    val selectedSym by viewModel.selectedDerivativesSymbol.collectAsStateWithLifecycle()
+    val fnoBundle by viewModel.fnoDashboardBundle.collectAsStateWithLifecycle()
+    val quotes by viewModel.marketQuotes.collectAsStateWithLifecycle()
+    val feedState by viewModel.feedConnectionState.collectAsStateWithLifecycle()
+    val historyState by viewModel.signalHistoryState.collectAsStateWithLifecycle()
+    val exitAlerts by viewModel.autoExitAlerts.collectAsStateWithLifecycle()
 
-        // 2. Selected Index CE vs PE Comparison Card
-        selectedEval?.let { eval ->
-            item {
-                IndexOptionEvaluationCard(
-                    eval = eval,
-                    onSelectIndex = { viewModel.loadDerivatives(eval.indexSymbol) },
-                    onSaveValidated = { sig -> viewModel.recordSignalManually(sig) }
-                )
-            }
-        }
-
-        // 3. Stoxkart-Style Option Chain T-Table
-        optionChain?.let { oc ->
-            item {
-                val atmStrikeObj = remember(oc.strikes, oc.spotPrice) {
-                    val spot = oc.spotPrice
-                    if (spot == null || oc.strikes.isEmpty()) null
-                    else oc.strikes.minByOrNull { abs(it.strikePrice - spot) }
-                }
-                val atmStrike = atmStrikeObj?.strikePrice
-                val displayedStrikes = remember(oc.strikes, atmStrike, strikeFilter) {
-                    when (strikeFilter) {
-                        "ATM" -> if (atmStrike == null) oc.strikes.take(5) else {
-                            val idx = oc.strikes.indexOfFirst { it.strikePrice == atmStrike }.coerceAtLeast(0)
-                            val from = (idx - 2).coerceAtLeast(0)
-                            val to = (idx + 3).coerceAtMost(oc.strikes.size)
-                            oc.strikes.subList(from, to)
-                        }
-                        "ITM" -> if (atmStrike == null) oc.strikes else oc.strikes.filter { it.strikePrice <= atmStrike }
-                        "OTM" -> if (atmStrike == null) oc.strikes else oc.strikes.filter { it.strikePrice >= atmStrike }
-                        else -> oc.strikes
-                    }.take(15)
-                }
-                val hScroll = rememberScrollState()
-
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
-                        .testTag("option_chain_card")
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text("OPTION CHAIN • ${oc.underlyingSymbol}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text("Expiry: ${oc.expiryDateIst} • ${oc.timestampIst}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            DataFreshnessChip(oc.freshness)
-                        }
-                        if (oc.availableExpiries.isNotEmpty()) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(oc.availableExpiries) { exp ->
-                                    val active = (selectedExpiry ?: oc.expiryDateIst) == exp
-                                    FilterChip(
-                                        selected = active,
-                                        onClick = { viewModel.selectOptionChainExpiry(exp) },
-                                        label = { Text(exp) }
-                                    )
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf("ALL", "ITM", "ATM", "OTM").forEach { mode ->
-                                    FilterChip(
-                                        selected = strikeFilter == mode,
-                                        onClick = { strikeFilter = mode },
-                                        label = { Text(mode) }
-                                    )
-                                }
-                            }
-                            Surface(
-                                color = ext.electricBlue.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(6.dp),
-                                modifier = Modifier.testTag("option_greeks_source_badge")
-                            ) {
-                                Text(
-                                    text = "Greeks: ${oc.greeksSource.label}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = ext.electricBlue,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = "Spot: ${oc.spotPrice?.let { "₹${String.format(Locale.US, "%,.2f", it)}" } ?: "UNAVAILABLE"}  |  PCR: ${oc.pcr ?: "N/A"}  |  Max Pain: ${oc.maxPainStrike ?: "N/A"}  |  VIX: ${oc.indiaVix ?: "N/A"}  |  Lot: ${oc.contractLotSize ?: "N/A"}",
-                            style = SignaloraMonoSmall
-                        )
-                        if (atmStrikeObj != null && (atmStrikeObj.callDelta != null || atmStrikeObj.putDelta != null)) {
-                            Text(
-                                text = "ATM Greeks (${atmStrikeObj.strikePrice.toInt()} • ${atmStrikeObj.greeksSource.label}): CE Δ=${atmStrikeObj.callDelta ?: "N/A"} Θ=${atmStrikeObj.callTheta ?: "N/A"} ρ=${atmStrikeObj.callRho ?: "N/A"} | PE Δ=${atmStrikeObj.putDelta ?: "N/A"} Θ=${atmStrikeObj.putTheta ?: "N/A"} ρ=${atmStrikeObj.putRho ?: "N/A"}",
-                                style = SignaloraMonoSmall,
-                                color = ext.electricBlue
-                            )
-                        }
-
-                        if (oc.strikes.isEmpty()) {
-                            val isBlockedSubOrAuth = oc.statusMessage.startsWith("SUBSCRIPTION REQUIRED") ||
-                                oc.statusMessage.startsWith("AUTHENTICATION FAILED") ||
-                                feedState.connectionStatus == FeedConnectionStatus.SUBSCRIPTION_REQUIRED ||
-                                feedState.connectionStatus == FeedConnectionStatus.AUTHENTICATION_FAILED
-                            Surface(
-                                color = if (isBlockedSubOrAuth) ext.sellContainer else ext.warningContainer,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = oc.statusMessage,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (isBlockedSubOrAuth) ext.sell else ext.warning,
-                                    modifier = Modifier.padding(12.dp)
-                                )
-                            }
-                        } else {
-                            Column(modifier = Modifier.horizontalScroll(hScroll)) {
-                                // Table Header
-                                Row(
-                                    modifier = Modifier
-                                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(6.dp))
-                                        .padding(vertical = 6.dp, horizontal = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    ChainHeaderCell("CE VOL", 68)
-                                    ChainHeaderCell("CE OI", 72)
-                                    ChainHeaderCell("CHG OI", 68)
-                                    ChainHeaderCell("IV%", 52)
-                                    ChainHeaderCell("BID/ASK", 88)
-                                    ChainHeaderCell("CE LTP", 68)
-                                    ChainHeaderCell("STRIKE", 78)
-                                    ChainHeaderCell("PE LTP", 68)
-                                    ChainHeaderCell("BID/ASK", 88)
-                                    ChainHeaderCell("IV%", 52)
-                                    ChainHeaderCell("CHG OI", 68)
-                                    ChainHeaderCell("PE OI", 72)
-                                    ChainHeaderCell("PE VOL", 68)
-                                }
-                                HorizontalDivider()
-                                displayedStrikes.forEach { st ->
-                                    val isAtm = atmStrike != null && st.strikePrice == atmStrike
-                                    OptionChainStrikeRow(strike = st, isAtm = isAtm)
-                                    HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.45f))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Futures Intelligence & Contract Summary
-        futures?.let { fut ->
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("FUTURES INTELLIGENCE • ${fut.symbol}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            DataFreshnessChip(fut.freshness)
-                        }
-                        Text("Spot Reference: ${fut.spotPrice?.let { "₹${String.format(Locale.US, "%,.2f", it)}" } ?: "UNAVAILABLE"}  |  Lot: ${fut.contractLotSize ?: "N/A"}", style = SignaloraMonoSmall)
-                        Text(
-                            text = "Contract Price: ${fut.contractPrice?.let { "₹$it" } ?: "UNAVAILABLE"}  |  Basis: ${fut.basis ?: "N/A"} (${futuresReport?.basisPct?.let { "$it%" } ?: "N/A"})  |  ${futuresReport?.costOfCarryState?.label ?: "UNAVAILABLE"}",
-                            style = SignaloraMonoSmall
-                        )
-                        Text("OI: ${fut.openInterest ?: "N/A"}  •  Chg OI: ${fut.changeInOi ?: "N/A"}  •  ${futuresReport?.oiPriceSummary ?: fut.buildup.label}", style = MaterialTheme.typography.bodySmall)
-                        Text("Rollover: ${futuresReport?.rolloverRiskLabel ?: fut.expiryIst}", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue)
-                        Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp)) {
-                            Text(fut.statusMessage, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
-                        }
-                    }
-                }
-            }
-        }
-
-        // 5. All Supported Indices Comparison List
-        if (optionEvals.isNotEmpty()) {
-            item {
-                Text("ALL SUPPORTED INDEX OPTIONS COMPARISON (6 INDICES)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            items(optionEvals, key = { it.indexSymbol }) { eval ->
-                IndexOptionEvaluationCard(
-                    eval = eval,
-                    onSelectIndex = { viewModel.loadDerivatives(eval.indexSymbol) },
-                    onSaveValidated = { sig -> viewModel.recordSignalManually(sig) }
-                )
-            }
-        }
+    val selectedQuote = remember(quotes, selectedSym) {
+        quotes.firstOrNull { it.instrument.symbol == selectedSym }
     }
+    val recentSignals = (historyState as? UiState.Success)?.data.orEmpty()
+
+    AiOptionAnalyticsView(
+        selectedSymbol = selectedSym,
+        bundle = fnoBundle,
+        selectedQuote = selectedQuote,
+        feedState = feedState,
+        recentSignals = recentSignals,
+        exitAlerts = exitAlerts,
+        onSelectUnderlying = { sym -> viewModel.loadDerivatives(sym) },
+        onOpenSignalHistory = onNavigateHistory,
+        onOpenFullChart = onOpenSymbol
+    )
 }
 
 @Composable

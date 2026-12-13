@@ -454,11 +454,17 @@ class SettingsAndUiUpgradeTest {
         }
         composeTestRule.waitForIdle()
 
-        // Home screen renders upgraded NIFTY 50 & BANKNIFTY spotlight cards and Global Best Signal card
+        // Home screen renders upgraded NIFTY 50, BANKNIFTY & FINNIFTY spotlight cards and AI Single Signal card
         // without Backend HTTPS Proxy / Groww subscription clutter on the main dashboard.
         composeTestRule.onNodeWithTag("home_nifty50_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("home_banknifty_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_dashboard_list")
+            .performScrollToNode(hasTestTag("home_finnifty_card"))
+        composeTestRule.onNodeWithTag("home_finnifty_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("home_feed_health_strip").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("home_dashboard_list")
+            .performScrollToNode(hasTestTag("fno_single_best_signal_card"))
+        composeTestRule.onNodeWithTag("fno_single_best_signal_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("home_dashboard_list")
             .performScrollToNode(hasTestTag("home_global_best_signal_card"))
         composeTestRule.onNodeWithTag("home_global_best_signal_card").assertIsDisplayed()
@@ -489,12 +495,14 @@ class SettingsAndUiUpgradeTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("home_nifty50_card").assertIsDisplayed()
 
-        // Navigate into Search / Scanner from Home header, then switch to Trade tab, then tap Home
-        composeTestRule.onNodeWithTag("header_search_button").performClick()
+        // Navigate into Markets (Option Chain), Portfolio, then tap Home
+        composeTestRule.onNodeWithTag("nav_derivatives").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("scanner_search_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fno_option_chain_list")
+            .performScrollToNode(hasTestTag("option_chain_card"))
+        composeTestRule.onNodeWithTag("option_chain_card").assertIsDisplayed()
 
-        composeTestRule.onNodeWithTag("nav_orders").performClick()
+        composeTestRule.onNodeWithTag("nav_portfolio").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("nav_home").performClick()
         composeTestRule.waitForIdle()
