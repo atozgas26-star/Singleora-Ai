@@ -39,19 +39,44 @@ enum class SignalConfirmationStage(val label: String) {
 }
 
 enum class FeedConnectionStatus(val label: String) {
-    LIVE("CONNECTED"),
+    LIVE("LIVE CONNECTED"),
+    CONNECTING("CONNECTING"),
+    RECONNECTING("RECONNECTING"),
     DELAYED("DELAYED"),
-    STALE_OPTION_CHAIN("STALE"),
-    FEED_DISCONNECTED("DISCONNECTED"),
+    OFFLINE("OFFLINE"),
+    STALE_OPTION_CHAIN("STALE DATA"),
+    FEED_DISCONNECTED("OFFLINE"),
     DATA_PROVIDER_NOT_CONFIGURED("NOT CONFIGURED"),
-    SUBSCRIPTION_REQUIRED("SUBSCRIPTION REQUIRED"),
-    AUTHENTICATION_FAILED("AUTHENTICATION FAILED"),
+    AUTHENTICATION_FAILED("AUTH FAILED"),
     MARKET_CLOSED("MARKET CLOSED")
 }
 
-enum class GrowwSubscriptionStage(val label: String) {
-    FREE_TRIAL_STAGE_A("Stage A: Free Trial (SUBSCRIPTION REQUIRED)"),
-    PAID_ACTIVE_STAGE_B("Stage B: Paid Trading API Active")
+/**
+ * Independent, Owner-configurable authorized NSE/BSE market data providers.
+ * Endpoints and API credentials are never hardcoded or fabricated; Owner supplies valid credentials.
+ */
+enum class IndependentMarketProvider(
+    val id: String,
+    val displayName: String,
+    val supportsLiveWebSocket: Boolean,
+    val supportsOptionChain: Boolean
+) {
+    UPSTOX_LIVE("UPSTOX_LIVE", "Upstox Authorized Feed (NSE/BSE)", true, true),
+    DHAN_HQ_LIVE("DHAN_HQ_LIVE", "DhanHQ Authorized Feed (NSE/BSE)", true, true),
+    KITE_CONNECT_LIVE("KITE_CONNECT_LIVE", "Kite Connect Authorized Feed", true, true),
+    TRUEDATA_LIVE("TRUEDATA_LIVE", "TrueData Authorized Market Feed", true, true),
+    CUSTOM_AUTHORIZED_LIVE("CUSTOM_AUTHORIZED_LIVE", "Custom Authorized NSE/BSE Feed", true, true),
+    PUBLIC_DELAYED_FEED("PUBLIC_DELAYED_FEED", "Public Delayed NSE/BSE Spot Feed", false, false);
+
+    companion object {
+        fun fromId(raw: String?): IndependentMarketProvider {
+            return entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) }
+                ?: PUBLIC_DELAYED_FEED
+        }
+
+        fun isAuthorizedLiveProvider(raw: String?): Boolean =
+            fromId(raw).supportsLiveWebSocket
+    }
 }
 
 data class FeedHealthLogEntry(
@@ -62,16 +87,16 @@ data class FeedHealthLogEntry(
     val message: String
 )
 
-data class GrowwDiagnosticsState(
-    val providerSelected: String = "PUBLIC_DELAYED_FEED",
-    val subscriptionStage: GrowwSubscriptionStage = GrowwSubscriptionStage.FREE_TRIAL_STAGE_A,
-    val liveFeedEnabled: Boolean = false,
-    val credentialsStatus: String = "Server-side proxy credentials not verified yet",
+data class LiveProviderDiagnosticsState(
+    val providerSelected: String = IndependentMarketProvider.PUBLIC_DELAYED_FEED.id,
+    val liveStreamEnabled: Boolean = false,
+    val credentialsStatus: String = "API credentials not configured yet",
     val authStatus: String = "Not authenticated",
-    val tokenExpiryIst: String? = null,
+    val restEndpointStatus: String = "Not configured",
+    val webSocketEndpointStatus: String = "Not configured",
     val instrumentMasterCount: Int = 0,
     val instrumentBreakdown: InstrumentMasterBreakdown = InstrumentMasterBreakdown(),
-    val lastDiagnosticMessage: String = "Awaiting Owner diagnostic test",
+    val lastDiagnosticMessage: String = "Awaiting Owner connection test",
     val lastCheckedIst: String = "Not checked yet",
     val isRunningCheck: Boolean = false
 )
@@ -161,16 +186,20 @@ data class FeedConnectionDashboardState(
     val rateLimitRemaining: String,
     val lastLatencyMs: Long,
     val feedErrors: List<String>,
-    val subscriptionStage: GrowwSubscriptionStage = GrowwSubscriptionStage.FREE_TRIAL_STAGE_A,
     val liveFeedEnabled: Boolean = false,
     val instrumentMasterCount: Int = 0,
     val unavailableSymbolsCount: Int = 0,
     val validQuotesCount: Int = 0,
     val lastMarketDataIst: String = "No market data received yet",
+    val lastReceivedTickIst: String = "No live ticks received yet",
     val lastDiagnosticIst: String = "Not checked yet",
-    val proxyHealthStatus: String = "Not checked",
+    val providerHealthStatus: String = "Not checked",
     val providerAuthStatus: String = "Not verified",
-    val websocketStatus: String = "NOT AVAILABLE — REST Polling Only",
+    val websocketStatus: String = "OFFLINE — Configure Authorized Provider",
+    val ticksReceivedCount: Long = 0L,
+    val duplicateTicksBlockedCount: Long = 0L,
+    val staleTicksBlockedCount: Long = 0L,
+    val missingTickAlertsCount: Long = 0L,
     val instrumentBreakdown: InstrumentMasterBreakdown = InstrumentMasterBreakdown()
 )
 

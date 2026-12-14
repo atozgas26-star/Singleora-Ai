@@ -518,7 +518,7 @@ object AutomaticSignalEngine {
                 confidenceScore = confidence,
                 validatedSignal = null,
                 spotBiasSummary = biasSummary,
-                rejectionOrDemoReason = "LIVE OPTION CHAIN REQUIRED (Feed Not Connected): Real strike premium, OI, Change in OI, IV & Bid/Ask spread require a licensed NSE/BSE proxy. Option prices are never fabricated.",
+                rejectionOrDemoReason = "LIVE OPTION CHAIN REQUIRED (Feed Not Connected): Real strike premium, OI, Change in OI, IV & Bid/Ask spread require an authorized NSE/BSE live market-data provider. Option prices are never fabricated.",
                 isLiveContractValidated = false,
                 selectedPcr = optionChain?.pcr,
                 supportLevel = ind.support1,

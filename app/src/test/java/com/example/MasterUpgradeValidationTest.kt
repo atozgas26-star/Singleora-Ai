@@ -162,7 +162,7 @@ class MasterUpgradeValidationTest {
         assertNotNull(best.target1)
         assertNotNull(best.target2)
         assertTrue(best.target1!! > best.entryPrice!!)
-        assertTrue(best.stopLoss!! < best.entryPrice!!)
+        assertTrue(best.stopLoss!! < best.entryPrice)
         assertTrue(rejected.any { it.symbol == "TCS" && it.rejectionReason.contains("liquidity", ignoreCase = true) })
         assertTrue(rejected.any { it.symbol == "INFY" && it.rejectionReason.contains("freshness", ignoreCase = true) })
     }

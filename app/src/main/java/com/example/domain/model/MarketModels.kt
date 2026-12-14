@@ -386,9 +386,15 @@ data class ProviderTelemetry(
     val connectionStatus: String,
     val lastError: String?,
     val lastDiagnosticIst: String = "Not checked yet",
-    val proxyReachable: Boolean? = null,
+    val providerReachable: Boolean? = null,
     val websocketAvailable: Boolean = false,
-    val transportModeLabel: String = "NOT AVAILABLE — REST Polling Only"
+    val webSocketState: String = "OFFLINE",
+    val transportModeLabel: String = "OFFLINE — Configure Authorized Provider",
+    val ticksReceivedCount: Long = 0L,
+    val duplicateTicksBlockedCount: Long = 0L,
+    val staleTicksBlockedCount: Long = 0L,
+    val missingTickAlertsCount: Long = 0L,
+    val lastTickIst: String = "No live ticks received yet"
 )
 
 enum class AutomaticScanStatus(val label: String) {

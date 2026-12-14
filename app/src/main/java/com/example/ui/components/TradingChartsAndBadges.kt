@@ -264,15 +264,17 @@ fun InstitutionalStatusBadge(
 ) {
     val kind = when (feedStatus) {
         FeedConnectionStatus.LIVE -> InstitutionalFeedBadgeKind.LIVE
+        FeedConnectionStatus.CONNECTING,
+        FeedConnectionStatus.RECONNECTING -> InstitutionalFeedBadgeKind.INFO
         FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED -> InstitutionalFeedBadgeKind.NOT_CONFIGURED
         FeedConnectionStatus.AUTHENTICATION_FAILED,
-        FeedConnectionStatus.SUBSCRIPTION_REQUIRED,
         FeedConnectionStatus.STALE_OPTION_CHAIN -> InstitutionalFeedBadgeKind.ERROR
+        FeedConnectionStatus.OFFLINE,
         FeedConnectionStatus.FEED_DISCONNECTED,
         FeedConnectionStatus.MARKET_CLOSED,
         FeedConnectionStatus.DELAYED -> InstitutionalFeedBadgeKind.OFFLINE
     }
-    InstitutionalStatusBadge(kind = kind, customLabel = kind.label, modifier = modifier)
+    InstitutionalStatusBadge(kind = kind, customLabel = feedStatus.label, modifier = modifier)
 }
 
 @Composable

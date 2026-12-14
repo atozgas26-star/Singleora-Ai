@@ -1,12 +1,14 @@
 package com.example.domain.analysis
 
 import com.example.data.market.InstrumentMasterBreakdown
+import com.example.data.market.WebSocketFeedMetrics
+import com.example.data.market.WebSocketFeedState
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.FeedConnectionDashboardState
 import com.example.domain.model.FeedConnectionStatus
 import com.example.domain.model.FuturesContract
-import com.example.domain.model.GrowwDiagnosticsState
-import com.example.domain.model.GrowwSubscriptionStage
+import com.example.domain.model.IndependentMarketProvider
+import com.example.domain.model.LiveProviderDiagnosticsState
 import com.example.domain.model.MarketQuote
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.MarketStatus
@@ -15,8 +17,9 @@ import com.example.domain.model.ProviderTelemetry
 import com.example.domain.time.IndianMarketClock
 
 /**
- * Validates exchange timestamps, stale quotes/option chains, subscription/authentication errors,
- * and market-closed weekends/holidays without misreporting closed sessions or unavailable quotes as stale.
+ * Validates exchange timestamps, stale quotes/option chains, internet connectivity,
+ * WebSocket stream health, provider authentication errors, and IST market sessions.
+ * Never fabricates LIVE CONNECTED status when the stream is disconnected, delayed, or unconfigured.
  */
 object LiveDataValidationEngine {
 
@@ -52,7 +55,6 @@ object LiveDataValidationEngine {
         quote: MarketQuote,
         nowEpochMillis: Long = System.currentTimeMillis()
     ): Boolean {
-        // UNAVAILABLE quotes (e.g., Stage A Free Trial / paused / disconnected) are NOT stale live quotes.
         if (quote.freshness != DataFreshness.REAL_TIME || quote.lastPrice == null) return false
         val marketStatus = IndianMarketClock.getMarketStatus(quote.instrument.segment, nowEpochMillis)
         val ts = quote.exchangeTimestampEpochSec ?: return false
@@ -69,31 +71,30 @@ object LiveDataValidationEngine {
         futuresMap: Map<String, FuturesContract>,
         reconnectAttempts: Int,
         nowEpochMillis: Long = System.currentTimeMillis(),
-        growwPaidSubscriptionActive: Boolean = false,
-        growwLiveFeedEnabled: Boolean = false,
+        isNetworkOnline: Boolean = true,
+        isLiveServiceRunning: Boolean = false,
+        webSocketMetrics: WebSocketFeedMetrics = WebSocketFeedMetrics(),
         instrumentMasterCount: Int = 0,
         instrumentBreakdown: InstrumentMasterBreakdown = InstrumentMasterBreakdown(),
-        diagnosticsState: GrowwDiagnosticsState? = null
+        diagnosticsState: LiveProviderDiagnosticsState? = null
     ): FeedConnectionDashboardState {
+        val provider = IndependentMarketProvider.fromId(providerMode)
+        val isAuthorizedProvider = provider.supportsLiveWebSocket
         val marketStatus = IndianMarketClock.getMarketStatus(MarketSegment.EQUITY_INTRADAY, nowEpochMillis)
         val isExchangeClosed = marketStatus == MarketStatus.MARKET_CLOSED || marketStatus == MarketStatus.HOLIDAY
-        val isProxyMode = providerMode == "LICENSED_PROXY" || providerMode == "GROWW_API_PROXY"
         val validQuotes = quotes.count { it.freshness != DataFreshness.UNAVAILABLE && it.lastPrice != null }
+        val realTimeQuotes = quotes.count { it.freshness == DataFreshness.REAL_TIME && it.lastPrice != null }
         val unavailableQuotes = quotes.count { it.freshness == DataFreshness.UNAVAILABLE || it.lastPrice == null }
 
         val errors = mutableListOf<String>()
-        val rawLastError = telemetry.lastError?.trim().orEmpty()
-        val isStaleProxyErrorInPublicMode = !isProxyMode && (
-            rawLastError.contains("SUBSCRIPTION_REQUIRED", ignoreCase = true) ||
-                rawLastError.contains("AUTHENTICATION_FAILED", ignoreCase = true) ||
-                rawLastError.contains("Groww", ignoreCase = true) ||
-                rawLastError.contains("Proxy", ignoreCase = true)
-            )
-        val isMinorTicker404WithValidQuotes = !isProxyMode && validQuotes > 0 &&
+        val rawLastError = (webSocketMetrics.lastError ?: telemetry.lastError)?.trim().orEmpty()
+        val isMinorTicker404WithValidQuotes = !isAuthorizedProvider && validQuotes > 0 &&
             rawLastError.contains("404", ignoreCase = true)
+        if (!isNetworkOnline) {
+            errors.add("Device offline — awaiting internet connectivity for automatic recovery.")
+        }
         if (rawLastError.isNotBlank() &&
             !rawLastError.contains("NOT CONFIGURED", ignoreCase = true) &&
-            !isStaleProxyErrorInPublicMode &&
             !isMinorTicker404WithValidQuotes
         ) {
             errors.add(rawLastError)
@@ -111,85 +112,54 @@ object LiveDataValidationEngine {
         val staleQuotes = quotes.count { isQuoteStaleDuringOpenMarket(it, nowEpochMillis) }
 
         val errMsgUpper = rawLastError.uppercase()
-        val hasAuthFailure = isProxyMode && (
-            errMsgUpper.contains("AUTHENTICATION_FAILED") ||
+        val hasAuthFailure = isAuthorizedProvider && (
+            webSocketMetrics.state == WebSocketFeedState.AUTH_FAILED ||
+                errMsgUpper.contains("AUTHENTICATION_FAILED") ||
                 errMsgUpper.contains("HTTP 401") ||
                 errMsgUpper.contains("HTTP 403")
             )
-        val hasSubscriptionRequired = isProxyMode && (
-            errMsgUpper.contains("SUBSCRIPTION_REQUIRED") ||
-                errMsgUpper.contains("HTTP 402") ||
-                (providerMode == "GROWW_API_PROXY" && !growwPaidSubscriptionActive)
-            )
-
-        val stage = if (growwPaidSubscriptionActive) {
-            GrowwSubscriptionStage.PAID_ACTIVE_STAGE_B
-        } else {
-            GrowwSubscriptionStage.FREE_TRIAL_STAGE_A
-        }
 
         val status = when {
-            isProxyMode && !endpointConfigured -> {
-                FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED
-            }
-            hasAuthFailure -> {
-                FeedConnectionStatus.AUTHENTICATION_FAILED
-            }
-            hasSubscriptionRequired -> {
-                errors.add("Stage A Free Trial active: Groww Paid Trading API Subscription required for live market stream.")
-                FeedConnectionStatus.SUBSCRIPTION_REQUIRED
-            }
-            telemetry.totalRequests > 0 && telemetry.failedRequests >= telemetry.totalRequests -> {
-                if (isExchangeClosed && validQuotes == 0) {
-                    FeedConnectionStatus.MARKET_CLOSED
-                } else {
-                    FeedConnectionStatus.FEED_DISCONNECTED
-                }
-            }
+            !isNetworkOnline -> FeedConnectionStatus.OFFLINE
+            isAuthorizedProvider && !endpointConfigured -> FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED
+            hasAuthFailure -> FeedConnectionStatus.AUTHENTICATION_FAILED
+            webSocketMetrics.state == WebSocketFeedState.CONNECTING -> FeedConnectionStatus.CONNECTING
+            webSocketMetrics.state == WebSocketFeedState.RECONNECTING -> FeedConnectionStatus.RECONNECTING
             staleChains > 0 -> {
-                errors.add("$staleChains option chain snapshot(s) exceeded ${LIVE_STALENESS_THRESHOLD_SEC}s freshness window.")
+                errors.add("$staleChains option chain snapshot(s) exceeded ${LIVE_STALENESS_THRESHOLD_SEC}s freshness window. Signals blocked.")
                 FeedConnectionStatus.STALE_OPTION_CHAIN
             }
-            isProxyMode && endpointConfigured && activeContracts > 0 -> {
+            webSocketMetrics.state == WebSocketFeedState.LIVE_CONNECTED -> FeedConnectionStatus.LIVE
+            isAuthorizedProvider && endpointConfigured && (activeContracts > 0 || realTimeQuotes > 0) && staleQuotes == 0 -> {
                 FeedConnectionStatus.LIVE
             }
-            isExchangeClosed && validQuotes > 0 -> {
-                FeedConnectionStatus.MARKET_CLOSED
-            }
-            validQuotes > 0 -> {
-                FeedConnectionStatus.DELAYED
-            }
-            isExchangeClosed -> {
-                FeedConnectionStatus.MARKET_CLOSED
-            }
-            else -> FeedConnectionStatus.FEED_DISCONNECTED
+            isExchangeClosed && validQuotes > 0 -> FeedConnectionStatus.MARKET_CLOSED
+            validQuotes > 0 -> FeedConnectionStatus.DELAYED
+            isExchangeClosed -> FeedConnectionStatus.MARKET_CLOSED
+            telemetry.totalRequests > 0 && telemetry.failedRequests >= telemetry.totalRequests -> FeedConnectionStatus.OFFLINE
+            else -> FeedConnectionStatus.OFFLINE
         }
 
-        val providerName = when (providerMode) {
-            "GROWW_API_PROXY" -> when {
-                !endpointConfigured -> "Groww Official API (Proxy Not Configured)"
-                !growwPaidSubscriptionActive -> "Groww Official API (Stage A Free Trial)"
-                else -> "Groww Official Trading API v1 (HTTPS Proxy)"
-            }
-            "LICENSED_PROXY" -> if (endpointConfigured) "Authorized Licensed Exchange Proxy" else "Licensed Feed (Not Configured)"
-            else -> "Public Delayed NSE/BSE Feed (Spot Only)"
+        val providerName = when {
+            isAuthorizedProvider && !endpointConfigured -> "${provider.displayName} (Not Configured)"
+            else -> provider.displayName
         }
 
         val ocStatus = when {
-            status == FeedConnectionStatus.SUBSCRIPTION_REQUIRED -> "SUBSCRIPTION REQUIRED (Groww Stage A Free Trial)"
-            status == FeedConnectionStatus.AUTHENTICATION_FAILED -> "AUTHENTICATION FAILED (Check Groww Token)"
-            isProxyMode && !endpointConfigured -> "NOT CONFIGURED"
-            activeContracts > 0 && staleChains == 0 -> "CONNECTED ($activeContracts live option contracts)"
-            staleChains > 0 -> "STALE OPTION CHAIN"
+            !isNetworkOnline -> "OFFLINE (No Internet Connection)"
+            status == FeedConnectionStatus.AUTHENTICATION_FAILED -> "AUTH FAILED (Verify API Credentials)"
+            isAuthorizedProvider && !endpointConfigured -> "NOT CONFIGURED (Enter REST/WebSocket URLs)"
+            activeContracts > 0 && staleChains == 0 -> "LIVE ($activeContracts active contracts)"
+            staleChains > 0 -> "STALE DATA (Signals Automatically Blocked)"
             isExchangeClosed -> "MARKET CLOSED (${marketStatus.label} in IST)"
-            else -> "SPOT ONLY — Live Option Chain Unavailable (Never Fabricated)"
+            else -> "SPOT ONLY — Configure Authorized Live Provider for Option Chain"
         }
 
         val latestQuoteTs = quotes
             .filter { it.freshness != DataFreshness.UNAVAILABLE && it.lastPrice != null }
             .mapNotNull { it.exchangeTimestampEpochSec }
             .maxOrNull()
-        val hasReceivedMarketData = validQuotes > 0 || activeContracts > 0 || futuresReady > 0
+        val hasReceivedMarketData = validQuotes > 0 || activeContracts > 0 || futuresReady > 0 || webSocketMetrics.ticksReceivedCount > 0L
         val dataTsIst = latestQuoteTs?.let { IndianMarketClock.formatIstShort(it * 1000L) }
             ?: if (hasReceivedMarketData) telemetry.lastUpdatedIst else "No market data received yet"
         val marketDataIst = if (hasReceivedMarketData) telemetry.lastUpdatedIst else "No market data received yet"
@@ -198,25 +168,27 @@ object LiveDataValidationEngine {
             ?.takeIf { it.isNotBlank() && it != "Not checked yet" }
             ?: telemetry.lastDiagnosticIst
 
-        val proxyHealthStatus = when {
-            !isProxyMode -> "Direct Public / Local Feed"
-            !endpointConfigured -> "NOT CONFIGURED (Set HTTPS Proxy URL)"
-            telemetry.proxyReachable == true -> "REACHABLE (${telemetry.lastLatencyMs} ms)"
-            telemetry.proxyReachable == false -> "UNREACHABLE / ERROR"
+        val providerHealthStatus = when {
+            !isNetworkOnline -> "OFFLINE (No Internet)"
+            !isAuthorizedProvider -> if (validQuotes > 0) "DELAYED SPOT ACTIVE (${telemetry.lastLatencyMs} ms)" else "Public Delayed Feed Standby"
+            !endpointConfigured -> "NOT CONFIGURED (Set Provider REST / WebSocket URLs)"
+            webSocketMetrics.state == WebSocketFeedState.LIVE_CONNECTED -> "LIVE WEBSOCKET (${telemetry.lastLatencyMs} ms)"
+            telemetry.providerReachable == true -> "REACHABLE (${telemetry.lastLatencyMs} ms)"
+            telemetry.providerReachable == false -> "UNREACHABLE / ERROR"
             telemetry.totalRequests > 0 && telemetry.failedRequests < telemetry.totalRequests -> "REACHABLE (${telemetry.lastLatencyMs} ms)"
-            else -> "Configured (Run Test Connection or Refresh)"
+            else -> "Configured (Run Test Connection or Start Live)"
         }
 
         val providerAuthStatus = when {
-            !isProxyMode -> "N/A ($providerName)"
-            hasAuthFailure -> "AUTHENTICATION FAILED"
-            diagnosticsState != null && diagnosticsState.authStatus != "Not verified" -> {
-                val expirySuffix = diagnosticsState.tokenExpiryIst?.let { " • Exp: $it" }.orEmpty()
-                "${diagnosticsState.authStatus}$expirySuffix"
-            }
-            !endpointConfigured -> "Proxy Not Configured"
-            else -> "Not Verified Yet"
+            !isAuthorizedProvider -> "Public Delayed (No Auth Required)"
+            hasAuthFailure -> "AUTH FAILED"
+            diagnosticsState != null && diagnosticsState.authStatus != "Not authenticated" -> diagnosticsState.authStatus
+            !endpointConfigured -> "Credentials Not Configured"
+            else -> "Pending Connection Test"
         }
+
+        val lastTickIst = webSocketMetrics.lastTickIst.takeIf { webSocketMetrics.ticksReceivedCount > 0L }
+            ?: if (validQuotes > 0) dataTsIst else "No live ticks received yet"
 
         return FeedConnectionDashboardState(
             providerName = providerName,
@@ -228,20 +200,24 @@ object LiveDataValidationEngine {
             activeContractsCount = activeContracts,
             futuresFeedsReadyCount = futuresReady,
             staleSymbolsCount = staleChains + staleQuotes,
-            reconnectAttemptCount = reconnectAttempts,
+            reconnectAttemptCount = maxOf(reconnectAttempts, webSocketMetrics.reconnectAttemptCount),
             rateLimitRemaining = telemetry.rateLimitRemaining,
-            lastLatencyMs = telemetry.lastLatencyMs,
+            lastLatencyMs = maxOf(telemetry.lastLatencyMs, webSocketMetrics.lastLatencyMs),
             feedErrors = errors.distinct(),
-            subscriptionStage = stage,
-            liveFeedEnabled = growwLiveFeedEnabled,
+            liveFeedEnabled = isLiveServiceRunning,
             instrumentMasterCount = maxOf(instrumentMasterCount, instrumentBreakdown.total),
             unavailableSymbolsCount = unavailableQuotes,
             validQuotesCount = validQuotes,
             lastMarketDataIst = marketDataIst,
+            lastReceivedTickIst = lastTickIst,
             lastDiagnosticIst = lastDiagIst,
-            proxyHealthStatus = proxyHealthStatus,
+            providerHealthStatus = providerHealthStatus,
             providerAuthStatus = providerAuthStatus,
             websocketStatus = telemetry.transportModeLabel,
+            ticksReceivedCount = webSocketMetrics.ticksReceivedCount,
+            duplicateTicksBlockedCount = webSocketMetrics.duplicateTicksBlockedCount,
+            staleTicksBlockedCount = webSocketMetrics.staleTicksBlockedCount,
+            missingTickAlertsCount = webSocketMetrics.missingTickAlertsCount,
             instrumentBreakdown = instrumentBreakdown
         )
     }

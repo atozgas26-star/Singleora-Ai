@@ -18,10 +18,17 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.firebase.SignaloraAiRepository
 import com.example.data.firebase.SignaloraRepository
 import com.example.data.local.PreferencesRepository
-import com.example.data.market.GrowwDiagnosticResult
-import com.example.data.market.GrowwInstrumentRecord
+import com.example.data.market.ExchangeInstrumentRecord
+import com.example.data.market.IndependentProviderConfig
+import com.example.data.market.LiveMarketTick
 import com.example.data.market.MarketDataProvider
+import com.example.data.market.ProviderConnectionTestResult
+import com.example.data.market.WebSocketFeedMetrics
 import com.example.domain.analysis.AutomaticExitUpdate
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import com.example.domain.model.AutomaticScanOutcome
 import com.example.domain.model.AutomaticScanStatus
 import com.example.domain.model.BuildupType
@@ -90,6 +97,11 @@ class SettingsAndUiUpgradeTest {
     }
 
     private fun dummyProvider(): MarketDataProvider = object : MarketDataProvider {
+        private val _ticks = MutableSharedFlow<LiveMarketTick>()
+        private val _ws = MutableStateFlow(WebSocketFeedMetrics())
+        override val liveTickFlow: SharedFlow<LiveMarketTick> = _ticks
+        override val webSocketMetrics: StateFlow<WebSocketFeedMetrics> = _ws
+
         override suspend fun fetchQuote(instrument: Instrument, timeframe: Timeframe) = MarketQuote(
             instrument = instrument,
             lastPrice = null,
@@ -145,43 +157,50 @@ class SettingsAndUiUpgradeTest {
             connectionStatus = "NOT CONFIGURED",
             lastError = null
         )
-        override fun updateProviderConfig(mode: String, baseUrl: String) {}
-        override suspend fun runGrowwDiagnostic(action: String) = GrowwDiagnosticResult(
+        override fun updateProviderConfig(config: IndependentProviderConfig) {}
+        override suspend fun testProviderConnection(isNetworkOnline: Boolean) = ProviderConnectionTestResult(
             ok = false,
             code = "NOT_CONFIGURED",
-            message = "Proxy URL not configured"
+            message = "Authorized provider not configured"
         )
-        override suspend fun syncGrowwInstrumentMaster(): Result<List<GrowwInstrumentRecord>> = Result.success(emptyList())
+        override suspend fun syncExchangeInstrumentMaster(): Result<List<ExchangeInstrumentRecord>> = Result.success(emptyList())
     }
 
     @Test
-    fun `validateHttpsProxyUrl rejects http, blank, whitespace, query secrets, and localhost while accepting clean https`() {
-        assertFalse(SettingsSecurityValidators.validateHttpsProxyUrl("", allowBlankForDisabled = false).isValid)
-        assertTrue(SettingsSecurityValidators.validateHttpsProxyUrl("", allowBlankForDisabled = true).isValid)
-        assertFalse(SettingsSecurityValidators.validateHttpsProxyUrl("http://proxy.signalora.in").isValid)
-        assertFalse(SettingsSecurityValidators.validateHttpsProxyUrl("https://proxy.signalora.in/ path").isValid)
-        assertFalse(SettingsSecurityValidators.validateHttpsProxyUrl("https://user:pass@proxy.signalora.in").isValid)
-        assertFalse(SettingsSecurityValidators.validateHttpsProxyUrl("https://proxy.signalora.in?token=secret123").isValid)
-        assertFalse(SettingsSecurityValidators.validateHttpsProxyUrl("https://localhost:8443").isValid)
-        assertFalse(SettingsSecurityValidators.validateHttpsProxyUrl("https://127.0.0.1:8443").isValid)
+    fun `validateProviderRestUrl and validateProviderWebSocketUrl enforce strict TLS and reject query secrets`() {
+        assertFalse(SettingsSecurityValidators.validateProviderRestUrl("", allowBlank = false).isValid)
+        assertTrue(SettingsSecurityValidators.validateProviderRestUrl("", allowBlank = true).isValid)
+        assertFalse(SettingsSecurityValidators.validateProviderRestUrl("http://api.provider.in").isValid)
+        assertFalse(SettingsSecurityValidators.validateProviderRestUrl("https://api.provider.in/ path").isValid)
+        assertFalse(SettingsSecurityValidators.validateProviderRestUrl("https://user:pass@api.provider.in").isValid)
+        assertFalse(SettingsSecurityValidators.validateProviderRestUrl("https://api.provider.in?token=secret123").isValid)
+        assertFalse(SettingsSecurityValidators.validateProviderRestUrl("https://localhost:8443").isValid)
+        assertFalse(SettingsSecurityValidators.validateProviderRestUrl("https://127.0.0.1:8443").isValid)
 
-        val valid = SettingsSecurityValidators.validateHttpsProxyUrl("https://proxy.signalora.in/api/")
-        assertTrue(valid.isValid)
-        assertEquals("https://proxy.signalora.in/api", valid.normalizedUrl)
+        val validRest = SettingsSecurityValidators.validateProviderRestUrl("https://api.provider.in/v2/")
+        assertTrue(validRest.isValid)
+        assertEquals("https://api.provider.in/v2", validRest.normalizedUrl)
+
+        assertFalse(SettingsSecurityValidators.validateProviderWebSocketUrl("ws://stream.provider.in/ws", allowBlank = false).isValid)
+        assertFalse(SettingsSecurityValidators.validateProviderWebSocketUrl("wss://stream.provider.in/ws?token=abc", allowBlank = false).isValid)
+        val validWs = SettingsSecurityValidators.validateProviderWebSocketUrl("wss://stream.provider.in/ws/", allowBlank = false)
+        assertTrue(validWs.isValid)
+        assertEquals("wss://stream.provider.in/ws", validWs.normalizedUrl)
     }
 
     @Test
-    fun `maskSecretForDisplay and formatMaskedProxyCredentialStatus never expose raw tokens`() {
+    fun `maskSecretForDisplay and formatMaskedProviderCredentialStatus never expose raw tokens`() {
         val masked = SettingsSecurityValidators.maskSecretForDisplay("sk_live_9876543210abcdef", "Secret")
         assertFalse(masked.contains("9876543210"))
         assertTrue(masked.endsWith("ef (Secret)"))
 
-        val credStatus = SettingsSecurityValidators.formatMaskedProxyCredentialStatus(
-            hasLocalBuildKey = false,
-            proxyCredentialsConfigured = true,
-            proxyUrlValid = true
+        val credStatus = SettingsSecurityValidators.formatMaskedProviderCredentialStatus(
+            hasApiKey = true,
+            hasAccessToken = true,
+            hasValidRestUrl = true,
+            hasValidWsUrl = true
         )
-        assertTrue(credStatus.contains("Server-Managed"))
+        assertTrue(credStatus.contains("REST + WSS Ready"))
         assertTrue(credStatus.contains("••••••"))
 
         assertEquals(
@@ -198,14 +217,14 @@ class SettingsAndUiUpgradeTest {
         )
         assertEquals(
             InstitutionalFeedBadgeKind.ERROR,
-            SettingsSecurityValidators.mapFeedStatusToInstitutionalBadge(FeedConnectionStatus.SUBSCRIPTION_REQUIRED)
+            SettingsSecurityValidators.mapFeedStatusToInstitutionalBadge(FeedConnectionStatus.AUTHENTICATION_FAILED)
         )
 
         val unconfiguredState = com.example.domain.analysis.LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = "GROWW_API_PROXY",
+            providerMode = "UPSTOX_LIVE",
             endpointConfigured = false,
             telemetry = ProviderTelemetry(
-                providerMode = "GROWW_API_PROXY",
+                providerMode = "UPSTOX_LIVE",
                 endpointConfigured = false,
                 totalRequests = 0,
                 failedRequests = 0,
@@ -225,7 +244,7 @@ class SettingsAndUiUpgradeTest {
     }
 
     @Test
-    fun `SettingsHubScreen renders 12 sections, search filters dynamically, and non-owner sees lock banner on Proxy subpage`() {
+    fun `SettingsHubScreen renders 12 sections, search filters dynamically, and non-owner sees lock banner on API Credentials subpage`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val nonOwnerVm = SignaloraViewModel(
             currentUserId = "regular-trader-uid",
@@ -255,16 +274,16 @@ class SettingsAndUiUpgradeTest {
             .performScrollToNode(hasTestTag("settings_section_about_signalora"))
         composeTestRule.onNodeWithTag("settings_section_about_signalora").assertIsDisplayed()
 
-        // Search filters down to Backend HTTPS Proxy and opens it
+        // Search filters down to API Credentials & WebSocket and opens it
         composeTestRule.onNodeWithTag("settings_hub_list")
             .performScrollToNode(hasTestTag("settings_search_input"))
-        composeTestRule.onNodeWithTag("settings_search_input").performTextInput("Proxy")
+        composeTestRule.onNodeWithTag("settings_search_input").performTextInput("Credentials")
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("settings_section_backend_proxy").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("settings_section_api_credentials").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("settings_owner_locked_banner").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("settings_proxy_url_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_rest_url_input").assertIsDisplayed()
     }
 
     @Test
@@ -397,38 +416,22 @@ class SettingsAndUiUpgradeTest {
     }
 
     @Test
-    fun `provider resolution prevents snap-back when proxy URL is unconfigured and removes demo labels`() {
+    fun `provider resolution normalizes independent providers and removes demo labels`() {
         assertEquals(
             "PUBLIC_DELAYED_FEED",
-            SignaloraViewModel.resolveEffectiveProviderMode(
-                configProviderMode = "LICENSED_PROXY",
-                configProxyUrl = "",
-                selectedMarketProvider = "PUBLIC_DELAYED_FEED"
-            )
+            SignaloraViewModel.resolveEffectiveProviderMode("PUBLIC_DELAYED_FEED")
         )
         assertEquals(
-            "LICENSED_PROXY",
-            SignaloraViewModel.resolveEffectiveProviderMode(
-                configProviderMode = "LICENSED_PROXY",
-                configProxyUrl = "https://proxy.signalora.in",
-                selectedMarketProvider = "PUBLIC_DELAYED_FEED"
-            )
+            "UPSTOX_LIVE",
+            SignaloraViewModel.resolveEffectiveProviderMode("UPSTOX_LIVE")
         )
         assertEquals(
-            "GROWW_API_PROXY",
-            SignaloraViewModel.resolveEffectiveProviderMode(
-                configProviderMode = "PUBLIC_DELAYED_FEED",
-                configProxyUrl = "",
-                selectedMarketProvider = "GROWW_API_PROXY"
-            )
+            "DHAN_HQ_LIVE",
+            SignaloraViewModel.resolveEffectiveProviderMode("DHAN_HQ_LIVE")
         )
         assertEquals(
             "PUBLIC_DELAYED_FEED",
-            SignaloraViewModel.resolveEffectiveProviderMode(
-                configProviderMode = "OFFLINE_REFERENCE",
-                configProxyUrl = "",
-                selectedMarketProvider = "OFFLINE_REFERENCE"
-            )
+            SignaloraViewModel.resolveEffectiveProviderMode("UNKNOWN_LEGACY_MODE")
         )
         assertFalse(DataFreshness.UNAVAILABLE.label.contains("demo", ignoreCase = true))
         assertFalse(DataFreshness.UNAVAILABLE.badgeText.contains("demo", ignoreCase = true))
@@ -454,8 +457,10 @@ class SettingsAndUiUpgradeTest {
         }
         composeTestRule.waitForIdle()
 
-        // Home screen renders upgraded NIFTY 50, BANKNIFTY & FINNIFTY spotlight cards and AI Single Signal card
-        // without Backend HTTPS Proxy / Groww subscription clutter on the main dashboard.
+        // Home screen renders upgraded NIFTY 50, BANKNIFTY & FINNIFTY spotlight cards, live status strip, and AI Single Signal card
+        composeTestRule.onNodeWithTag("home_live_status_strip").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_dashboard_list")
+            .performScrollToNode(hasTestTag("home_nifty50_card"))
         composeTestRule.onNodeWithTag("home_nifty50_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("home_banknifty_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("home_dashboard_list")
@@ -493,7 +498,7 @@ class SettingsAndUiUpgradeTest {
         // Tapping Home in the bottom bar MUST pop back to Home cleanly (not stay stuck on child route)
         composeTestRule.onNodeWithTag("nav_home").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("home_nifty50_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_live_status_strip").assertIsDisplayed()
 
         // Navigate into Markets (Option Chain), Portfolio, then tap Home
         composeTestRule.onNodeWithTag("nav_derivatives").performClick()
@@ -506,7 +511,7 @@ class SettingsAndUiUpgradeTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("nav_home").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("home_nifty50_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_live_status_strip").assertIsDisplayed()
     }
 
     @Test

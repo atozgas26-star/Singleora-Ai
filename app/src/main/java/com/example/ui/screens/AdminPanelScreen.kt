@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -53,11 +54,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.market.IndianMarketCatalog
 import com.example.domain.model.FeedConnectionStatus
-import com.example.domain.model.GrowwSubscriptionStage
+import com.example.domain.model.IndependentMarketProvider
 import com.example.domain.model.MarketSegment
 import com.example.domain.model.RbacTier
 import com.example.domain.model.StrikeMoneyness
@@ -79,7 +81,9 @@ fun AdminPanelScreen(
     val telemetry by viewModel.providerTelemetry.collectAsStateWithLifecycle()
     val systemConfig by viewModel.systemConfig.collectAsStateWithLifecycle()
     val prefs by viewModel.localPreferences.collectAsStateWithLifecycle()
-    val diag by viewModel.growwDiagnosticsState.collectAsStateWithLifecycle()
+    val diag by viewModel.liveProviderDiagnostics.collectAsStateWithLifecycle()
+    val isLiveRunning by viewModel.isLiveServiceRunning.collectAsStateWithLifecycle()
+    val isNetworkOnline by viewModel.isNetworkOnline.collectAsStateWithLifecycle()
     val feedState by viewModel.feedConnectionState.collectAsStateWithLifecycle()
     val admins by viewModel.adminsList.collectAsStateWithLifecycle()
     val users by viewModel.allUsersList.collectAsStateWithLifecycle()
@@ -95,15 +99,15 @@ fun AdminPanelScreen(
     var tab by remember { mutableIntStateOf(0) }
     var showResetConfirm by remember { mutableStateOf(false) }
 
-    var providerMode by remember(systemConfig, prefs.selectedMarketProvider) {
-        val active = SignaloraViewModel.resolveEffectiveProviderMode(
-            configProviderMode = systemConfig.providerMode,
-            configProxyUrl = systemConfig.providerBaseUrl,
-            selectedMarketProvider = prefs.selectedMarketProvider
-        )
-        mutableStateOf(active)
+    var selectedProviderId by remember(prefs.selectedMarketProvider) {
+        mutableStateOf(SignaloraViewModel.resolveEffectiveProviderMode(prefs.selectedMarketProvider))
     }
-    var proxyUrl by remember(systemConfig) { mutableStateOf(systemConfig.providerBaseUrl) }
+    var restBaseUrl by remember(prefs.providerRestBaseUrl) { mutableStateOf(prefs.providerRestBaseUrl) }
+    var wsUrl by remember(prefs.providerWebSocketUrl) { mutableStateOf(prefs.providerWebSocketUrl) }
+    var apiKey by remember(prefs.providerApiKey) { mutableStateOf(prefs.providerApiKey) }
+    var accessToken by remember(prefs.providerAccessToken) { mutableStateOf(prefs.providerAccessToken) }
+    var clientId by remember(prefs.providerClientId) { mutableStateOf(prefs.providerClientId) }
+
     var minConf by remember(systemConfig) { mutableStateOf(systemConfig.minConfidenceThreshold.toString()) }
     var minRr by remember(systemConfig) { mutableStateOf(systemConfig.minRiskReward.toString()) }
     var refreshSec by remember(systemConfig) { mutableStateOf(systemConfig.refreshIntervalSec.toString()) }
@@ -127,18 +131,23 @@ fun AdminPanelScreen(
     var termsReviewed by remember(systemConfig) { mutableStateOf(systemConfig.termsReviewed) }
     var securityTested by remember(systemConfig) { mutableStateOf(systemConfig.securityTested) }
 
-    val allowBlankProxy = providerMode == "PUBLIC_DELAYED_FEED"
-    val proxyValidation = remember(proxyUrl, providerMode) {
-        SettingsSecurityValidators.validateHttpsProxyUrl(proxyUrl, allowBlankForDisabled = allowBlankProxy)
+    val restValidation = remember(restBaseUrl) {
+        SettingsSecurityValidators.validateProviderRestUrl(restBaseUrl, allowBlank = true)
     }
+    val wsValidation = remember(wsUrl) {
+        SettingsSecurityValidators.validateProviderWebSocketUrl(wsUrl, allowBlank = true)
+    }
+    val isLiveProviderConfigured = IndependentMarketProvider.isAuthorizedLiveProvider(selectedProviderId) &&
+        ((restBaseUrl.isNotBlank() && restValidation.isValid) || (wsUrl.isNotBlank() && wsValidation.isValid)) &&
+        (apiKey.isNotBlank() || accessToken.isNotBlank())
 
     fun resetLocalEditsToSaved() {
-        providerMode = SignaloraViewModel.resolveEffectiveProviderMode(
-            configProviderMode = systemConfig.providerMode,
-            configProxyUrl = systemConfig.providerBaseUrl,
-            selectedMarketProvider = prefs.selectedMarketProvider
-        )
-        proxyUrl = systemConfig.providerBaseUrl
+        selectedProviderId = SignaloraViewModel.resolveEffectiveProviderMode(prefs.selectedMarketProvider)
+        restBaseUrl = prefs.providerRestBaseUrl
+        wsUrl = prefs.providerWebSocketUrl
+        apiKey = prefs.providerApiKey
+        accessToken = prefs.providerAccessToken
+        clientId = prefs.providerClientId
         minConf = systemConfig.minConfidenceThreshold.toString()
         minRr = systemConfig.minRiskReward.toString()
         refreshSec = systemConfig.refreshIntervalSec.toString()
@@ -229,7 +238,7 @@ fun AdminPanelScreen(
                             ) {
                                 Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = ext.electricBlue)
                                 Text(
-                                    text = "INSTITUTIONAL SAFETY: Auto broker execution is permanently disabled. Live stream remains blocked until verified HTTPS Proxy & valid provider status are confirmed.",
+                                    text = "INSTITUTIONAL SAFETY: Auto broker execution is permanently disabled. Live status is shown ONLY when an authorized NSE/BSE feed is genuinely connected and ticking.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -237,7 +246,7 @@ fun AdminPanelScreen(
                         }
                     }
 
-                    // SECTIONS 1, 3, 4, 5: Groww API, Auth Status, Subscription Status & Diagnostics Card
+                    // 1. LIVE STREAM CONTROLS & DATA PROVIDER SELECTION
                     item {
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -245,7 +254,7 @@ fun AdminPanelScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(1.2.dp, ext.royalIndigo.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                                .testTag("groww_owner_diagnostics_card")
+                                .testTag("owner_live_control_card")
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
@@ -254,7 +263,7 @@ fun AdminPanelScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "GROWW TRADING API & FEED DIAGNOSTICS (STAGE A / STAGE B)",
+                                        text = "1. LIVE MARKET STREAM & DATA PROVIDER",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = ext.electricBlue,
                                         fontWeight = FontWeight.Bold,
@@ -263,110 +272,53 @@ fun AdminPanelScreen(
                                     InstitutionalStatusBadge(feedStatus = feedState.connectionStatus)
                                 }
 
-                                // 1. Provider Configuration
-                                Text("1. PROVIDER CONFIGURATION (GROWW API / LICENSED PROXY)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                // Start Live / Stop Live / Reconnect primary controls
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Button(
+                                        onClick = { viewModel.startLiveFeed(isAutoStartup = false) },
+                                        enabled = rbacTier.canOperateDiagnostics,
+                                        colors = ButtonDefaults.buttonColors(containerColor = ext.buy, contentColor = PureWhite),
+                                        modifier = Modifier.weight(1f).testTag("owner_start_live_btn")
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Start Live")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.stopLiveFeed() },
+                                        enabled = rbacTier.canOperateDiagnostics,
+                                        modifier = Modifier.weight(1f).testTag("owner_stop_live_btn")
+                                    ) {
+                                        Icon(Icons.Default.Stop, contentDescription = null, tint = ext.sell)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Stop Live", color = ext.sell)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.reconnectMarketFeed() },
+                                        enabled = rbacTier.canOperateDiagnostics,
+                                        modifier = Modifier.weight(1f).testTag("owner_reconnect_btn")
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = null)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Reconnect")
+                                    }
+                                }
+
+                                Text("Select Authorized NSE/BSE Data Provider", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    listOf(
-                                        "GROWW_API_PROXY" to "Groww API",
-                                        "LICENSED_PROXY" to "Licensed Proxy",
-                                        "PUBLIC_DELAYED_FEED" to "Public Delayed"
-                                    ).forEach { (modeKey, labelText) ->
+                                    IndependentMarketProvider.entries.forEach { provider ->
                                         FilterChip(
-                                            selected = providerMode == modeKey,
+                                            selected = selectedProviderId == provider.id,
                                             enabled = rbacTier.canOperateDiagnostics,
                                             onClick = {
-                                                providerMode = modeKey
-                                                viewModel.setSelectedMarketProvider(modeKey)
+                                                selectedProviderId = provider.id
+                                                viewModel.setSelectedMarketProvider(provider.id)
                                             },
-                                            label = { Text(labelText) }
-                                        )
-                                    }
-                                }
-
-                                HorizontalDivider(color = ext.cardBorder)
-
-                                // 3. API Authentication Status (Strictly Masked)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("3. API AUTHENTICATION STATUS", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                    InstitutionalStatusBadge(
-                                        kind = when {
-                                            diag.authStatus.contains("Active", true) || diag.authStatus.contains("Present", true) -> InstitutionalFeedBadgeKind.LIVE
-                                            diag.authStatus.contains("FAILED", true) -> InstitutionalFeedBadgeKind.ERROR
-                                            proxyValidation.isValid && !allowBlankProxy -> InstitutionalFeedBadgeKind.OFFLINE
-                                            else -> InstitutionalFeedBadgeKind.NOT_CONFIGURED
-                                        },
-                                        customLabel = if (diag.authStatus.contains("Active", true)) "AUTH VERIFIED" else null
-                                    )
-                                }
-                                Text("Credentials (Masked): $maskedCredentials", style = SignaloraMonoSmall)
-                                Text("Auth Status: ${diag.authStatus}", style = SignaloraMonoSmall)
-                                Text("Token Expiry: ${diag.tokenExpiryIst ?: "Unavailable"}", style = SignaloraMonoSmall)
-
-                                HorizontalDivider(color = ext.cardBorder)
-
-                                // 4. Groww Subscription Status
-                                Text("4. GROWW SUBSCRIPTION STATUS", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Stage B Paid Subscription Active", fontWeight = FontWeight.SemiBold)
-                                        Text(
-                                            text = if (prefs.growwPaidSubscriptionActive) {
-                                                "Stage B enabled: live Groww proxy endpoints unlocked (requires valid backend token)."
-                                            } else {
-                                                "Stage A Free Trial: paid live quote/option-chain streams stay blocked with SUBSCRIPTION REQUIRED."
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (prefs.growwPaidSubscriptionActive) ext.buy else ext.warning
-                                        )
-                                    }
-                                    Switch(
-                                        checked = prefs.growwPaidSubscriptionActive,
-                                        enabled = rbacTier.canOperateDiagnostics,
-                                        onCheckedChange = { viewModel.setGrowwSubscriptionActive(it) },
-                                        modifier = Modifier.testTag("groww_subscription_stage_switch")
-                                    )
-                                }
-
-                                // 5. Live Market Feed Connection
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("5. Live Market Feed Connection", fontWeight = FontWeight.SemiBold)
-                                        Text(
-                                            text = "Requires verified HTTPS Proxy URL + Groww/Licensed provider.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Switch(
-                                        checked = prefs.growwLiveFeedEnabled,
-                                        enabled = rbacTier.canOperateDiagnostics,
-                                        onCheckedChange = { viewModel.setGrowwLiveFeedEnabled(it) },
-                                        modifier = Modifier.testTag("groww_live_feed_switch")
-                                    )
-                                }
-
-                                if (diag.subscriptionStage == GrowwSubscriptionStage.FREE_TRIAL_STAGE_A) {
-                                    Surface(color = ext.warningContainer, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        Text(
-                                            text = "STAGE A NOTICE: Subscription not active yet — live quotes, option chains, and futures show SUBSCRIPTION REQUIRED without inventing prices.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ext.warning,
-                                            modifier = Modifier.padding(10.dp)
+                                            label = { Text(provider.displayName.substringBefore(" (")) },
+                                            modifier = Modifier.testTag("provider_chip_${provider.id.lowercase()}")
                                         )
                                     }
                                 }
@@ -375,139 +327,187 @@ fun AdminPanelScreen(
                                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                                 }
 
-                                Text("Subscription Stage: ${diag.subscriptionStage.label}", style = SignaloraMonoSmall)
-                                Text("Feed Status: ${feedState.connectionStatus.label}", style = SignaloraMonoSmall)
+                                HorizontalDivider(color = ext.cardBorder)
+                                Text("Service State: ${if (isLiveRunning) "RUNNING" else "STOPPED"} • Device Network: ${if (isNetworkOnline) "ONLINE" else "OFFLINE"}", style = SignaloraMonoSmall)
+                                Text("Data Provider: ${feedState.providerName}", style = SignaloraMonoSmall)
+                                Text("WebSocket Stream: ${feedState.websocketStatus}", style = SignaloraMonoSmall)
                                 Text("Last Diagnostic (${diag.lastCheckedIst}): ${diag.lastDiagnosticMessage}", style = MaterialTheme.typography.bodySmall, color = ext.electricBlue)
 
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    OutlinedButton(
-                                        onClick = { viewModel.testGrowwApiConnection() },
-                                        enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
-                                        modifier = Modifier.weight(1f).testTag("groww_test_connection_btn")
-                                    ) { Text("Test Connection") }
-                                    OutlinedButton(
-                                        onClick = { viewModel.validateGrowwCredentials() },
-                                        enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
-                                        modifier = Modifier.weight(1f).testTag("groww_validate_creds_btn")
-                                    ) { Text("Validate Creds") }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    OutlinedButton(
-                                        onClick = { viewModel.refreshGrowwAuthentication() },
-                                        enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
-                                        modifier = Modifier.weight(1f).testTag("groww_refresh_auth_btn")
-                                    ) { Text("Refresh Auth") }
-                                    OutlinedButton(
-                                        onClick = { viewModel.checkFeedHealthDiagnostics() },
-                                        enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
-                                        modifier = Modifier.weight(1f).testTag("groww_check_health_btn")
-                                    ) { Text("Feed Health") }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    OutlinedButton(
-                                        onClick = { viewModel.syncGrowwInstrumentMaster() },
-                                        enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
-                                        modifier = Modifier.weight(1f).testTag("groww_sync_instruments_btn")
-                                    ) { Text("Sync Master") }
                                     Button(
-                                        onClick = { viewModel.runFullGrowwDiagnostics() },
+                                        onClick = { viewModel.testProviderConnection() },
                                         enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
                                         colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
-                                        modifier = Modifier.weight(1f).testTag("groww_full_diagnostics_btn")
-                                    ) { Text("Full Diagnostics") }
+                                        modifier = Modifier.weight(1f).testTag("owner_test_connection_btn")
+                                    ) { Text("Test Connection") }
+                                    OutlinedButton(
+                                        onClick = { viewModel.syncExchangeInstrumentMaster() },
+                                        enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
+                                        modifier = Modifier.weight(1f).testTag("owner_sync_master_btn")
+                                    ) { Text("Sync Master") }
                                 }
                             }
                         }
                     }
 
-                    // SECTION 2: Backend HTTPS Proxy URL (Strict TLS Validation)
+                    // 2. CONFIGURE API CREDENTIALS & ENDPOINTS
                     item {
                         val canManageConfig = rbacTier.canManageAdminsAndSystemConfig
                         InstitutionalSectionCard(
-                            title = "2. BACKEND HTTPS PROXY URL",
-                            subtitle = "TLS encrypted proxy gateway — never place API keys in URLs or client APK",
+                            title = "2. CONFIGURE API CREDENTIALS & ENDPOINTS",
+                            subtitle = "Authorized TLS https:// REST & wss:// WebSocket endpoints — stored privately on Owner device",
                             badge = {
                                 InstitutionalStatusBadge(
                                     kind = when {
-                                        proxyUrl.isBlank() -> InstitutionalFeedBadgeKind.NOT_CONFIGURED
-                                        proxyValidation.isValid -> InstitutionalFeedBadgeKind.LIVE
+                                        isLiveProviderConfigured -> InstitutionalFeedBadgeKind.LIVE
+                                        restBaseUrl.isBlank() && wsUrl.isBlank() -> InstitutionalFeedBadgeKind.NOT_CONFIGURED
                                         else -> InstitutionalFeedBadgeKind.ERROR
                                     },
                                     customLabel = when {
-                                        proxyUrl.isBlank() -> "NOT CONFIGURED"
-                                        proxyValidation.isValid -> "HTTPS VALID"
-                                        else -> "INVALID URL"
+                                        isLiveProviderConfigured -> "READY"
+                                        restBaseUrl.isBlank() && wsUrl.isBlank() -> "NOT SET"
+                                        else -> "CHECK INPUT"
                                     }
                                 )
                             }
                         ) {
+                            Text("Credentials Status: $maskedCredentials", style = SignaloraMonoSmall)
+                            Text("Auth Status: ${diag.authStatus}", style = SignaloraMonoSmall)
                             OutlinedTextField(
-                                value = proxyUrl,
-                                onValueChange = { proxyUrl = it },
+                                value = restBaseUrl,
+                                onValueChange = { restBaseUrl = it },
                                 enabled = canManageConfig,
-                                isError = proxyUrl.isNotBlank() && !proxyValidation.isValid,
+                                isError = restBaseUrl.isNotBlank() && !restValidation.isValid,
                                 supportingText = {
-                                    val err = proxyValidation.errorMessage
+                                    val err = restValidation.errorMessage
                                     Text(
-                                        text = err ?: "Example: https://proxy.signalora.in (Credentials stored server-side only)",
+                                        text = err ?: "Example: https://api.provider.in (REST snapshot base URL)",
                                         color = if (err != null) ext.sell else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 },
-                                label = { Text("Licensed Backend Proxy HTTPS URL") },
+                                label = { Text("Authorized REST API Base URL (https://)") },
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("owner_proxy_url_input")
+                                modifier = Modifier.fillMaxWidth().testTag("owner_rest_url_input")
                             )
-                            if (providerMode in listOf("GROWW_API_PROXY", "LICENSED_PROXY") && proxyUrl.isBlank()) {
-                                Surface(
-                                    color = ext.warningContainer,
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(
-                                            text = "Proxy Setup Required: Enter your deployed HTTPS proxy URL below to connect Groww / Licensed live streams, or switch to Public Delayed for NSE/BSE spot quotes without a proxy.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ext.warning
-                                        )
-                                        if (rbacTier.canOperateDiagnostics) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    providerMode = "PUBLIC_DELAYED_FEED"
-                                                    viewModel.setSelectedMarketProvider("PUBLIC_DELAYED_FEED")
-                                                },
-                                                modifier = Modifier.testTag("owner_switch_public_delayed_button")
-                                            ) {
-                                                Text("Switch to Public Delayed Feed")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            OutlinedTextField(
+                                value = wsUrl,
+                                onValueChange = { wsUrl = it },
+                                enabled = canManageConfig,
+                                isError = wsUrl.isNotBlank() && !wsValidation.isValid,
+                                supportingText = {
+                                    val err = wsValidation.errorMessage
+                                    Text(
+                                        text = err ?: "Example: wss://stream.provider.in/ws (Real-time tick feed)",
+                                        color = if (err != null) ext.sell else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                label = { Text("Authorized WebSocket Stream URL (wss://)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("owner_ws_url_input")
+                            )
+                            OutlinedTextField(
+                                value = apiKey,
+                                onValueChange = { apiKey = it },
+                                enabled = canManageConfig,
+                                visualTransformation = PasswordVisualTransformation(),
+                                label = { Text("Provider API Key (Masked)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("owner_api_key_input")
+                            )
+                            OutlinedTextField(
+                                value = accessToken,
+                                onValueChange = { accessToken = it },
+                                enabled = canManageConfig,
+                                visualTransformation = PasswordVisualTransformation(),
+                                label = { Text("Provider Access Token / Bearer Token (Masked)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("owner_access_token_input")
+                            )
+                            OutlinedTextField(
+                                value = clientId,
+                                onValueChange = { clientId = it },
+                                enabled = canManageConfig,
+                                label = { Text("Client ID (Optional)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("owner_client_id_input")
+                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 Button(
-                                    onClick = { viewModel.saveBackendProxyUrlAsOwner(proxyUrl) },
-                                    enabled = canManageConfig,
+                                    onClick = {
+                                        viewModel.saveProviderCredentialsAsOwner(
+                                            restBaseUrl = restBaseUrl,
+                                            webSocketUrl = wsUrl,
+                                            apiKey = apiKey,
+                                            accessToken = accessToken,
+                                            clientId = clientId
+                                        )
+                                    },
+                                    enabled = canManageConfig && restValidation.isValid && wsValidation.isValid,
                                     colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
-                                    modifier = Modifier.weight(1f).testTag("save_and_test_proxy_button")
+                                    modifier = Modifier.weight(1f).testTag("save_and_test_provider_button")
                                 ) {
-                                    Text("Validate, Save & Test")
+                                    Text("Save & Test Connection")
                                 }
                                 OutlinedButton(
-                                    onClick = { proxyUrl = systemConfig.providerBaseUrl },
+                                    onClick = {
+                                        viewModel.clearProviderCredentialsAsOwner()
+                                        restBaseUrl = ""
+                                        wsUrl = ""
+                                        apiKey = ""
+                                        accessToken = ""
+                                        clientId = ""
+                                    },
                                     enabled = canManageConfig
                                 ) {
-                                    Text("Cancel")
+                                    Text("Clear", color = ext.sell)
                                 }
                             }
                         }
                     }
 
-                    // SECTION 6: Instrument Master & Option Chain
+                    // 3. VIEW FEED HEALTH & AUTOMATIC FEED PROTECTION
+                    item {
+                        InstitutionalSectionCard(
+                            title = "3. FEED HEALTH & AUTOMATIC FEED PROTECTION",
+                            subtitle = "Stale-tick blocking, duplicate suppression, missing-tick alerts & latency",
+                            badge = { InstitutionalStatusBadge(feedStatus = feedState.connectionStatus) }
+                        ) {
+                            Text("Actual Feed Status: ${feedState.connectionStatus.label}", style = SignaloraMonoSmall, fontWeight = FontWeight.Bold)
+                            Text("Last Received Tick: ${feedState.lastReceivedTickIst}", style = SignaloraMonoSmall)
+                            Text("Last Synchronization: ${feedState.lastMarketDataIst}", style = SignaloraMonoSmall)
+                            Text("Market Session: ${feedState.marketStatus.label} • Feed Latency: ${feedState.lastLatencyMs} ms", style = SignaloraMonoSmall)
+                            Text("Ticks Accepted: ${feedState.ticksReceivedCount} • Duplicates Blocked: ${feedState.duplicateTicksBlockedCount}", style = SignaloraMonoSmall)
+                            Text("Stale Ticks Blocked: ${feedState.staleTicksBlockedCount} • Missing-Tick Alerts: ${feedState.missingTickAlertsCount}", style = SignaloraMonoSmall)
+                            Text("Quotes Integrity: ${feedState.validQuotesCount} valid • ${feedState.staleSymbolsCount} stale • ${feedState.unavailableSymbolsCount} unavailable", style = SignaloraMonoSmall)
+                            Text("Requests: ${telemetry.totalRequests} | Failures: ${telemetry.failedRequests} | Users: ${users.size}", style = SignaloraMonoSmall)
+                            telemetry.lastError?.let {
+                                Text("Last Provider Error: $it", style = MaterialTheme.typography.bodySmall, color = ext.sell)
+                            }
+                            if (feedState.feedErrors.isNotEmpty()) {
+                                HorizontalDivider(color = ext.cardBorder)
+                                feedState.feedErrors.take(4).forEach { err ->
+                                    Text("• $err", style = MaterialTheme.typography.bodySmall, color = ext.sell)
+                                }
+                            }
+                            if (feedHealthLogs.isNotEmpty()) {
+                                HorizontalDivider(color = ext.cardBorder)
+                                feedHealthLogs.take(4).forEach { entry ->
+                                    Text(
+                                        text = "[${entry.timestampIst}] ${entry.status.label}: ${entry.message}",
+                                        style = SignaloraMonoSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. INSTRUMENT MASTER & MARKET COVERAGE
                     item {
                         val bd = feedState.instrumentBreakdown
                         InstitutionalSectionCard(
-                            title = "6. INSTRUMENT MASTER & OPTION CHAIN",
-                            subtitle = "Synced NSE/BSE equities, indices, futures & option strikes",
+                            title = "4. INSTRUMENT MASTER & SEGMENT COVERAGE",
+                            subtitle = "NSE/BSE equities, indices, futures & option chain coverage",
                             badge = {
                                 InstitutionalStatusBadge(
                                     kind = if (feedState.activeContractsCount > 0) InstitutionalFeedBadgeKind.LIVE else InstitutionalFeedBadgeKind.NOT_CONFIGURED,
@@ -525,7 +525,7 @@ fun AdminPanelScreen(
                             )
                             HorizontalDivider(color = ext.cardBorder)
                             MarketSegment.entries.forEach { seg ->
-                                val status = IndianMarketCatalog.getSegmentAvailability(seg, providerMode, prefs.growwPaidSubscriptionActive)
+                                val status = IndianMarketCatalog.getSegmentAvailability(seg, selectedProviderId, isLiveProviderConfigured)
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(seg.displayName, style = MaterialTheme.typography.bodySmall)
                                     Text(status.label, style = MaterialTheme.typography.labelSmall, color = ext.electricBlue)
@@ -534,80 +534,20 @@ fun AdminPanelScreen(
                         }
                     }
 
-                    // SECTION 7: Feed Errors & Staleness Logs
+                    // 5. GLOBAL SIGNAL ENGINE KILL-SWITCH & REFRESH CONTROLS
                     item {
                         InstitutionalSectionCard(
-                            title = "7. FEED ERRORS & STALENESS LOGS",
-                            subtitle = "Real-time validation rejections, HTTP failures & stale quote counters",
+                            title = "5. GLOBAL AI SIGNAL ENGINE SAFETY CONTROLS",
+                            subtitle = "Emergency kill-switch, validated restart & snapshot synchronization",
                             badge = {
-                                val hasErr = feedState.feedErrors.isNotEmpty() || feedState.staleSymbolsCount > 0
-                                val awaitingProxy = feedState.connectionStatus == FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED
                                 InstitutionalStatusBadge(
-                                    kind = when {
-                                        hasErr -> InstitutionalFeedBadgeKind.ERROR
-                                        awaitingProxy -> InstitutionalFeedBadgeKind.NOT_CONFIGURED
-                                        else -> InstitutionalFeedBadgeKind.LIVE
-                                    },
-                                    customLabel = when {
-                                        feedState.feedErrors.isNotEmpty() -> "${feedState.feedErrors.size} ISSUES"
-                                        feedState.staleSymbolsCount > 0 -> "${feedState.staleSymbolsCount} STALE"
-                                        awaitingProxy -> "AWAITING PROXY"
-                                        else -> "CLEAN"
-                                    }
+                                    kind = if (systemConfig.signalEnginePaused) InstitutionalFeedBadgeKind.ERROR else InstitutionalFeedBadgeKind.LIVE,
+                                    customLabel = if (systemConfig.signalEnginePaused) "PAUSED" else "ACTIVE"
                                 )
                             }
                         ) {
-                            Text(
-                                text = "Quotes: ${feedState.validQuotesCount} valid • ${feedState.staleSymbolsCount} stale • ${feedState.unavailableSymbolsCount} unavailable",
-                                style = SignaloraMonoSmall
-                            )
-                            if (feedState.feedErrors.isEmpty()) {
-                                Text(
-                                    text = if (feedState.connectionStatus == FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED) {
-                                        "No active feed errors or stale quotes. Configure your Backend HTTPS Proxy URL in Section 2 or select Public Delayed above."
-                                    } else {
-                                        "No active feed errors or stale quotes."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (feedState.connectionStatus == FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        ext.buy
-                                    }
-                                )
-                            } else {
-                                feedState.feedErrors.take(4).forEach { err ->
-                                    Text("• $err", style = MaterialTheme.typography.bodySmall, color = ext.sell)
-                                }
-                            }
-                            if (feedHealthLogs.isNotEmpty()) {
-                                HorizontalDivider(color = ext.cardBorder)
-                                feedHealthLogs.take(3).forEach { entry ->
-                                    Text(
-                                        text = "[${entry.timestampIst}] ${entry.status.label}: ${entry.message}",
-                                        style = SignaloraMonoSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // SECTION 8: Connection Health & Last Verified Update + Global Engine Safety Controls
-                    item {
-                        InstitutionalSectionCard(
-                            title = "8. CONNECTION HEALTH & LAST VERIFIED UPDATE",
-                            subtitle = "Global signal engine kill-switch, latency telemetry & refresh controls",
-                            badge = { InstitutionalStatusBadge(feedStatus = feedState.connectionStatus) }
-                        ) {
-                            Text("Provider: ${telemetry.connectionStatus} | Latency: ${telemetry.lastLatencyMs} ms", style = SignaloraMonoSmall)
-                            Text("Requests: ${telemetry.totalRequests} | Failures: ${telemetry.failedRequests} | Users: ${users.size}", style = SignaloraMonoSmall)
-                            Text("Last Market Data IST: ${feedState.lastMarketDataIst}", style = SignaloraMonoSmall)
                             Text("Last Scan: ${systemConfig.lastScanAtIst} | Scanned: ${systemConfig.instrumentsScannedCount}", style = SignaloraMonoSmall)
                             Text("Signals Generated: ${systemConfig.signalsGeneratedCount} | Guardian Rejected: ${systemConfig.rejectedSignalsCount}", style = SignaloraMonoSmall)
-                            telemetry.lastError?.let {
-                                Text("Last Provider Error: $it", style = MaterialTheme.typography.bodySmall, color = ext.sell)
-                            }
 
                             Button(
                                 onClick = { viewModel.toggleSignalEnginePaused() },
@@ -645,16 +585,16 @@ fun AdminPanelScreen(
                             ) {
                                 Icon(Icons.Default.Refresh, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
-                                Text("Refresh Live Market Snapshot & Re-Verify")
+                                Text("Refresh Market Snapshot & Re-Verify")
                             }
                         }
                     }
 
-                    // Capital Protection, Risk Bounds & Compliance Gate
+                    // 6. CAPITAL PROTECTION, RISK BOUNDS & COMPLIANCE GATE
                     item {
                         val canManageConfig = rbacTier.canManageAdminsAndSystemConfig
                         InstitutionalSectionCard(
-                            title = "CAPITAL PROTECTION, RISK BOUNDS & COMPLIANCE GATE",
+                            title = "6. CAPITAL PROTECTION, RISK BOUNDS & COMPLIANCE GATE",
                             subtitle = "Signals-only compliance gates & Guardian thresholds"
                         ) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -747,15 +687,10 @@ fun AdminPanelScreen(
 
                             Button(
                                 onClick = {
-                                    val firestoreProviderMode = if (providerMode == "GROWW_API_PROXY") {
-                                        "LICENSED_PROXY"
-                                    } else {
-                                        providerMode
-                                    }
                                     viewModel.saveSystemConfigAsSuperAdmin(
                                         systemConfig.copy(
-                                            providerMode = firestoreProviderMode,
-                                            providerBaseUrl = proxyUrl,
+                                            providerMode = IndependentMarketProvider.PUBLIC_DELAYED_FEED.id,
+                                            providerBaseUrl = "",
                                             refreshIntervalSec = (refreshSec.toLongOrNull() ?: 30L).coerceIn(5L, 3600L),
                                             minConfidenceThreshold = (minConf.toLongOrNull() ?: 65L).coerceIn(40L, 95L),
                                             minRiskReward = (minRr.toDoubleOrNull() ?: 1.5).coerceIn(1.0, 10.0),
@@ -843,7 +778,7 @@ fun AdminPanelScreen(
             icon = { Icon(Icons.Default.Lock, contentDescription = null, tint = ext.sell) },
             title = { Text("Reset Owner Control Centre to Safe Defaults?") },
             text = {
-                Text("This resets global provider mode to PUBLIC_DELAYED_FEED, clears Backend Proxy URL, disables live Groww stream, and enables Private Owner Testing Mode.")
+                Text("This resets the market provider to Public Delayed NSE/BSE Spot Feed, clears saved API credentials and endpoints, stops the live WebSocket stream, and enables Private Owner Testing Mode.")
             },
             confirmButton = {
                 Button(

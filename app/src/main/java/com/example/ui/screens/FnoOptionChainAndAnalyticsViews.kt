@@ -102,6 +102,7 @@ fun OptionChainTerminalView(
 ) {
     val ext = LocalSignaloraColors.current
     var strikeFilter by remember { mutableStateOf("ALL") }
+    var showGreeksColumns by remember { mutableStateOf(true) }
     var strikeSearchQuery by remember { mutableStateOf("") }
     val fnoSymbols = remember {
         (IndianMarketCatalog.optionIndices + IndianMarketCatalog.fnoEquityUnderlyings).distinct()
@@ -138,11 +139,16 @@ fun OptionChainTerminalView(
             }
         }
 
-        // 2. Feed Health & Data Freshness Strip
+        // 2. Feed Health, Latency & Data Freshness Strip
         item(key = "feed_health") {
+            val tickOrSync = if (feedState.ticksReceivedCount > 0) {
+                "Tick ${feedState.lastReceivedTickIst} • ${feedState.lastLatencyMs} ms"
+            } else {
+                "${optionChain?.timestampIst ?: bundle.evaluatedAtIst} • ${feedState.lastLatencyMs} ms"
+            }
             DataSourceTimestampStrip(
                 sourceLabel = "${feedState.providerName} (${feedState.connectionStatus.label})",
-                timestampIst = optionChain?.timestampIst ?: bundle.evaluatedAtIst,
+                timestampIst = tickOrSync,
                 statusColor = if (bundle.feedConnected) ext.buy else ext.warning,
                 isLive = bundle.feedConnected,
                 modifier = Modifier.testTag("fno_feed_health_banner")
@@ -266,8 +272,11 @@ fun OptionChainTerminalView(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("ALL", "ITM", "ATM", "OTM").forEach { mode ->
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            items(listOf("ALL", "ITM", "ATM", "OTM")) { mode ->
                                 FilterChip(
                                     selected = strikeFilter == mode,
                                     onClick = { strikeFilter = mode },
@@ -278,7 +287,20 @@ fun OptionChainTerminalView(
                                     )
                                 )
                             }
+                            item(key = "toggle_greeks_cols") {
+                                FilterChip(
+                                    selected = showGreeksColumns,
+                                    onClick = { showGreeksColumns = !showGreeksColumns },
+                                    label = { Text("Greeks") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = ext.optionsPurple,
+                                        selectedLabelColor = PureWhite
+                                    ),
+                                    modifier = Modifier.testTag("option_chain_greeks_toggle")
+                                )
+                            }
                         }
+                        Spacer(Modifier.width(6.dp))
                         Surface(
                             color = ext.optionsPurpleContainer,
                             shape = RoundedCornerShape(8.dp),
@@ -320,7 +342,7 @@ fun OptionChainTerminalView(
                                 }
                                 Text(
                                     text = oc?.statusMessage
-                                        ?: "Configure an authorized Groww Trading API proxy or licensed real-time F&O provider. Signalora AI never fabricates live option-chain strikes or prices.",
+                                        ?: "Configure an authorized NSE/BSE live market-data provider in Owner Control Centre. Signalora AI never fabricates live option-chain strikes or prices.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -353,6 +375,12 @@ fun OptionChainTerminalView(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 TableHeaderCell("CE TAG", 48)
+                                if (showGreeksColumns) {
+                                    TableHeaderCell("CE Δ", 48)
+                                    TableHeaderCell("CE Γ", 54)
+                                    TableHeaderCell("CE Θ", 52)
+                                    TableHeaderCell("CE ν", 48)
+                                }
                                 TableHeaderCell("CE VOL", 64)
                                 TableHeaderCell("CE OI", 66)
                                 TableHeaderCell("CHG OI", 64)
@@ -366,6 +394,12 @@ fun OptionChainTerminalView(
                                 TableHeaderCell("CHG OI", 64)
                                 TableHeaderCell("PE OI", 66)
                                 TableHeaderCell("PE VOL", 64)
+                                if (showGreeksColumns) {
+                                    TableHeaderCell("PE Δ", 48)
+                                    TableHeaderCell("PE Γ", 54)
+                                    TableHeaderCell("PE Θ", 52)
+                                    TableHeaderCell("PE ν", 48)
+                                }
                                 TableHeaderCell("PE TAG", 48)
                             }
                             HorizontalDivider(color = ext.cardBorder)
@@ -377,7 +411,8 @@ fun OptionChainTerminalView(
                                     strike = st,
                                     isAtm = isAtm,
                                     ceTag = ceTag,
-                                    peTag = peTag
+                                    peTag = peTag,
+                                    showGreeksColumns = showGreeksColumns
                                 )
                                 HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.42f))
                             }
@@ -822,7 +857,8 @@ private fun OptionChainTerminalRow(
     strike: OptionChainStrike,
     isAtm: Boolean,
     ceTag: StrikeMoneynessTag,
-    peTag: StrikeMoneynessTag
+    peTag: StrikeMoneynessTag,
+    showGreeksColumns: Boolean = true
 ) {
     val ext = LocalSignaloraColors.current
     val ceBg = when {
@@ -848,6 +884,12 @@ private fun OptionChainTerminalRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             MoneynessMiniTag(ceTag, 48)
+            if (showGreeksColumns) {
+                CellText(strike.callDelta?.let { fmt2(it) } ?: "-", 48, color = ext.optionsPurple)
+                CellText(strike.callGamma?.let { fmt4(it) } ?: "-", 54, color = ext.optionsPurple)
+                CellText(strike.callTheta?.let { fmt1(it) } ?: "-", 52, color = ext.optionsPurple)
+                CellText(strike.callVega?.let { fmt1(it) } ?: "-", 48, color = ext.optionsPurple)
+            }
             CellText(fmtCompact(strike.callVolume), 64)
             CellText(fmtCompact(strike.callOi), 66, color = ext.buy)
             CellText(fmtSigned(strike.callChangeOi), 64, color = if ((strike.callChangeOi ?: 0L) >= 0L) ext.buy else ext.sell)
@@ -889,6 +931,12 @@ private fun OptionChainTerminalRow(
             CellText(fmtSigned(strike.putChangeOi), 64, color = if ((strike.putChangeOi ?: 0L) >= 0L) ext.buy else ext.sell)
             CellText(fmtCompact(strike.putOi), 66, color = ext.sell)
             CellText(fmtCompact(strike.putVolume), 64)
+            if (showGreeksColumns) {
+                CellText(strike.putDelta?.let { fmt2(it) } ?: "-", 48, color = ext.optionsPurple)
+                CellText(strike.putGamma?.let { fmt4(it) } ?: "-", 54, color = ext.optionsPurple)
+                CellText(strike.putTheta?.let { fmt1(it) } ?: "-", 52, color = ext.optionsPurple)
+                CellText(strike.putVega?.let { fmt1(it) } ?: "-", 48, color = ext.optionsPurple)
+            }
             MoneynessMiniTag(peTag, 48)
         }
     }

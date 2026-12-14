@@ -70,15 +70,12 @@ object IndianMarketCatalog {
     fun getSegmentAvailability(
         segment: MarketSegment,
         providerMode: String,
-        growwPaidSubscriptionActive: Boolean = false
+        isLiveProviderAuthenticated: Boolean = false
     ): SegmentAvailabilityStatus {
-        if (providerMode == "LICENSED_PROXY") return SegmentAvailabilityStatus.LIVE_LICENSED
-        if (providerMode == "GROWW_API_PROXY") {
-            return if (growwPaidSubscriptionActive) {
-                SegmentAvailabilityStatus.LIVE_LICENSED
-            } else {
-                SegmentAvailabilityStatus.PENDING_LICENSED_FEED
-            }
+        if (com.example.domain.model.IndependentMarketProvider.isAuthorizedLiveProvider(providerMode) &&
+            isLiveProviderAuthenticated
+        ) {
+            return SegmentAvailabilityStatus.LIVE_LICENSED
         }
         return when (segment) {
             MarketSegment.EQUITY_DELIVERY,

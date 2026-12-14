@@ -384,21 +384,24 @@ fun ConnectionDashboardScreen(
     onOpenAdminPanel: () -> Unit
 ) {
     val state by viewModel.feedConnectionState.collectAsStateWithLifecycle()
-    val systemConfig by viewModel.systemConfig.collectAsStateWithLifecycle()
+    val prefs by viewModel.localPreferences.collectAsStateWithLifecycle()
+    val isLiveRunning by viewModel.isLiveServiceRunning.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isNetworkOnline.collectAsStateWithLifecycle()
     val maskedCredentials by viewModel.maskedCredentialSummary.collectAsStateWithLifecycle()
     val rbacTier by viewModel.rbacTier.collectAsStateWithLifecycle()
     val feedHealthLogs by viewModel.feedHealthLogs.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshingMarket.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
 
-    val proxyCheck = SettingsSecurityValidators.validateHttpsProxyUrl(
-        systemConfig.providerBaseUrl,
-        allowBlankForDisabled = false
-    )
+    val restCheck = SettingsSecurityValidators.validateProviderRestUrl(prefs.providerRestBaseUrl, allowBlank = false)
+    val wsCheck = SettingsSecurityValidators.validateProviderWebSocketUrl(prefs.providerWebSocketUrl, allowBlank = false)
 
     val (badgeBg, badgeFg) = when (state.connectionStatus) {
         FeedConnectionStatus.LIVE -> ext.buyContainer to ext.buy
-        FeedConnectionStatus.DELAYED -> ext.warningContainer to ext.warning
+        FeedConnectionStatus.CONNECTING -> ext.electricBlue.copy(alpha = 0.16f) to ext.electricBlue
+        FeedConnectionStatus.RECONNECTING,
+        FeedConnectionStatus.DELAYED,
+        FeedConnectionStatus.STALE_OPTION_CHAIN -> ext.warningContainer to ext.warning
         FeedConnectionStatus.MARKET_CLOSED -> ext.electricBlue.copy(alpha = 0.16f) to ext.electricBlue
         else -> ext.sellContainer to ext.sell
     }
@@ -420,8 +423,8 @@ fun ConnectionDashboardScreen(
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                         Column {
-                            Text("LIVE FEED CONNECTION DASHBOARD", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("NSE • BSE • F&O Option Chain & Futures Monitor", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue)
+                            Text("LIVE FEED HEALTH & TELEMETRY", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("NSE • BSE • Real-Time WebSocket & Feed Protection", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue)
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -439,36 +442,47 @@ fun ConnectionDashboardScreen(
                 }
             }
 
-            if (isRefreshing) {
+            if (isRefreshing || state.connectionStatus == FeedConnectionStatus.CONNECTING || state.connectionStatus == FeedConnectionStatus.RECONNECTING) {
                 item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
             }
 
-            if (state.connectionStatus == FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED ||
-                state.connectionStatus == FeedConnectionStatus.SUBSCRIPTION_REQUIRED ||
-                state.connectionStatus == FeedConnectionStatus.AUTHENTICATION_FAILED ||
-                state.connectionStatus == FeedConnectionStatus.MARKET_CLOSED
-            ) {
+            if (state.connectionStatus != FeedConnectionStatus.LIVE) {
                 item {
                     val calloutBg = when (state.connectionStatus) {
-                        FeedConnectionStatus.MARKET_CLOSED -> ext.electricBlue.copy(alpha = 0.12f)
-                        FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED -> ext.warningContainer
+                        FeedConnectionStatus.MARKET_CLOSED,
+                        FeedConnectionStatus.CONNECTING -> ext.electricBlue.copy(alpha = 0.12f)
+                        FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED,
+                        FeedConnectionStatus.DELAYED,
+                        FeedConnectionStatus.RECONNECTING -> ext.warningContainer
                         else -> ext.sellContainer
                     }
                     val calloutFg = when (state.connectionStatus) {
-                        FeedConnectionStatus.MARKET_CLOSED -> ext.electricBlue
-                        FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED -> ext.warning
+                        FeedConnectionStatus.MARKET_CLOSED,
+                        FeedConnectionStatus.CONNECTING -> ext.electricBlue
+                        FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED,
+                        FeedConnectionStatus.DELAYED,
+                        FeedConnectionStatus.RECONNECTING -> ext.warning
                         else -> ext.sell
                     }
                     val calloutBody = when (state.connectionStatus) {
                         FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED ->
-                            "PROXY SETUP PENDING: Add your deployed Backend HTTPS Proxy URL in Owner Control Centre to enable Groww / Licensed live streams, or switch to Public Delayed NSE/BSE Feed for delayed spot quotes."
-                        FeedConnectionStatus.SUBSCRIPTION_REQUIRED ->
-                            "SUBSCRIPTION REQUIRED: Groww live market stream is gated in Stage A Free Trial or proxy returned HTTP 402. Activate Stage B Paid Subscription in Owner Control Centre once active."
+                            "PROVIDER SETUP PENDING: Configure an authorized NSE/BSE REST (https://) & WebSocket (wss://) provider in Owner Control Centre for real-time F&O ticks, or use Public Delayed for NSE/BSE spot quotes."
                         FeedConnectionStatus.AUTHENTICATION_FAILED ->
-                            "AUTHENTICATION FAILED: Backend proxy rejected Groww credentials or access token (HTTP 401/403). Run Refresh Auth in Owner Control Centre."
+                            "AUTHENTICATION FAILED: Provider rejected API key or access token (HTTP 401/403). Update credentials in Owner Control Centre and run Test Connection."
                         FeedConnectionStatus.MARKET_CLOSED ->
-                            "MARKET CLOSED: Indian exchanges (NSE/BSE) are closed right now. Live signals wait until the next market session."
-                        else -> ""
+                            "MARKET CLOSED: Indian exchanges (NSE/BSE) are closed right now. Live AI trade signals wait until the next trading session (09:15–15:30 IST)."
+                        FeedConnectionStatus.OFFLINE,
+                        FeedConnectionStatus.FEED_DISCONNECTED ->
+                            "OFFLINE: Network or market feed is disconnected. Automatic recovery will reconnect as soon as connectivity returns."
+                        FeedConnectionStatus.CONNECTING ->
+                            "CONNECTING: Authenticating authorized market-data provider and establishing real-time WebSocket stream..."
+                        FeedConnectionStatus.RECONNECTING ->
+                            "RECONNECTING: Recovering WebSocket connection with automatic backoff (attempt #${state.reconnectAttemptCount})."
+                        FeedConnectionStatus.STALE_OPTION_CHAIN ->
+                            "STALE DATA PROTECTION ACTIVE: Incoming ticks or option-chain timestamps exceeded freshness thresholds. Signals are automatically blocked."
+                        FeedConnectionStatus.DELAYED ->
+                            "DELAYED FEED: Receiving delayed NSE/BSE spot quotes. Real-time F&O option chain ticks require an authorized live WebSocket provider."
+                        FeedConnectionStatus.LIVE -> ""
                     }
                     Surface(color = calloutBg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -484,7 +498,7 @@ fun ConnectionDashboardScreen(
                                         onClick = onOpenAdminPanel,
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text("Configure Proxy")
+                                        Text("Configure Provider")
                                     }
                                     OutlinedButton(
                                         onClick = { viewModel.setSelectedMarketProvider("PUBLIC_DELAYED_FEED") },
@@ -499,45 +513,53 @@ fun ConnectionDashboardScreen(
                 }
             }
 
-            // Section 1 & 2: Provider Configuration & Backend HTTPS Proxy URL
+            // Section 1: Live Status Summary
             item {
                 InstitutionalSectionCard(
-                    title = "1 & 2. PROVIDER & BACKEND HTTPS PROXY STATUS",
+                    title = "1. LIVE CONNECTION & PROVIDER STATUS",
+                    badge = { InstitutionalStatusBadge(feedStatus = state.connectionStatus) }
+                ) {
+                    TelemetryRow("Actual Feed Status", state.connectionStatus.label)
+                    TelemetryRow("Data Provider", state.providerName)
+                    TelemetryRow("Market Session", state.marketStatus.label)
+                    TelemetryRow("Device Network", if (isOnline) "ONLINE" else "OFFLINE")
+                    TelemetryRow("Live Service", if (isLiveRunning) "ACTIVE (Auto-Start Ready)" else "STOPPED BY OWNER")
+                    TelemetryRow("Last Received Tick", state.lastReceivedTickIst)
+                    TelemetryRow("Last Synchronization", state.lastMarketDataIst)
+                    TelemetryRow("Feed Latency", "${state.lastLatencyMs} ms")
+                }
+            }
+
+            // Section 2: Authorized Endpoints & Authentication
+            item {
+                InstitutionalSectionCard(
+                    title = "2. AUTHORIZED ENDPOINTS & AUTHENTICATION",
                     badge = {
                         InstitutionalStatusBadge(
                             kind = when {
-                                systemConfig.providerBaseUrl.isBlank() -> InstitutionalFeedBadgeKind.NOT_CONFIGURED
-                                proxyCheck.isValid -> InstitutionalFeedBadgeKind.LIVE
+                                restCheck.isValid || wsCheck.isValid -> InstitutionalFeedBadgeKind.LIVE
+                                prefs.providerRestBaseUrl.isBlank() && prefs.providerWebSocketUrl.isBlank() -> InstitutionalFeedBadgeKind.NOT_CONFIGURED
                                 else -> InstitutionalFeedBadgeKind.ERROR
                             },
                             customLabel = when {
-                                systemConfig.providerBaseUrl.isBlank() -> "NOT CONFIGURED"
-                                proxyCheck.isValid -> "HTTPS OK"
-                                else -> "INVALID URL"
+                                restCheck.isValid && wsCheck.isValid -> "REST + WSS"
+                                restCheck.isValid -> "REST ONLY"
+                                wsCheck.isValid -> "WSS ONLY"
+                                else -> "NOT SET"
                             }
                         )
                     }
                 ) {
-                    TelemetryRow("Provider Mode", state.providerName)
-                    TelemetryRow("Backend Proxy Health", "${state.proxyHealthStatus} • Diag: ${state.lastDiagnosticIst}")
-                    TelemetryRow("HTTPS Proxy Endpoint", systemConfig.providerBaseUrl.ifBlank { "Not Configured (Server Proxy URL required for live stream)" })
-                }
-            }
-
-            // Section 3 & 4: API Authentication & Groww Subscription Status
-            item {
-                InstitutionalSectionCard(
-                    title = "3 & 4. API AUTHENTICATION & GROWW SUBSCRIPTION",
-                    badge = { InstitutionalStatusBadge(feedStatus = state.connectionStatus) }
-                ) {
                     TelemetryRow("Credentials (Masked)", maskedCredentials)
                     TelemetryRow("Provider Auth", state.providerAuthStatus)
-                    TelemetryRow("Groww Subscription", state.subscriptionStage.label)
-                    TelemetryRow("Live Feed Switch", if (state.liveFeedEnabled) "Enabled (Requires Valid HTTPS + Stage B)" else "Paused / Gated")
+                    TelemetryRow("Provider Health", "${state.providerHealthStatus} • Diag: ${state.lastDiagnosticIst}")
+                    TelemetryRow("REST Endpoint", prefs.providerRestBaseUrl.ifBlank { "Not configured" })
+                    TelemetryRow("WebSocket Endpoint", prefs.providerWebSocketUrl.ifBlank { "Not configured" })
+                    TelemetryRow("WebSocket Stream", state.websocketStatus)
                 }
             }
 
-            // Section 5 & 6: Live Market Feed Connection & Instrument Master / Option Chain
+            // Section 3: Instrument Master, Option Chain & Automatic Feed Protection
             item {
                 val bd = state.instrumentBreakdown
                 val instrumentSummary = if (bd.total > 0) {
@@ -546,66 +568,49 @@ fun ConnectionDashboardScreen(
                     "${state.instrumentMasterCount} contracts"
                 }
                 InstitutionalSectionCard(
-                    title = "5 & 6. LIVE STREAM, INSTRUMENT MASTER & OPTION CHAIN",
+                    title = "3. AUTOMATIC FEED PROTECTION & COVERAGE",
                     badge = {
                         InstitutionalStatusBadge(
-                            kind = if (state.activeContractsCount > 0) InstitutionalFeedBadgeKind.LIVE else InstitutionalFeedBadgeKind.OFFLINE,
-                            customLabel = "${state.activeContractsCount} CONTRACTS"
+                            kind = if (state.staleTicksBlockedCount > 0 || state.missingTickAlertsCount > 0) {
+                                InstitutionalFeedBadgeKind.ERROR
+                            } else if (state.ticksReceivedCount > 0 || state.validQuotesCount > 0) {
+                                InstitutionalFeedBadgeKind.LIVE
+                            } else {
+                                InstitutionalFeedBadgeKind.OFFLINE
+                            },
+                            customLabel = "${state.ticksReceivedCount} TICKS"
                         )
                     }
                 ) {
-                    TelemetryRow("Connection Status", state.connectionStatus.label)
-                    TelemetryRow("WebSocket Stream", state.websocketStatus)
                     TelemetryRow("Instrument Master", instrumentSummary)
                     TelemetryRow("Option-Chain Status", "${state.optionChainStatus} (${state.activeContractsCount} contracts)")
                     TelemetryRow("Futures Feeds Ready", "${state.futuresFeedsReadyCount}")
-                    TelemetryRow("Exchange Market Status", state.marketStatus.label)
+                    TelemetryRow("Quotes Integrity", "${state.validQuotesCount} valid • ${state.staleSymbolsCount} stale • ${state.unavailableSymbolsCount} unavailable")
+                    TelemetryRow("Live Ticks Accepted", "${state.ticksReceivedCount}")
+                    TelemetryRow("Duplicate Ticks Blocked", "${state.duplicateTicksBlockedCount}")
+                    TelemetryRow("Stale Ticks Blocked", "${state.staleTicksBlockedCount}")
+                    TelemetryRow("Missing-Tick Alerts", "${state.missingTickAlertsCount}")
+                    TelemetryRow("Reconnect Attempts", "${state.reconnectAttemptCount}")
                 }
             }
 
-            // Section 7 & 8: Feed Errors, Staleness Logs & Connection Health / Controls
+            // Section 4: Feed Errors & Live Controls
             item {
                 val hasFeedIssues = state.feedErrors.isNotEmpty() || state.staleSymbolsCount > 0
-                val awaitingProxy = state.connectionStatus == FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED
                 InstitutionalSectionCard(
-                    title = "7 & 8. CONNECTION HEALTH, STALENESS & VERIFICATION",
+                    title = "4. FEED ERRORS & STREAM CONTROLS",
                     badge = {
                         InstitutionalStatusBadge(
-                            kind = when {
-                                hasFeedIssues -> InstitutionalFeedBadgeKind.ERROR
-                                awaitingProxy -> InstitutionalFeedBadgeKind.NOT_CONFIGURED
-                                else -> InstitutionalFeedBadgeKind.LIVE
-                            },
-                            customLabel = when {
-                                state.feedErrors.isNotEmpty() -> "${state.feedErrors.size} ERRORS"
-                                state.staleSymbolsCount > 0 -> "${state.staleSymbolsCount} STALE"
-                                awaitingProxy -> "AWAITING PROXY"
-                                else -> "HEALTHY"
-                            }
+                            kind = if (hasFeedIssues) InstitutionalFeedBadgeKind.ERROR else InstitutionalFeedBadgeKind.LIVE,
+                            customLabel = if (hasFeedIssues) "${state.feedErrors.size} ISSUES" else "CLEAN"
                         )
                     }
                 ) {
-                    TelemetryRow("Last Verified Update", state.lastMarketDataIst)
-                    TelemetryRow("Exchange Timestamp", state.dataTimestampIst)
-                    TelemetryRow("Quotes Integrity", "${state.validQuotesCount} valid • ${state.staleSymbolsCount} stale • ${state.unavailableSymbolsCount} unavailable")
-                    TelemetryRow("Rate Limit / Latency", "${state.rateLimitRemaining} • ${state.lastLatencyMs} ms (${state.reconnectAttemptCount} reconnects)")
-
-                    HorizontalDivider(color = ext.cardBorder)
-                    Text(
-                        text = "FEED ERRORS & STALENESS LOG",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (hasFeedIssues) ext.sell else ext.electricBlue,
-                        fontWeight = FontWeight.Bold
-                    )
                     if (state.feedErrors.isEmpty()) {
                         Text(
-                            text = if (awaitingProxy) {
-                                "No active feed or staleness errors. Waiting for Backend HTTPS Proxy URL configuration in Owner Control Centre."
-                            } else {
-                                "Zero active feed errors or stale quotes reported."
-                            },
+                            text = "Zero active feed or staleness errors reported.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (awaitingProxy) MaterialTheme.colorScheme.onSurfaceVariant else ext.buy
+                            color = ext.buy
                         )
                     } else {
                         state.feedErrors.forEach { err ->
@@ -615,24 +620,35 @@ fun ConnectionDashboardScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
+                            onClick = { viewModel.startLiveFeed(isAutoStartup = false) },
+                            colors = ButtonDefaults.buttonColors(containerColor = ext.buy, contentColor = PureWhite),
+                            modifier = Modifier.weight(1f).testTag("feed_start_live_button")
+                        ) { Text("Start Live") }
+                        OutlinedButton(
+                            onClick = { viewModel.stopLiveFeed() },
+                            modifier = Modifier.weight(1f).testTag("feed_stop_live_button")
+                        ) { Text("Stop Live", color = ext.sell) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
                             onClick = { viewModel.reconnectMarketFeed() },
                             colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
                             modifier = Modifier.weight(1f).testTag("reconnect_feed_button")
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Refresh / Reconnect")
+                            Text("Reconnect")
                         }
                         if (rbacTier.canOperateDiagnostics) {
                             OutlinedButton(
-                                onClick = { viewModel.testGrowwApiConnection() },
+                                onClick = { viewModel.testProviderConnection() },
                                 modifier = Modifier.weight(1f).testTag("feed_test_connection_button")
                             ) {
-                                Text("Connection Test")
+                                Text("Test Connection")
                             }
                         } else {
                             OutlinedButton(onClick = onOpenAdminPanel, modifier = Modifier.weight(1f)) {
-                                Text("Configure Proxy")
+                                Text("Owner Controls")
                             }
                         }
                     }
@@ -827,7 +843,7 @@ fun MoreHubScreen(
     val ext = LocalSignaloraColors.current
 
     val itemsList = buildList {
-        add(Triple("Settings Hub (12 Sections)", "Searchable settings, themes, risk, proxy & security", Icons.Default.Settings to onNavigateSettings))
+        add(Triple("Settings Hub (12 Sections)", "Searchable settings, themes, risk, provider & security", Icons.Default.Settings to onNavigateSettings))
         add(Triple("Live Feed Connection Dashboard", "Status: ${feedState.connectionStatus.label} • ${feedState.activeContractsCount} contracts", Icons.Default.Router to onNavigateConnectionDashboard))
         add(Triple("Capital Protection Guardian", cpStatus.safeguardSummary, Icons.Default.Security to onNavigateCapitalGuardian))
         add(Triple("Watchlists (NSE / BSE)", "Custom symbol lists & live/delayed quotes", Icons.Default.Bookmark to onNavigateWatchlist))

@@ -321,7 +321,7 @@ class SignaloraDomainTests {
             maxRiskPerTradePct = 1.5,
             legalComplianceVerified = true,
             sebiApprovalActive = true,
-            providerMode = "LICENSED_PROXY",
+            providerMode = "UPSTOX_LIVE",
             nowEpochMillis = openTime
         )
         assertEquals(AutomaticScanStatus.SIGNAL_READY, readyOutcome.status)

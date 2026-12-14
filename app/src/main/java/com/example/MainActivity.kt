@@ -1,6 +1,10 @@
 package com.example
 
 import android.Manifest
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -123,6 +127,9 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 object SignaloraRoutes {
     const val HOME = "home"
@@ -270,6 +277,25 @@ fun SignaloraRootApp() {
             AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
         }
     } else {
+        val networkOnlineState = remember(context) { MutableStateFlow(isDeviceNetworkOnline(context)) }
+        DisposableEffect(context) {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    networkOnlineState.value = isDeviceNetworkOnline(context)
+                }
+                override fun onLost(network: Network) {
+                    networkOnlineState.value = isDeviceNetworkOnline(context)
+                }
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    networkOnlineState.value = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                }
+            }
+            runCatching { cm?.registerDefaultNetworkCallback(callback) }
+            onDispose {
+                runCatching { cm?.unregisterNetworkCallback(callback) }
+            }
+        }
         val uid = user.uid
         key(uid) {
             val viewModel: SignaloraViewModel = viewModel(
@@ -285,7 +311,9 @@ fun SignaloraRootApp() {
                             marketDataProvider = HybridIndianMarketDataProvider(),
                             aiRepository = SignaloraAiRepository(),
                             prefsRepository = PreferencesRepository(app.applicationContext),
-                            notificationDispatcher = AndroidSignalNotificationDispatcher(app.applicationContext)
+                            notificationDispatcher = AndroidSignalNotificationDispatcher(app.applicationContext),
+                            isNetworkOnlineProvider = { isDeviceNetworkOnline(app.applicationContext) },
+                            networkOnlineFlow = networkOnlineState.asStateFlow()
                         )
                     }
                 }
@@ -296,6 +324,16 @@ fun SignaloraRootApp() {
             }
         }
     }
+}
+
+private fun isDeviceNetworkOnline(context: Context): Boolean {
+    return runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return true
+        val activeNetwork = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(true)
 }
 
 @Composable

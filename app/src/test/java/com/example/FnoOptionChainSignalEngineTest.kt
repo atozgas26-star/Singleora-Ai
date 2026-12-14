@@ -45,7 +45,7 @@ class FnoOptionChainSignalEngineTest {
 
     private fun liveFeedState(status: FeedConnectionStatus = FeedConnectionStatus.LIVE): FeedConnectionDashboardState =
         FeedConnectionDashboardState(
-            providerName = "Licensed NSE/BSE Live Proxy",
+            providerName = "Upstox Authorized Feed (NSE/BSE)",
             connectionStatus = status,
             lastSuccessfulUpdateIst = "12 May 2026, 11:15 IST",
             dataTimestampIst = "12 May 2026, 11:15 IST",
@@ -196,7 +196,7 @@ class FnoOptionChainSignalEngineTest {
                 exchangeTimestampIst = "12 May 2026, 11:15 IST",
                 fetchedAtIst = "12 May 2026, 11:15 IST",
                 freshness = DataFreshness.REAL_TIME,
-                sourceLabel = "Licensed Live Proxy",
+                sourceLabel = "Upstox Authorized Feed",
                 candles = niftyCandles
             ),
             MarketQuote(
@@ -212,7 +212,7 @@ class FnoOptionChainSignalEngineTest {
                 exchangeTimestampIst = "12 May 2026, 11:15 IST",
                 fetchedAtIst = "12 May 2026, 11:15 IST",
                 freshness = DataFreshness.REAL_TIME,
-                sourceLabel = "Licensed Live Proxy",
+                sourceLabel = "Upstox Authorized Feed",
                 candles = bankCandles
             )
         )
@@ -281,7 +281,7 @@ class FnoOptionChainSignalEngineTest {
             exchangeTimestampIst = "12 May 2026, 11:15 IST",
             fetchedAtIst = "12 May 2026, 11:15 IST",
             freshness = DataFreshness.REAL_TIME,
-            sourceLabel = "Licensed Live Proxy",
+            sourceLabel = "Upstox Authorized Feed",
             candles = candles
         )
         val wideSpreadChain = buildBullishOptionChain("NIFTY50", spot, wideSpread = true)
@@ -321,7 +321,7 @@ class FnoOptionChainSignalEngineTest {
             exchangeTimestampIst = "12 May 2026, 11:15 IST",
             fetchedAtIst = "12 May 2026, 11:15 IST",
             freshness = DataFreshness.REAL_TIME,
-            sourceLabel = "Licensed Live Proxy",
+            sourceLabel = "Upstox Authorized Feed",
             candles = candles
         )
         val strikes = listOf(23400.0, 23500.0, 23600.0).map { k ->
@@ -401,7 +401,7 @@ class FnoOptionChainSignalEngineTest {
             exchangeTimestampIst = "12 May 2026, 11:15 IST",
             fetchedAtIst = "12 May 2026, 11:15 IST",
             freshness = DataFreshness.REAL_TIME,
-            sourceLabel = "Licensed Live Proxy",
+            sourceLabel = "Upstox Authorized Feed",
             candles = candles
         )
         val chain = buildBullishOptionChain("NIFTY50", spot)
@@ -464,7 +464,7 @@ class FnoOptionChainSignalEngineTest {
             exchangeTimestampIst = "12 May 2026, 11:15 IST",
             fetchedAtIst = "12 May 2026, 11:15 IST",
             freshness = DataFreshness.REAL_TIME,
-            sourceLabel = "Licensed Live Proxy",
+            sourceLabel = "Upstox Authorized Feed",
             candles = candles
         )
         val chain = buildBullishOptionChain("NIFTY50", spot)

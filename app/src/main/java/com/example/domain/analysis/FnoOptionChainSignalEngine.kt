@@ -437,29 +437,37 @@ object FnoOptionChainSignalEngine {
         val nowIst = IndianMarketClock.formatIstShort(nowEpochMillis)
         val expiryValidityIst = IndianMarketClock.formatIstShort(nowEpochMillis + 90L * 60L * 1000L)
 
-        // 1. Strict Live Feed Gate — NEVER fabricate or emit simulated live signals when feed is disconnected
+        // 1. Strict Live Feed Gate — NEVER fabricate or emit simulated live signals when feed is disconnected or stale
         val liveChains = optionChains.filter { (_, chain) ->
             chain.freshness == DataFreshness.REAL_TIME &&
                 chain.strikes.isNotEmpty() &&
                 chain.spotPrice != null &&
-                chain.spotPrice > 0.0
+                chain.spotPrice > 0.0 &&
+                !LiveDataValidationEngine.isOptionChainStale(chain, nowEpochMillis)
         }
 
         val feedBlockedStatus = feedState.connectionStatus in setOf(
             FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED,
             FeedConnectionStatus.FEED_DISCONNECTED,
-            FeedConnectionStatus.SUBSCRIPTION_REQUIRED,
+            FeedConnectionStatus.OFFLINE,
+            FeedConnectionStatus.CONNECTING,
+            FeedConnectionStatus.RECONNECTING,
+            FeedConnectionStatus.STALE_OPTION_CHAIN,
             FeedConnectionStatus.AUTHENTICATION_FAILED
         )
 
         if (feedBlockedStatus || liveChains.isEmpty()) {
             val permissionReason = when (feedState.connectionStatus) {
-                FeedConnectionStatus.SUBSCRIPTION_REQUIRED ->
-                    "FEED NOT CONNECTED — Broker/Exchange Trading API subscription is required before live F&O option chains and signals can activate."
+                FeedConnectionStatus.OFFLINE ->
+                    "FEED NOT CONNECTED — Device is offline. Live F&O option chain and signals will resume automatically once internet connectivity returns."
+                FeedConnectionStatus.CONNECTING, FeedConnectionStatus.RECONNECTING ->
+                    "FEED NOT CONNECTED — ${feedState.connectionStatus.label} to authorized NSE/BSE live stream. Waiting for fresh ticks before evaluating signals."
+                FeedConnectionStatus.STALE_OPTION_CHAIN ->
+                    "STALE DATA BLOCK — Option chain timestamps exceeded freshness limits. Signals are automatically blocked to protect capital."
                 FeedConnectionStatus.AUTHENTICATION_FAILED ->
-                    "FEED NOT CONNECTED — Market data proxy authentication failed. Verify server-side credentials and broker permissions."
+                    "FEED NOT CONNECTED — Market data provider authentication failed. Verify API credentials in Owner Control Centre."
                 FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED ->
-                    "FEED NOT CONNECTED — No licensed real-time F&O provider or Groww Trading API proxy is configured. Delayed public equity quotes cannot be used for live F&O option signals."
+                    "FEED NOT CONNECTED — No authorized real-time NSE/BSE F&O data provider is configured. Delayed public spot quotes cannot be used for live F&O option signals."
                 FeedConnectionStatus.MARKET_CLOSED ->
                     "FEED NOT CONNECTED — Indian F&O markets are closed or live option-chain feed is inactive. Waiting for authorized live exchange quotes (09:15–15:30 IST)."
                 else ->
@@ -1002,12 +1010,16 @@ object FnoOptionChainSignalEngine {
     ): String? {
         return when {
             !feedConnected -> when (feedState.connectionStatus) {
-                FeedConnectionStatus.SUBSCRIPTION_REQUIRED ->
-                    "FEED NOT CONNECTED — Authorized Groww/Exchange F&O Trading API subscription required. Live signals suspended."
+                FeedConnectionStatus.OFFLINE ->
+                    "OFFLINE — No active internet connection. Waiting for network recovery to reconnect live feed."
+                FeedConnectionStatus.CONNECTING, FeedConnectionStatus.RECONNECTING ->
+                    "${feedState.connectionStatus.label} — Establishing authorized real-time NSE/BSE WebSocket stream."
+                FeedConnectionStatus.STALE_OPTION_CHAIN ->
+                    "STALE DATA PROTECTION — Signals automatically blocked until fresh real-time option ticks arrive."
                 FeedConnectionStatus.AUTHENTICATION_FAILED ->
-                    "FEED NOT CONNECTED — Broker/Proxy authentication failed. Re-verify credentials in Owner Settings."
+                    "AUTH FAILED — Provider authentication rejected. Re-verify API credentials in Owner Control Centre."
                 FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED ->
-                    "FEED NOT CONNECTED — Configure a licensed real-time F&O data provider or authorized Groww API proxy. Simulated live signals are disabled."
+                    "NOT CONFIGURED — Select an authorized real-time NSE/BSE data provider and configure API credentials in Owner Control Centre."
                 else ->
                     "FEED NOT CONNECTED — Live real-time option-chain feed is unavailable. Showing verified status without fabricated quotes."
             }

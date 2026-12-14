@@ -100,7 +100,7 @@ class SignaloraUpgradeDomainTest {
             exchangeTimestampIst = nowIst,
             fetchedAtIst = nowIst,
             freshness = DataFreshness.REAL_TIME,
-            sourceLabel = "Authorized Licensed Proxy",
+            sourceLabel = "Upstox Authorized Feed",
             candles = candles
         )
         val pa = PriceActionAssessment(
@@ -377,10 +377,10 @@ class SignaloraUpgradeDomainTest {
         val openIst = istEpoch(2026, Calendar.MAY, 12, 11, 15)
         val nowIst = IndianMarketClock.formatIstShort(openIst)
         val unconfigured = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = "LICENSED_PROXY",
+            providerMode = "UPSTOX_LIVE",
             endpointConfigured = false,
             telemetry = ProviderTelemetry(
-                providerMode = "LICENSED_PROXY",
+                providerMode = "UPSTOX_LIVE",
                 endpointConfigured = false,
                 totalRequests = 0,
                 failedRequests = 0,
@@ -399,17 +399,17 @@ class SignaloraUpgradeDomainTest {
         assertEquals(FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED, unconfigured.connectionStatus)
 
         val disconnected = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = "PUBLIC_DELAYED",
+            providerMode = "PUBLIC_DELAYED_FEED",
             endpointConfigured = false,
             telemetry = ProviderTelemetry(
-                providerMode = "PUBLIC_DELAYED",
+                providerMode = "PUBLIC_DELAYED_FEED",
                 endpointConfigured = false,
                 totalRequests = 5,
                 failedRequests = 5,
                 lastLatencyMs = 120L,
                 rateLimitRemaining = "N/A",
                 lastUpdatedIst = nowIst,
-                connectionStatus = "DISCONNECTED",
+                connectionStatus = "OFFLINE",
                 lastError = "HTTP 503"
             ),
             quotes = emptyList(),
@@ -418,14 +418,14 @@ class SignaloraUpgradeDomainTest {
             reconnectAttempts = 3,
             nowEpochMillis = openIst
         )
-        assertEquals(FeedConnectionStatus.FEED_DISCONNECTED, disconnected.connectionStatus)
+        assertEquals(FeedConnectionStatus.OFFLINE, disconnected.connectionStatus)
         assertEquals(3, disconnected.reconnectAttemptCount)
 
         val staleChain = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = "LICENSED_PROXY",
+            providerMode = "UPSTOX_LIVE",
             endpointConfigured = true,
             telemetry = ProviderTelemetry(
-                providerMode = "LICENSED_PROXY",
+                providerMode = "UPSTOX_LIVE",
                 endpointConfigured = true,
                 totalRequests = 2,
                 failedRequests = 0,

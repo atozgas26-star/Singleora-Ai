@@ -242,7 +242,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
 /**
  * Actively acquires or refreshes a Firebase App Check token and returns a clean, secret-free
  * diagnostic report verifying project ID, package ID, provider mode, expiry, and strict token
- * separation (Firebase ID token vs App Check token vs backend HTTPS proxy credentials).
+ * separation (Firebase ID token vs App Check token vs market-data provider credentials).
  */
 suspend fun verifyAndRefreshAppCheckToken(
     context: Context,
@@ -301,7 +301,7 @@ suspend fun verifyAndRefreshAppCheckToken(
             tokenExpiresInSeconds = ttlSec,
             tokenSeparationVerified = true,
             diagnosticMessage = if (status == AppCheckTokenStatus.VALID) {
-                "App Check token verified (TTL ${ttlSec}s). Strictly separated from Firebase Auth ID token and Backend HTTPS Proxy credentials."
+                "App Check token verified (TTL ${ttlSec}s). Strictly separated from Firebase Auth ID token and market-data provider credentials."
             } else {
                 "App Check token returned status ${status.label}. Try force-refreshing token."
             }

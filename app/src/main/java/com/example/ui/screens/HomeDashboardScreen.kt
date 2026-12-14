@@ -226,9 +226,15 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // 2. Live Market Status & IST Clock
+            // 2. Live Market Status, IST Clock & Honest Feed Telemetry Strip
             item(key = "live_market_status") {
-                IstClockBanner(istClock = istClock, marketStatus = marketStatus)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IstClockBanner(istClock = istClock, marketStatus = marketStatus)
+                    HomeLiveStatusStrip(
+                        feedState = feedState,
+                        onOpenFeedHealth = onNavigateConnectionDashboard
+                    )
+                }
             }
 
             // 3. Institutional Index Spotlight: NIFTY 50, BANKNIFTY & FINNIFTY + Secondary Indices
@@ -1817,13 +1823,15 @@ private fun OptionChainShortcutCard(
     }
     val (chainStatusLabel, chainStatusColor) = when {
         eval?.isLiveContractValidated == true -> "LIVE CHAIN" to ext.buy
-        connectionStatus == FeedConnectionStatus.SUBSCRIPTION_REQUIRED -> "SUBSCRIPTION REQ" to ext.sell
+        connectionStatus == FeedConnectionStatus.CONNECTING -> "CONNECTING" to ext.electricBlue
+        connectionStatus == FeedConnectionStatus.RECONNECTING -> "RECONNECTING" to ext.warning
         connectionStatus == FeedConnectionStatus.AUTHENTICATION_FAILED -> "AUTH FAILED" to ext.sell
         connectionStatus == FeedConnectionStatus.MARKET_CLOSED -> "MARKET CLOSED" to ext.electricBlue
-        connectionStatus == FeedConnectionStatus.FEED_DISCONNECTED -> "FEED DISCONNECTED" to ext.sell
-        connectionStatus == FeedConnectionStatus.STALE_OPTION_CHAIN -> "STALE CHAIN" to ext.warning
-        connectionStatus == FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED -> "PROXY REQUIRED" to ext.warning
-        else -> "SPOT ONLY" to ext.electricBlue
+        connectionStatus == FeedConnectionStatus.OFFLINE ||
+            connectionStatus == FeedConnectionStatus.FEED_DISCONNECTED -> "OFFLINE" to ext.sell
+        connectionStatus == FeedConnectionStatus.STALE_OPTION_CHAIN -> "STALE DATA" to ext.warning
+        connectionStatus == FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED -> "SETUP REQUIRED" to ext.warning
+        else -> "DELAYED SPOT" to ext.electricBlue
     }
     Card(
         onClick = onClick,
@@ -1913,6 +1921,74 @@ private fun EventShieldCompactCard(eventShield: EventShieldStatus) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeLiveStatusStrip(
+    feedState: FeedConnectionDashboardState,
+    onOpenFeedHealth: () -> Unit
+) {
+    val ext = LocalSignaloraColors.current
+    val tickOrSync = if (feedState.ticksReceivedCount > 0) {
+        "Tick ${feedState.lastReceivedTickIst}"
+    } else {
+        "Sync ${feedState.lastMarketDataIst}"
+    }
+    Surface(
+        onClick = onOpenFeedHealth,
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+            .testTag("home_live_status_strip")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    InstitutionalStatusBadge(feedStatus = feedState.connectionStatus)
+                    Text(
+                        text = "${feedState.lastLatencyMs} ms",
+                        style = SignaloraMonoSmall,
+                        color = ext.electricBlue,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = feedState.providerName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$tickOrSync • ${feedState.marketStatus.label}",
+                    style = SignaloraMonoSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Open Feed Health",
+                tint = ext.electricBlue
+            )
         }
     }
 }

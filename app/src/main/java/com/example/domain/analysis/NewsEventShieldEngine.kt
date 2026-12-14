@@ -13,7 +13,7 @@ import kotlin.math.abs
 /**
  * News & Event Risk Shield for Indian Capital Markets (NSE / BSE).
  * Monitors:
- * - Authorized proxy market news / exchange announcements when connected
+ * - Authorized live market data provider news / exchange announcements when connected
  * - Major Indian scheduled events (Budget / Holiday / Expiry volatility)
  * - Unusual spot volatility / India VIX spikes
  * Strictly never invents fake financial news headlines when offline.
@@ -166,10 +166,10 @@ object NewsEventShieldEngine {
             else -> NewsEventRiskLevel.NORMAL
         }
 
-        val feedStatus = if (providerMode == "LICENSED_PROXY" && authorizedEvents.isNotEmpty()) {
+        val feedStatus = if (com.example.domain.model.IndependentMarketProvider.isAuthorizedLiveProvider(providerMode) && authorizedEvents.isNotEmpty()) {
             "Connected: Authorized Exchange Announcements (${authorizedEvents.size} live items)"
         } else {
-            "Calendar & Spot Volatility Shield Active (Live news feed unavailable unless Licensed Proxy connected; zero fake headlines)"
+            "Calendar & Spot Volatility Shield Active (Live news feed unavailable unless an authorized live provider is connected; zero fake headlines)"
         }
 
         val summary = when {

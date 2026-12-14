@@ -13,8 +13,12 @@ import com.example.data.firebase.StudioImageResolution
 import com.example.data.firebase.verifyAndRefreshAppCheckToken
 import com.example.data.local.LocalAppPreferences
 import com.example.data.local.PreferencesRepository
+import com.example.data.market.HybridIndianMarketDataProvider
+import com.example.data.market.IndependentProviderConfig
 import com.example.data.market.IndianMarketCatalog
+import com.example.data.market.LiveMarketTick
 import com.example.data.market.MarketDataProvider
+import com.example.data.market.WebSocketFeedMetrics
 import com.example.domain.analysis.AutomaticExitUpdate
 import com.example.domain.analysis.AutomaticSignalEngine
 import com.example.domain.analysis.BacktestAndValidationEngine
@@ -51,9 +55,9 @@ import com.example.domain.model.FeedConnectionStatus
 import com.example.domain.model.FeedHealthLogEntry
 import com.example.domain.model.FuturesContract
 import com.example.domain.model.FuturesIntelligenceReport
-import com.example.domain.model.GrowwDiagnosticsState
-import com.example.domain.model.GrowwSubscriptionStage
+import com.example.domain.model.IndependentMarketProvider
 import com.example.domain.model.IndexOptionEvaluation
+import com.example.domain.model.LiveProviderDiagnosticsState
 import com.example.domain.model.ManualReviewedTradeRecord
 import com.example.domain.model.MarketQuote
 import com.example.domain.model.MarketSegment
@@ -150,7 +154,9 @@ class SignaloraViewModel(
     private val prefsRepository: PreferencesRepository,
     private val notificationDispatcher: SignalNotificationDispatcher? = null,
     private val authEmailOverride: String? = null,
-    private val authEmailVerifiedOverride: Boolean? = null
+    private val authEmailVerifiedOverride: Boolean? = null,
+    private val isNetworkOnlineProvider: () -> Boolean = { true },
+    private val networkOnlineFlow: StateFlow<Boolean>? = null
 ) : ViewModel() {
 
     companion object {
@@ -176,8 +182,6 @@ class SignaloraViewModel(
                 }
             }
 
-            // Fallback to server-controlled UserProfile.role when admins/{uid} hasn't loaded or doesn't exist.
-            // Note: OWNER from profile alone still requires verified owner email unless no authIdentity exists and profile role is ADMIN/STAFF.
             return when (profile?.roleEnum()) {
                 UserRole.SUPER_ADMIN -> {
                     val profEmail = profile.email.trim()
@@ -194,35 +198,8 @@ class SignaloraViewModel(
         }
 
         fun resolveEffectiveProviderMode(
-            configProviderMode: String,
-            configProxyUrl: String,
             selectedMarketProvider: String
-        ): String {
-            return when (selectedMarketProvider) {
-                "GROWW_API_PROXY" -> "GROWW_API_PROXY"
-                "LICENSED_PROXY" -> "LICENSED_PROXY"
-                "PUBLIC_DELAYED_FEED" -> {
-                    val hasValidProxy = SettingsSecurityValidators
-                        .validateHttpsProxyUrl(configProxyUrl, allowBlankForDisabled = false)
-                        .isValid
-                    if (configProviderMode == "LICENSED_PROXY" && hasValidProxy) {
-                        "LICENSED_PROXY"
-                    } else {
-                        "PUBLIC_DELAYED_FEED"
-                    }
-                }
-                else -> {
-                    val hasValidProxy = SettingsSecurityValidators
-                        .validateHttpsProxyUrl(configProxyUrl, allowBlankForDisabled = false)
-                        .isValid
-                    if (configProviderMode == "LICENSED_PROXY" && hasValidProxy) {
-                        "LICENSED_PROXY"
-                    } else {
-                        "PUBLIC_DELAYED_FEED"
-                    }
-                }
-            }
-        }
+        ): String = IndependentMarketProvider.fromId(selectedMarketProvider).id
     }
 
     // Live IST Clock & Exchange Status
@@ -602,8 +579,16 @@ class SignaloraViewModel(
     private val _feedHealthLogs = MutableStateFlow<List<FeedHealthLogEntry>>(emptyList())
     val feedHealthLogs: StateFlow<List<FeedHealthLogEntry>> = _feedHealthLogs.asStateFlow()
 
-    private val _growwDiagnosticsState = MutableStateFlow(GrowwDiagnosticsState())
-    val growwDiagnosticsState: StateFlow<GrowwDiagnosticsState> = _growwDiagnosticsState.asStateFlow()
+    private val _liveProviderDiagnostics = MutableStateFlow(LiveProviderDiagnosticsState())
+    val liveProviderDiagnostics: StateFlow<LiveProviderDiagnosticsState> = _liveProviderDiagnostics.asStateFlow()
+
+    private val _isLiveServiceRunning = MutableStateFlow(false)
+    val isLiveServiceRunning: StateFlow<Boolean> = _isLiveServiceRunning.asStateFlow()
+
+    private val _isNetworkOnline = MutableStateFlow(isNetworkOnlineProvider())
+    val isNetworkOnline: StateFlow<Boolean> = _isNetworkOnline.asStateFlow()
+
+    val webSocketMetrics: StateFlow<WebSocketFeedMetrics> = marketDataProvider.webSocketMetrics
 
     val configHistory: StateFlow<List<ConfigHistoryEntry>> = combine(
         localPreferences,
@@ -624,26 +609,27 @@ class SignaloraViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val maskedCredentialSummary: StateFlow<String> = combine(
-        systemConfig,
         localPreferences,
-        _growwDiagnosticsState,
+        _liveProviderDiagnostics,
         _providerTelemetry
-    ) { cfg, prefs, diag, tel ->
-        val proxyUrlValid = SettingsSecurityValidators.validateHttpsProxyUrl(cfg.providerBaseUrl, allowBlankForDisabled = false).isValid
-        val proxyCredsOk = diag.credentialsStatus.contains("Configured", ignoreCase = true) ||
-            diag.authStatus.contains("Token", ignoreCase = true)
+    ) { prefs, diag, tel ->
+        val restValid = SettingsSecurityValidators.validateProviderRestUrl(prefs.providerRestBaseUrl, allowBlank = false).isValid
+        val wsValid = SettingsSecurityValidators.validateProviderWebSocketUrl(prefs.providerWebSocketUrl, allowBlank = false).isValid
         val rawBuildKey = com.example.BuildConfig.MARKET_DATA_API_KEY.trim()
         val hasBuildKey = rawBuildKey.isNotEmpty() && rawBuildKey != "MARKET_DATA_API_KEY_DEFAULT_VALUE"
-        val masked = SettingsSecurityValidators.formatMaskedProxyCredentialStatus(
-            hasLocalBuildKey = hasBuildKey,
-            proxyCredentialsConfigured = proxyCredsOk,
-            proxyUrlValid = proxyUrlValid || tel.endpointConfigured
+        val hasApiKey = prefs.providerApiKey.isNotBlank() || hasBuildKey
+        val hasToken = prefs.providerAccessToken.isNotBlank() || diag.authStatus.contains("Authenticated", ignoreCase = true)
+        val masked = SettingsSecurityValidators.formatMaskedProviderCredentialStatus(
+            hasApiKey = hasApiKey,
+            hasAccessToken = hasToken,
+            hasValidRestUrl = restValid || tel.endpointConfigured,
+            hasValidWsUrl = wsValid
         )
-        if (prefs.maskSensitiveValuesInUi) masked else "$masked (Secrets Locked)"
+        if (prefs.maskSensitiveValuesInUi) masked else "$masked (Secrets Protected)"
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-        "Server-Managed Credentials Masked"
+        "Provider Credentials Not Configured"
     )
 
     // Performance Report
@@ -694,12 +680,27 @@ class SignaloraViewModel(
     private var cumulativeRejected = 0L
     private val uiEventSeq = AtomicInteger(0)
 
-    private fun effectiveProviderMode(cfg: SystemConfigDoc, prefs: LocalAppPreferences): String {
-        return resolveEffectiveProviderMode(
-            configProviderMode = cfg.providerMode,
-            configProxyUrl = cfg.providerBaseUrl,
-            selectedMarketProvider = prefs.selectedMarketProvider
+    private var lastTickAiEvalMs = 0L
+
+    private fun effectiveProviderMode(prefs: LocalAppPreferences): String =
+        resolveEffectiveProviderMode(prefs.selectedMarketProvider)
+
+    private fun buildProviderConfig(prefs: LocalAppPreferences): IndependentProviderConfig {
+        val providerId = effectiveProviderMode(prefs)
+        return IndependentProviderConfig(
+            providerId = providerId,
+            restBaseUrl = prefs.providerRestBaseUrl,
+            webSocketUrl = prefs.providerWebSocketUrl,
+            apiKey = prefs.providerApiKey,
+            accessToken = prefs.providerAccessToken,
+            clientId = prefs.providerClientId
         )
+    }
+
+    private fun buildSubscribedSymbols(): Set<String> {
+        val core = listOf("NIFTY50", "BANKNIFTY", "FINNIFTY", "SENSEX", "MIDCPNIFTY", "BANKEX")
+        val fnoEquities = listOf("RELIANCE", "HDFCBANK", "ICICIBANK", "SBIN", "TCS", "INFY", "BHARTIARTL", "LT")
+        return (core + fnoEquities + _selectedSymbol.value + _selectedDerivativesSymbol.value).toSet()
     }
 
     private val authStateListener: FirebaseAuth.AuthStateListener? = if (authEmailOverride == null) {
@@ -722,36 +723,165 @@ class SignaloraViewModel(
                 Log.w(TAG, "ensureUserProfileExists failed", err)
             }
         }
+        // Automatic connectivity monitoring & network recovery
+        networkOnlineFlow?.let { netFlow ->
+            viewModelScope.launch {
+                var wasOnline = netFlow.value
+                netFlow.collect { online ->
+                    _isNetworkOnline.value = online
+                    rebuildFeedConnectionDashboardState()
+                    if (!wasOnline && online && _isLiveServiceRunning.value) {
+                        appendFeedHealthLog(
+                            status = FeedConnectionStatus.RECONNECTING,
+                            providerName = IndependentMarketProvider.fromId(localPreferences.value.selectedMarketProvider).displayName,
+                            message = "Internet connectivity restored — automatically reconnecting live market feed."
+                        )
+                        reconnectMarketFeed()
+                    } else if (wasOnline && !online) {
+                        appendFeedHealthLog(
+                            status = FeedConnectionStatus.OFFLINE,
+                            providerName = IndependentMarketProvider.fromId(localPreferences.value.selectedMarketProvider).displayName,
+                            message = "Network connectivity lost — live feed switched to OFFLINE."
+                        )
+                    }
+                    wasOnline = online
+                }
+            }
+        }
+        // Observe live provider configuration changes
         viewModelScope.launch {
             combine(systemConfig, localPreferences) { cfg, prefs -> cfg to prefs }
-                .collect { (cfg, prefs) ->
-                    val effMode = effectiveProviderMode(cfg, prefs)
-                    marketDataProvider.updateProviderConfig(effMode, cfg.providerBaseUrl)
-                    marketDataProvider.updateGrowwSettings(
-                        paidSubscriptionActive = prefs.growwPaidSubscriptionActive,
-                        liveFeedEnabled = prefs.growwLiveFeedEnabled
-                    )
+                .collect { (_, prefs) ->
+                    val providerCfg = buildProviderConfig(prefs)
+                    marketDataProvider.updateProviderConfig(providerCfg)
                     _providerTelemetry.value = marketDataProvider.getTelemetry()
-                    _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(
-                        providerSelected = effMode,
-                        subscriptionStage = if (prefs.growwPaidSubscriptionActive) {
-                            GrowwSubscriptionStage.PAID_ACTIVE_STAGE_B
-                        } else {
-                            GrowwSubscriptionStage.FREE_TRIAL_STAGE_A
-                        },
-                        liveFeedEnabled = prefs.growwLiveFeedEnabled
+                    _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(
+                        providerSelected = providerCfg.providerId,
+                        liveStreamEnabled = _isLiveServiceRunning.value,
+                        restEndpointStatus = if (providerCfg.hasValidRestEndpoint) "Configured (HTTPS)" else "Not configured",
+                        webSocketEndpointStatus = if (providerCfg.hasValidWebSocketEndpoint) "Configured (WSS)" else "Not configured",
+                        credentialsStatus = if (providerCfg.hasCredentials) "Credentials saved locally (masked)" else "API credentials not configured yet"
                     )
-                    rebuildFeedConnectionDashboardState(
-                        effModeOverride = effMode,
-                        paidOverride = prefs.growwPaidSubscriptionActive,
-                        liveOverride = prefs.growwLiveFeedEnabled
-                    )
+                    rebuildFeedConnectionDashboardState(effModeOverride = providerCfg.providerId)
                 }
         }
-        refreshMarketData()
+        // Observe live WebSocket metrics changes
+        viewModelScope.launch {
+            marketDataProvider.webSocketMetrics.collect {
+                rebuildFeedConnectionDashboardState()
+            }
+        }
+        // Process genuine incoming live WebSocket ticks in real time
+        viewModelScope.launch {
+            marketDataProvider.liveTickFlow.collect { tick ->
+                handleIncomingLiveTick(tick)
+            }
+        }
+        // Automatic Live Startup Pipeline (8 steps)
+        startLiveFeed(isAutoStartup = true)
         loadInstrumentDetail("NIFTY50", Timeframe.DAILY)
         loadDerivatives("NIFTY50")
         startAutomaticEngineScheduler()
+    }
+
+    private fun handleIncomingLiveTick(tick: LiveMarketTick) {
+        val currentQuotes = _marketQuotes.value
+        val updatedQuotes = if (tick.optionType == OptionContractType.NONE) {
+            currentQuotes.map { q ->
+                if (q.instrument.symbol.equals(tick.symbol, ignoreCase = true)) {
+                    HybridIndianMarketDataProvider.applyLiveTickToQuote(q, tick)
+                } else q
+            }
+        } else currentQuotes
+
+        if (updatedQuotes !== currentQuotes) {
+            _marketQuotes.value = updatedQuotes
+            if (_selectedSymbol.value.equals(tick.symbol, ignoreCase = true)) {
+                updatedQuotes.firstOrNull { it.instrument.symbol.equals(tick.symbol, ignoreCase = true) }?.let {
+                    _detailQuote.value = it
+                }
+            }
+        }
+
+        val currentChains = _allOptionChains.value
+        val targetUnderlying = tick.underlyingSymbol ?: tick.symbol
+        val existingChain = currentChains[targetUnderlying]
+        if (existingChain != null) {
+            val updatedChain = HybridIndianMarketDataProvider.applyLiveTickToOptionChain(existingChain, tick)
+            if (updatedChain !== existingChain) {
+                val nextMap = currentChains.toMutableMap().apply { put(targetUnderlying, updatedChain) }
+                _allOptionChains.value = nextMap
+                if (_selectedDerivativesSymbol.value.equals(targetUnderlying, ignoreCase = true)) {
+                    _optionChain.value = updatedChain
+                }
+            }
+        }
+
+        rebuildFeedConnectionDashboardState()
+
+        val now = System.currentTimeMillis()
+        if (now - lastTickAiEvalMs >= 2_500L && !systemConfig.value.signalEnginePaused) {
+            lastTickAiEvalMs = now
+            viewModelScope.launch {
+                runAutomaticEngines(_marketQuotes.value, _allOptionChains.value, _allFuturesContracts.value)
+            }
+        }
+    }
+
+    /**
+     * 8-Step Automatic Live Startup Pipeline:
+     * 1. Start market-data service
+     * 2. Check internet connectivity
+     * 3. Configure & authenticate provider
+     * 4. Establish WebSocket (when authorized provider + wss:// configured)
+     * 5. Subscribe to selected NSE/BSE instruments
+     * 6. Receive genuine market ticks
+     * 7. Update live dashboard
+     * 8. Activate AI analysis
+     */
+    fun startLiveFeed(isAutoStartup: Boolean = false) {
+        _isLiveServiceRunning.value = true
+        val online = isNetworkOnlineProvider()
+        _isNetworkOnline.value = online
+        val prefs = localPreferences.value
+        val providerCfg = buildProviderConfig(prefs)
+        marketDataProvider.updateProviderConfig(providerCfg)
+
+        if (!online) {
+            rebuildFeedConnectionDashboardState()
+            if (!isAutoStartup) {
+                _feedbackMessage.value = "OFFLINE: Internet connection required to start live market stream."
+            }
+            return
+        }
+
+        if (providerCfg.provider.supportsLiveWebSocket && providerCfg.hasValidWebSocketEndpoint && providerCfg.hasCredentials) {
+            marketDataProvider.startLiveStream(buildSubscribedSymbols())
+        } else {
+            marketDataProvider.stopLiveStream()
+        }
+
+        rebuildFeedConnectionDashboardState()
+        if (!isAutoStartup) {
+            _feedbackMessage.value = if (providerCfg.isReadyForLiveStreaming) {
+                "Starting ${providerCfg.provider.displayName} live stream & initial snapshots..."
+            } else {
+                "Live service started on ${providerCfg.provider.displayName}."
+            }
+        }
+        refreshMarketData()
+    }
+
+    fun stopLiveFeed() {
+        _isLiveServiceRunning.value = false
+        marketDataProvider.stopLiveStream()
+        rebuildFeedConnectionDashboardState()
+        appendFeedHealthLog(
+            status = FeedConnectionStatus.OFFLINE,
+            providerName = IndependentMarketProvider.fromId(localPreferences.value.selectedMarketProvider).displayName,
+            message = "Owner stopped live market streaming service."
+        )
+        _feedbackMessage.value = "Live market stream stopped."
     }
 
     private fun startIstClockLoop() {
@@ -796,10 +926,9 @@ class SignaloraViewModel(
                 _marketQuotes.value = quotes
                 _providerTelemetry.value = marketDataProvider.getTelemetry()
 
-                // Fetch option chains & futures contracts for all supported Indian indices (+ top NSE F&O stocks when authorized live feed is active)
-                val effModeNow = effectiveProviderMode(systemConfig.value, localPreferences.value)
-                val liveFnoAuthorized = effModeNow == "LICENSED_PROXY" ||
-                    (effModeNow == "GROWW_API_PROXY" && localPreferences.value.growwPaidSubscriptionActive)
+                // Fetch option chains & futures contracts for all supported Indian indices (+ top NSE F&O stocks when authorized live provider is configured)
+                val providerCfgNow = buildProviderConfig(localPreferences.value)
+                val liveFnoAuthorized = providerCfgNow.isReadyForLiveStreaming
                 val topFnoStocks = if (liveFnoAuthorized) {
                     listOf("RELIANCE", "HDFCBANK", "ICICIBANK", "SBIN", "TCS", "INFY")
                 } else emptyList()
@@ -887,7 +1016,8 @@ class SignaloraViewModel(
             .toSet()
 
         // 0. News & Event Shield + Daily Loss Protection checks
-        val effMode = effectiveProviderMode(cfg, prefs)
+        val effMode = effectiveProviderMode(prefs)
+        val providerCfg = buildProviderConfig(prefs)
         val authorizedEvents = runCatching { marketDataProvider.fetchMarketEvents() }.getOrDefault(emptyList())
         val indiaVix = chainsMap.values.firstNotNullOfOrNull { it.indiaVix }
         val shield = NewsEventShieldEngine.evaluateEventRisk(
@@ -911,14 +1041,13 @@ class SignaloraViewModel(
 
         val isOwner = isCurrentUserOwner()
         val blockedByPrivateTesting = cfg.privateOwnerTestingMode && !isOwner
-        val isLicensedOrPaidGroww = cfg.providerMode == "LICENSED_PROXY" ||
-            (effMode == "GROWW_API_PROXY" && prefs.growwPaidSubscriptionActive)
+        val isAuthorizedLiveFeed = providerCfg.isReadyForLiveStreaming
         val releaseGateReady = cfg.legalComplianceVerified &&
             cfg.sebiApprovalActive &&
             cfg.privacyPolicyReviewed &&
             cfg.termsReviewed &&
             cfg.securityTested &&
-            isLicensedOrPaidGroww
+            isAuthorizedLiveFeed
 
         val indicatorsBySymbol = withContext(Dispatchers.Default) {
             quotes.mapNotNull { q ->
@@ -1061,24 +1190,24 @@ class SignaloraViewModel(
         _autoStockSignals.value = scanOutcome.candidateSignals
         _indexOptionEvaluations.value = optionEvals
 
-        val latestCfg = systemConfig.value
         val latestPrefs = localPreferences.value
-        val latestEffMode = effectiveProviderMode(latestCfg, latestPrefs)
+        val latestProviderCfg = buildProviderConfig(latestPrefs)
         val latestTelemetry = marketDataProvider.getTelemetry()
         val feedState = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = latestEffMode,
-            endpointConfigured = latestCfg.providerBaseUrl.startsWith("https://") || latestTelemetry.endpointConfigured,
+            providerMode = latestProviderCfg.providerId,
+            endpointConfigured = latestProviderCfg.hasValidRestEndpoint || latestProviderCfg.hasValidWebSocketEndpoint || latestTelemetry.endpointConfigured,
             telemetry = latestTelemetry,
             quotes = quotes,
             optionChains = chainsMap,
             futuresMap = futuresMap,
             reconnectAttempts = marketDataProvider.getReconnectAttemptCount(),
             nowEpochMillis = now,
-            growwPaidSubscriptionActive = latestPrefs.growwPaidSubscriptionActive,
-            growwLiveFeedEnabled = latestPrefs.growwLiveFeedEnabled,
+            isNetworkOnline = _isNetworkOnline.value,
+            isLiveServiceRunning = _isLiveServiceRunning.value,
+            webSocketMetrics = marketDataProvider.webSocketMetrics.value,
             instrumentMasterCount = _instrumentMasterCount.value,
             instrumentBreakdown = marketDataProvider.getInstrumentMasterBreakdown(),
-            diagnosticsState = _growwDiagnosticsState.value
+            diagnosticsState = _liveProviderDiagnostics.value
         )
         _feedConnectionState.value = feedState
         recordFeedAndSessionTransitions(feedState, prefs, nowIst, todayPrefix)
@@ -1553,172 +1682,196 @@ class SignaloraViewModel(
         recordSignalManually(tradingSignal)
     }
 
-    // --- GROWW API & FEED DIAGNOSTICS (OWNER CONTROLS) ---
+    // --- INDEPENDENT LIVE MARKET DATA PROVIDER CONTROLS (OWNER CONTROL CENTRE) ---
 
-    fun setSelectedMarketProvider(provider: String) {
+    fun setSelectedMarketProvider(providerId: String) {
         if (!rbacTier.value.canOperateDiagnostics) {
-            _feedbackMessage.value = "Restricted: Admin or Owner access required to switch market provider."
+            _feedbackMessage.value = "Restricted: Admin or Owner access required to switch market data provider."
             return
         }
-        val normalizedProvider = if (provider in listOf("GROWW_API_PROXY", "LICENSED_PROXY", "PUBLIC_DELAYED_FEED")) {
-            provider
-        } else {
-            "PUBLIC_DELAYED_FEED"
-        }
+        val provider = IndependentMarketProvider.fromId(providerId)
         viewModelScope.launch {
-            prefsRepository.setSelectedMarketProvider(normalizedProvider)
-            val cfg = systemConfig.value
-            val prefs = localPreferences.value.copy(selectedMarketProvider = normalizedProvider)
-            if (rbacTier.value.canManageAdminsAndSystemConfig) {
-                val targetFirestoreMode = when {
-                    normalizedProvider == "PUBLIC_DELAYED_FEED" -> "PUBLIC_DELAYED_FEED"
-                    cfg.providerBaseUrl.trim().startsWith("https://") -> "LICENSED_PROXY"
-                    else -> null
-                }
-                if (targetFirestoreMode != null && cfg.providerMode != targetFirestoreMode) {
-                    repository.saveSystemConfigAsSuperAdmin(cfg.copy(providerMode = targetFirestoreMode))
-                }
-            }
-            marketDataProvider.updateProviderConfig(normalizedProvider, cfg.providerBaseUrl)
-            _providerTelemetry.value = marketDataProvider.getTelemetry()
-            rebuildFeedConnectionDashboardState(
-                effModeOverride = normalizedProvider,
-                paidOverride = prefs.growwPaidSubscriptionActive,
-                liveOverride = prefs.growwLiveFeedEnabled
-            )
-            appendFeedHealthLog(
-                status = when {
-                    normalizedProvider in listOf("GROWW_API_PROXY", "LICENSED_PROXY") && !cfg.providerBaseUrl.startsWith("https://") ->
-                        FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED
-                    normalizedProvider == "GROWW_API_PROXY" && !prefs.growwPaidSubscriptionActive ->
-                        FeedConnectionStatus.SUBSCRIPTION_REQUIRED
-                    else -> FeedConnectionStatus.DELAYED
-                },
-                providerName = normalizedProvider,
-                message = "Owner switched market data provider to $normalizedProvider"
-            )
-            _feedbackMessage.value = "Market provider switched to $normalizedProvider."
-            if (!_isRefreshingMarket.value) refreshMarketData()
-        }
-    }
-
-    fun setGrowwSubscriptionActive(active: Boolean) {
-        if (!rbacTier.value.canOperateDiagnostics) {
-            _feedbackMessage.value = "Restricted: Admin or Owner access required to change subscription stage."
-            return
-        }
-        viewModelScope.launch {
-            prefsRepository.setGrowwSubscriptionActive(active)
-            val cfg = systemConfig.value
-            val prefs = localPreferences.value
-            val effMode = effectiveProviderMode(cfg, prefs)
-            marketDataProvider.updateGrowwSettings(
-                paidSubscriptionActive = active,
-                liveFeedEnabled = prefs.growwLiveFeedEnabled
-            )
-            _providerTelemetry.value = marketDataProvider.getTelemetry()
-            rebuildFeedConnectionDashboardState(effModeOverride = effMode, paidOverride = active, liveOverride = prefs.growwLiveFeedEnabled)
-            _feedbackMessage.value = if (active) {
-                "Stage B Paid Subscription mode enabled."
+            prefsRepository.setSelectedMarketProvider(provider.id)
+            val nextPrefs = localPreferences.value.copy(selectedMarketProvider = provider.id)
+            val providerCfg = buildProviderConfig(nextPrefs)
+            marketDataProvider.updateProviderConfig(providerCfg)
+            if (provider.supportsLiveWebSocket && providerCfg.hasValidWebSocketEndpoint && providerCfg.hasCredentials && _isLiveServiceRunning.value) {
+                marketDataProvider.startLiveStream(buildSubscribedSymbols())
             } else {
-                "Stage A Free Trial mode active (live data gates show SUBSCRIPTION REQUIRED)."
+                marketDataProvider.stopLiveStream()
             }
+            _providerTelemetry.value = marketDataProvider.getTelemetry()
+            rebuildFeedConnectionDashboardState(effModeOverride = provider.id)
+            recordConfigHistory("Market Data Provider", "Switched provider to ${provider.displayName}")
+            appendFeedHealthLog(
+                status = _feedConnectionState.value.connectionStatus,
+                providerName = provider.displayName,
+                message = "Owner selected market data provider: ${provider.displayName}"
+            )
+            _feedbackMessage.value = "Market provider switched to ${provider.displayName}."
             if (!_isRefreshingMarket.value) refreshMarketData()
         }
     }
 
-    fun setGrowwLiveFeedEnabled(enabled: Boolean) {
-        if (!rbacTier.value.canOperateDiagnostics) {
-            _feedbackMessage.value = "Restricted: Admin or Owner access required to toggle live feed."
+    fun saveProviderCredentialsAsOwner(
+        restBaseUrl: String,
+        webSocketUrl: String,
+        apiKey: String,
+        accessToken: String,
+        clientId: String
+    ) {
+        if (!rbacTier.value.canManageAdminsAndSystemConfig) {
+            _feedbackMessage.value = "Restricted: Verified Owner access required to configure provider credentials."
             return
         }
-        val cfg = systemConfig.value
-        val prefs = localPreferences.value
-        val effMode = effectiveProviderMode(cfg, prefs)
-        val telemetry = marketDataProvider.getTelemetry()
-        val hasValidHttpsProxy = SettingsSecurityValidators.validateHttpsProxyUrl(
-            cfg.providerBaseUrl,
-            allowBlankForDisabled = false
-        ).isValid || telemetry.endpointConfigured
-        if (enabled && !hasValidHttpsProxy) {
-            viewModelScope.launch { prefsRepository.setGrowwLiveFeedEnabled(false) }
-            _feedbackMessage.value = "Blocked: Configure and verify a valid HTTPS Backend Proxy URL before enabling live feeds."
+        val restCheck = SettingsSecurityValidators.validateProviderRestUrl(restBaseUrl, allowBlank = true)
+        if (!restCheck.isValid) {
+            _feedbackMessage.value = restCheck.errorMessage ?: "Invalid REST URL (must use https://)."
             return
         }
-        if (enabled && effMode !in listOf("GROWW_API_PROXY", "LICENSED_PROXY")) {
-            viewModelScope.launch { prefsRepository.setGrowwLiveFeedEnabled(false) }
-            _feedbackMessage.value = "Blocked: Switch Market Provider to Groww API or Licensed Proxy before enabling live feed."
+        val wsCheck = SettingsSecurityValidators.validateProviderWebSocketUrl(webSocketUrl, allowBlank = true)
+        if (!wsCheck.isValid) {
+            _feedbackMessage.value = wsCheck.errorMessage ?: "Invalid WebSocket URL (must use wss://)."
             return
         }
         viewModelScope.launch {
-            prefsRepository.setGrowwLiveFeedEnabled(enabled)
-            marketDataProvider.updateGrowwSettings(
-                paidSubscriptionActive = prefs.growwPaidSubscriptionActive,
-                liveFeedEnabled = enabled
+            prefsRepository.saveProviderCredentials(
+                restBaseUrl = restCheck.normalizedUrl,
+                webSocketUrl = wsCheck.normalizedUrl,
+                apiKey = apiKey.trim(),
+                accessToken = accessToken.trim(),
+                clientId = clientId.trim()
             )
-            _providerTelemetry.value = marketDataProvider.getTelemetry()
-            rebuildFeedConnectionDashboardState(effModeOverride = effMode, paidOverride = prefs.growwPaidSubscriptionActive, liveOverride = enabled)
-            recordConfigHistory("Market Feed", "Groww Live Feed set to ${if (enabled) "ENABLED" else "PAUSED"}")
-            _feedbackMessage.value = if (enabled) "Groww Live Feed enabled." else "Groww Live Feed paused."
-            if (enabled && !_isRefreshingMarket.value) refreshMarketData()
+            val nextPrefs = localPreferences.value.copy(
+                providerRestBaseUrl = restCheck.normalizedUrl,
+                providerWebSocketUrl = wsCheck.normalizedUrl,
+                providerApiKey = apiKey.trim(),
+                providerAccessToken = accessToken.trim(),
+                providerClientId = clientId.trim()
+            )
+            val cfg = buildProviderConfig(nextPrefs)
+            marketDataProvider.updateProviderConfig(cfg)
+            recordConfigHistory(
+                "API Credentials",
+                "Saved ${cfg.provider.displayName} endpoints (REST=${if (cfg.hasValidRestEndpoint) "HTTPS" else "Blank"}, WS=${if (cfg.hasValidWebSocketEndpoint) "WSS" else "Blank"})"
+            )
+            _feedbackMessage.value = "Authorized provider credentials saved securely on device."
+            testProviderConnection()
+            if (_isLiveServiceRunning.value && cfg.isReadyForLiveStreaming) {
+                marketDataProvider.startLiveStream(buildSubscribedSymbols())
+            }
+        }
+    }
+
+    fun clearProviderCredentialsAsOwner() {
+        if (!rbacTier.value.canManageAdminsAndSystemConfig) {
+            _feedbackMessage.value = "Restricted: Verified Owner access required."
+            return
+        }
+        viewModelScope.launch {
+            marketDataProvider.stopLiveStream()
+            prefsRepository.clearProviderCredentials()
+            prefsRepository.setSelectedMarketProvider(IndependentMarketProvider.PUBLIC_DELAYED_FEED.id)
+            recordConfigHistory("API Credentials", "Cleared provider API credentials & reset to Public Delayed Spot Feed")
+            rebuildFeedConnectionDashboardState(effModeOverride = IndependentMarketProvider.PUBLIC_DELAYED_FEED.id)
+            _feedbackMessage.value = "Provider credentials cleared. Switched to Public Delayed Spot Feed."
         }
     }
 
     private fun rebuildFeedConnectionDashboardState(
-        effModeOverride: String? = null,
-        paidOverride: Boolean? = null,
-        liveOverride: Boolean? = null
+        effModeOverride: String? = null
     ) {
-        val cfg = systemConfig.value
         val prefs = localPreferences.value
-        val effMode = effModeOverride ?: effectiveProviderMode(cfg, prefs)
+        val effMode = effModeOverride ?: effectiveProviderMode(prefs)
+        val providerCfg = buildProviderConfig(prefs.copy(selectedMarketProvider = effMode))
         val telemetry = marketDataProvider.getTelemetry()
         _providerTelemetry.value = telemetry
         _feedConnectionState.value = LiveDataValidationEngine.buildConnectionDashboardState(
             providerMode = effMode,
-            endpointConfigured = cfg.providerBaseUrl.startsWith("https://") || telemetry.endpointConfigured,
+            endpointConfigured = providerCfg.hasValidRestEndpoint || providerCfg.hasValidWebSocketEndpoint || telemetry.endpointConfigured,
             telemetry = telemetry,
             quotes = _marketQuotes.value,
             optionChains = _allOptionChains.value,
             futuresMap = _allFuturesContracts.value,
             reconnectAttempts = marketDataProvider.getReconnectAttemptCount(),
-            growwPaidSubscriptionActive = paidOverride ?: prefs.growwPaidSubscriptionActive,
-            growwLiveFeedEnabled = liveOverride ?: prefs.growwLiveFeedEnabled,
+            isNetworkOnline = _isNetworkOnline.value,
+            isLiveServiceRunning = _isLiveServiceRunning.value,
+            webSocketMetrics = marketDataProvider.webSocketMetrics.value,
             instrumentMasterCount = _instrumentMasterCount.value,
             instrumentBreakdown = marketDataProvider.getInstrumentMasterBreakdown(),
-            diagnosticsState = _growwDiagnosticsState.value
+            diagnosticsState = _liveProviderDiagnostics.value
         )
     }
 
-    fun syncGrowwInstrumentMaster() {
+    fun testProviderConnection() {
+        if (!rbacTier.value.canOperateDiagnostics) {
+            _feedbackMessage.value = "Restricted: Admin or Owner access required to test connection."
+            return
+        }
+        viewModelScope.launch {
+            val online = isNetworkOnlineProvider()
+            _isNetworkOnline.value = online
+            val prefs = localPreferences.value
+            val providerCfg = buildProviderConfig(prefs)
+            marketDataProvider.updateProviderConfig(providerCfg)
+            _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(isRunningCheck = true)
+            val result = marketDataProvider.testProviderConnection(isNetworkOnline = online)
+            val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
+            _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(
+                providerSelected = providerCfg.providerId,
+                liveStreamEnabled = _isLiveServiceRunning.value,
+                credentialsStatus = if (providerCfg.hasCredentials) "Credentials configured (masked)" else "Credentials missing",
+                authStatus = when {
+                    result.authenticated -> "Authenticated (${result.latencyMs}ms)"
+                    result.code == "DELAYED_CONNECTED" -> "Public Delayed (No Auth Required)"
+                    else -> result.code
+                },
+                restEndpointStatus = if (providerCfg.hasValidRestEndpoint) "HTTPS Configured" else "Not configured",
+                webSocketEndpointStatus = if (providerCfg.hasValidWebSocketEndpoint) "WSS Configured" else "Not configured",
+                instrumentMasterCount = maxOf(_instrumentMasterCount.value, result.instrumentCount),
+                lastDiagnosticMessage = result.message,
+                lastCheckedIst = nowIst,
+                isRunningCheck = false
+            )
+            rebuildFeedConnectionDashboardState()
+            appendFeedHealthLog(
+                status = mapDiagnosticCodeToStatus(result.code),
+                providerName = providerCfg.provider.displayName,
+                message = "${result.code}: ${result.message}"
+            )
+            _feedbackMessage.value = "${result.code}: ${result.message}"
+        }
+    }
+
+    fun syncExchangeInstrumentMaster() {
         if (!rbacTier.value.canOperateDiagnostics) {
             _feedbackMessage.value = "Restricted: Admin or Owner access required to sync instruments."
             return
         }
         viewModelScope.launch {
-            _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(isRunningCheck = true)
-            val res = marketDataProvider.syncGrowwInstrumentMaster()
+            _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(isRunningCheck = true)
+            val res = marketDataProvider.syncExchangeInstrumentMaster()
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
             res.onSuccess { list ->
                 val breakdown = marketDataProvider.getInstrumentMasterBreakdown()
                 val totalCount = maxOf(list.size, breakdown.total)
                 _instrumentMasterCount.value = totalCount
-                _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(
+                _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(
                     instrumentMasterCount = totalCount,
                     instrumentBreakdown = breakdown,
-                    lastDiagnosticMessage = "Synced $totalCount official Groww contracts (NSE ${breakdown.nseCount} / BSE ${breakdown.bseCount} • Cash ${breakdown.cashCount} / F&O ${breakdown.fnoCount}).",
+                    lastDiagnosticMessage = "Synced $totalCount NSE/BSE contracts (NSE ${breakdown.nseCount} / BSE ${breakdown.bseCount} • Cash ${breakdown.cashCount} / F&O ${breakdown.fnoCount}).",
                     lastCheckedIst = nowIst,
                     isRunningCheck = false
                 )
                 rebuildFeedConnectionDashboardState()
                 appendFeedHealthLog(
                     status = _feedConnectionState.value.connectionStatus,
-                    providerName = "Groww Instrument Master",
-                    message = "Synced $totalCount contracts from official instrument.csv"
+                    providerName = "Exchange Instrument Master",
+                    message = "Synced $totalCount NSE/BSE contracts."
                 )
-                _feedbackMessage.value = "Synced $totalCount Groww instruments."
+                _feedbackMessage.value = "Synced $totalCount exchange contracts."
             }.onFailure { err ->
-                _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(
+                _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(
                     lastDiagnosticMessage = "Instrument sync failed: ${err.localizedMessage}",
                     lastCheckedIst = nowIst,
                     isRunningCheck = false
@@ -1729,84 +1882,13 @@ class SignaloraViewModel(
         }
     }
 
-    fun testGrowwApiConnection() = runGrowwDiagnosticAction("test-connection", "API Connection Test")
-    fun validateGrowwCredentials() = runGrowwDiagnosticAction("validate-credentials", "Credentials Check")
-    fun refreshGrowwAuthentication() = runGrowwDiagnosticAction("refresh-auth", "Auth Token Refresh")
-    fun checkFeedHealthDiagnostics() = runGrowwDiagnosticAction("health", "Feed Health Check")
-
-    fun runFullGrowwDiagnostics() {
-        if (!rbacTier.value.canOperateDiagnostics) {
-            _feedbackMessage.value = "Restricted: Admin or Owner access required to run diagnostics."
-            return
-        }
-        viewModelScope.launch {
-            _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(isRunningCheck = true)
-            val master = marketDataProvider.syncGrowwInstrumentMaster()
-            val breakdown = marketDataProvider.getInstrumentMasterBreakdown()
-            val count = maxOf(master.getOrNull()?.size ?: _instrumentMasterCount.value, breakdown.total)
-            _instrumentMasterCount.value = count
-            val conn = marketDataProvider.runGrowwDiagnostic("test-connection")
-            val creds = marketDataProvider.runGrowwDiagnostic("validate-credentials")
-            val health = marketDataProvider.runGrowwDiagnostic("health")
-            val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
-            _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(
-                credentialsStatus = if (creds.credentialsConfigured) "Configured on Backend Proxy" else creds.message,
-                authStatus = if (creds.accessTokenPresent) "Access Token Present (${conn.code})" else creds.code,
-                tokenExpiryIst = conn.tokenExpiryIst ?: creds.tokenExpiryIst ?: health.tokenExpiryIst,
-                instrumentMasterCount = maxOf(count, conn.instrumentCount),
-                instrumentBreakdown = breakdown,
-                lastDiagnosticMessage = "Full Diagnostics: ${conn.code} • ${creds.message}",
-                lastCheckedIst = nowIst,
-                isRunningCheck = false
-            )
-            rebuildFeedConnectionDashboardState()
-            appendFeedHealthLog(
-                status = mapDiagnosticCodeToStatus(conn.code),
-                providerName = "Groww Full Diagnostics",
-                message = "${conn.code}: ${conn.message} (Instruments: $count)"
-            )
-            _feedbackMessage.value = "Groww Diagnostics: ${conn.code}"
-        }
-    }
-
-    private fun runGrowwDiagnosticAction(action: String, label: String) {
-        if (!rbacTier.value.canOperateDiagnostics) {
-            _feedbackMessage.value = "Restricted: Admin or Owner access required to run diagnostics."
-            return
-        }
-        viewModelScope.launch {
-            _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(isRunningCheck = true)
-            val res = marketDataProvider.runGrowwDiagnostic(action)
-            val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
-            if (res.instrumentCount > 0) {
-                _instrumentMasterCount.value = maxOf(_instrumentMasterCount.value, res.instrumentCount)
-            }
-            _growwDiagnosticsState.value = _growwDiagnosticsState.value.copy(
-                credentialsStatus = if (res.credentialsConfigured) "Configured on Proxy" else _growwDiagnosticsState.value.credentialsStatus,
-                authStatus = if (res.accessTokenPresent) "Token Active (${res.code})" else res.code,
-                tokenExpiryIst = res.tokenExpiryIst ?: _growwDiagnosticsState.value.tokenExpiryIst,
-                instrumentMasterCount = maxOf(_instrumentMasterCount.value, res.instrumentCount),
-                instrumentBreakdown = marketDataProvider.getInstrumentMasterBreakdown(),
-                lastDiagnosticMessage = "$label: ${res.message}",
-                lastCheckedIst = nowIst,
-                isRunningCheck = false
-            )
-            rebuildFeedConnectionDashboardState()
-            appendFeedHealthLog(
-                status = mapDiagnosticCodeToStatus(res.code),
-                providerName = "Groww $label",
-                message = "${res.code}: ${res.message}"
-            )
-            _feedbackMessage.value = "$label -> ${res.code}: ${res.message}"
-        }
-    }
-
     private fun mapDiagnosticCodeToStatus(code: String): FeedConnectionStatus = when (code.uppercase(Locale.US)) {
-        "CONNECTED" -> FeedConnectionStatus.LIVE
-        "SUBSCRIPTION_REQUIRED" -> FeedConnectionStatus.SUBSCRIPTION_REQUIRED
-        "AUTHENTICATION_FAILED" -> FeedConnectionStatus.AUTHENTICATION_FAILED
+        "LIVE_AUTHENTICATED", "WS_READY", "CONNECTED" -> FeedConnectionStatus.LIVE
+        "DELAYED_CONNECTED" -> FeedConnectionStatus.DELAYED
+        "AUTHENTICATION_FAILED", "AUTH_MISSING" -> FeedConnectionStatus.AUTHENTICATION_FAILED
         "NOT_CONFIGURED" -> FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED
-        else -> FeedConnectionStatus.FEED_DISCONNECTED
+        "OFFLINE" -> FeedConnectionStatus.OFFLINE
+        else -> FeedConnectionStatus.OFFLINE
     }
 
     private fun appendFeedHealthLog(
@@ -2293,51 +2375,20 @@ class SignaloraViewModel(
         }
     }
 
-    fun saveBackendProxyUrlAsOwner(rawUrl: String) {
-        if (!rbacTier.value.canManageAdminsAndSystemConfig) {
-            _feedbackMessage.value = "Restricted: Verified Owner access required to modify Backend HTTPS Proxy URL."
-            return
-        }
-        val check = SettingsSecurityValidators.validateHttpsProxyUrl(rawUrl, allowBlankForDisabled = false)
-        if (!check.isValid) {
-            viewModelScope.launch {
-                prefsRepository.setGrowwLiveFeedEnabled(false)
-            }
-            _feedbackMessage.value = check.errorMessage ?: "Invalid Backend HTTPS Proxy URL."
-            return
-        }
-        val activeMode = effectiveProviderMode(systemConfig.value, localPreferences.value)
-        val firestoreProviderMode = if (activeMode == "GROWW_API_PROXY" || activeMode == "LICENSED_PROXY") {
-            "LICENSED_PROXY"
-        } else {
-            systemConfig.value.providerMode.takeUnless { it == "OFFLINE_REFERENCE" } ?: "PUBLIC_DELAYED_FEED"
-        }
-        val nextConfig = systemConfig.value.copy(
-            providerMode = firestoreProviderMode,
-            providerBaseUrl = check.normalizedUrl
-        )
-        saveSystemConfigAsSuperAdmin(nextConfig)
-        marketDataProvider.updateProviderConfig(activeMode, check.normalizedUrl)
-        viewModelScope.launch {
-            recordConfigHistory("Backend Proxy", "Validated HTTPS Proxy URL saved: ${check.normalizedUrl}")
-        }
-        testGrowwApiConnection()
-    }
-
     fun resetOwnerSystemConfigToDefault() {
         if (!rbacTier.value.canManageAdminsAndSystemConfig) {
             _feedbackMessage.value = "Restricted: Verified Owner access required to reset global settings."
             return
         }
         val defaults = SystemConfigDoc(
-            providerMode = "PUBLIC_DELAYED_FEED",
+            providerMode = IndependentMarketProvider.PUBLIC_DELAYED_FEED.id,
             providerBaseUrl = "",
             privateOwnerTestingMode = true
         )
         viewModelScope.launch {
-            prefsRepository.setSelectedMarketProvider("PUBLIC_DELAYED_FEED")
-            prefsRepository.setGrowwSubscriptionActive(false)
-            prefsRepository.setGrowwLiveFeedEnabled(false)
+            marketDataProvider.stopLiveStream()
+            prefsRepository.setSelectedMarketProvider(IndependentMarketProvider.PUBLIC_DELAYED_FEED.id)
+            prefsRepository.clearProviderCredentials()
             recordConfigHistory("Owner Control Centre", "System config reset to safe defaults (Private Mode ON)")
         }
         saveSystemConfigAsSuperAdmin(defaults)
@@ -2451,31 +2502,26 @@ class SignaloraViewModel(
             _feedbackMessage.value = "Restricted: Verified Owner access required to save global system configuration."
             return
         }
-        val normalizedMode = if (config.providerMode == "OFFLINE_REFERENCE") "PUBLIC_DELAYED_FEED" else config.providerMode
-        val allowBlank = normalizedMode == "PUBLIC_DELAYED_FEED"
-        val proxyCheck = SettingsSecurityValidators.validateHttpsProxyUrl(config.providerBaseUrl, allowBlankForDisabled = allowBlank)
-        if (!proxyCheck.isValid) {
-            _feedbackMessage.value = "Validation failed: ${proxyCheck.errorMessage}"
+        val urlCheck = SettingsSecurityValidators.validateProviderRestUrl(config.providerBaseUrl, allowBlank = true)
+        if (!urlCheck.isValid) {
+            _feedbackMessage.value = "Validation failed: ${urlCheck.errorMessage}"
             return
         }
         if (config.maxRiskPerTradePct !in 0.25..10.0 || config.maxDailyRiskPct !in 0.25..25.0 || config.maxDailyRiskPct < config.maxRiskPerTradePct) {
             _feedbackMessage.value = "Validation failed: Daily Risk Cap must be >= Signal Risk % within valid safety bounds."
             return
         }
-        val sanitized = config.copy(providerMode = normalizedMode, providerBaseUrl = proxyCheck.normalizedUrl)
+        // Keep Firestore system_config schema-compatible with existing security rules while storing independent provider settings locally
+        val sanitized = config.copy(
+            providerMode = IndependentMarketProvider.PUBLIC_DELAYED_FEED.id,
+            providerBaseUrl = urlCheck.normalizedUrl
+        )
         viewModelScope.launch {
             val res = repository.saveSystemConfigAsSuperAdmin(sanitized)
             if (res.isSuccess) {
-                if (sanitized.providerMode == "PUBLIC_DELAYED_FEED") {
-                    prefsRepository.setSelectedMarketProvider("PUBLIC_DELAYED_FEED")
-                } else if (sanitized.providerMode == "LICENSED_PROXY" &&
-                    localPreferences.value.selectedMarketProvider == "PUBLIC_DELAYED_FEED"
-                ) {
-                    prefsRepository.setSelectedMarketProvider("LICENSED_PROXY")
-                }
                 recordConfigHistory(
                     "Owner Control",
-                    "Saved mode=${sanitized.providerMode}, paused=${sanitized.signalEnginePaused}, private=${sanitized.privateOwnerTestingMode}"
+                    "Saved engine controls: paused=${sanitized.signalEnginePaused}, private=${sanitized.privateOwnerTestingMode}"
                 )
             }
             _feedbackMessage.value = if (res.isSuccess) {
@@ -2520,15 +2566,13 @@ class SignaloraViewModel(
         }
         val cfg = systemConfig.value
         val prefs = localPreferences.value
-        val effMode = effectiveProviderMode(cfg, prefs)
-        val hasLicensedLiveFeed = cfg.providerMode == "LICENSED_PROXY" ||
-            (effMode == "GROWW_API_PROXY" && prefs.growwPaidSubscriptionActive)
+        val hasAuthorizedLiveFeed = buildProviderConfig(prefs).isReadyForLiveStreaming
         if (cfg.privateOwnerTestingMode) {
             _feedbackMessage.value = "Blocked by Private Owner Testing Mode: disable Private Owner Testing Mode in Owner Control Centre before public publishing."
             return
         }
-        if (!cfg.legalComplianceVerified || !cfg.sebiApprovalActive || !cfg.privacyPolicyReviewed || !cfg.termsReviewed || !cfg.securityTested || !hasLicensedLiveFeed) {
-            _feedbackMessage.value = "Blocked by Release Compliance Gate: verify legal compliance, SEBI authorization, Privacy Policy, Terms, security checks, and licensed market data before publishing live actionable signals."
+        if (!cfg.legalComplianceVerified || !cfg.sebiApprovalActive || !cfg.privacyPolicyReviewed || !cfg.termsReviewed || !cfg.securityTested || !hasAuthorizedLiveFeed) {
+            _feedbackMessage.value = "Blocked by Release Compliance Gate: verify legal compliance, SEBI authorization, Privacy Policy, Terms, security checks, and an authorized live market data provider before publishing live actionable signals."
             return
         }
         val sig = _generatedSignal.value ?: _autoStockSignals.value.firstOrNull() ?: return
@@ -2539,6 +2583,7 @@ class SignaloraViewModel(
     }
 
     override fun onCleared() {
+        marketDataProvider.stopLiveStream()
         authStateListener?.let { listener ->
             runCatching { Firebase.auth.removeAuthStateListener(listener) }
         }

@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.CapitalProtectionConfig
+import com.example.domain.model.IndependentMarketProvider
 import com.example.domain.model.ManualReviewedTradeRecord
 import com.example.domain.validation.ConfigHistoryEntry
 import com.example.ui.theme.AppThemeMode
@@ -37,9 +38,13 @@ data class LocalAppPreferences(
     val alertNoTradeUpdates: Boolean = true,
     val capitalProtectionConfig: CapitalProtectionConfig = CapitalProtectionConfig(),
     val manualReviewedTrades: List<ManualReviewedTradeRecord> = emptyList(),
-    val selectedMarketProvider: String = "PUBLIC_DELAYED_FEED",
-    val growwPaidSubscriptionActive: Boolean = false,
-    val growwLiveFeedEnabled: Boolean = false,
+    val selectedMarketProvider: String = IndependentMarketProvider.PUBLIC_DELAYED_FEED.id,
+    val liveFeedAutoStartEnabled: Boolean = true,
+    val providerRestBaseUrl: String = "",
+    val providerWebSocketUrl: String = "",
+    val providerApiKey: String = "",
+    val providerAccessToken: String = "",
+    val providerClientId: String = "",
     val preferredLanguage: String = "English (India)",
     val aiSignalMinConfidence: Int = 65,
     val aiPreferredHorizon: String = "Intraday & Swing",
@@ -85,11 +90,17 @@ class PreferencesRepository(private val context: Context) {
         val CP_EMERGENCY_STOP = booleanPreferencesKey("cp_emergency_stop")
 
         val MANUAL_REVIEWED_TRADES_JSON = stringPreferencesKey("manual_reviewed_trades_json")
-        val SELECTED_MARKET_PROVIDER = stringPreferencesKey("selected_market_provider")
-        val GROWW_PAID_SUB_ACTIVE = booleanPreferencesKey("groww_paid_subscription_active")
-        val GROWW_LIVE_FEED_ENABLED = booleanPreferencesKey("groww_live_feed_enabled")
 
-        // 12-Section Settings Hub keys
+        // Independent Live Market Data Provider keys
+        val SELECTED_MARKET_PROVIDER = stringPreferencesKey("selected_market_provider")
+        val LIVE_FEED_AUTO_START = booleanPreferencesKey("live_feed_auto_start_enabled")
+        val PROVIDER_REST_BASE_URL = stringPreferencesKey("provider_rest_base_url")
+        val PROVIDER_WS_URL = stringPreferencesKey("provider_websocket_url")
+        val PROVIDER_API_KEY = stringPreferencesKey("provider_api_key")
+        val PROVIDER_ACCESS_TOKEN = stringPreferencesKey("provider_access_token")
+        val PROVIDER_CLIENT_ID = stringPreferencesKey("provider_client_id")
+
+        // Settings Hub keys
         val PREFERRED_LANGUAGE = stringPreferencesKey("preferred_language")
         val AI_MIN_CONFIDENCE = intPreferencesKey("ai_min_confidence")
         val AI_PREFERRED_HORIZON = stringPreferencesKey("ai_preferred_horizon")
@@ -128,6 +139,9 @@ class PreferencesRepository(private val context: Context) {
             ?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.toSet()
             ?.takeIf { it.isNotEmpty() } ?: setOf("EQUITY", "INDEX_OPTIONS", "FUTURES")
 
+        // Automatically migrates any retired or unknown provider ID to PUBLIC_DELAYED_FEED
+        val normalizedProvider = IndependentMarketProvider.fromId(prefs[Keys.SELECTED_MARKET_PROVIDER]).id
+
         LocalAppPreferences(
             themeMode = theme,
             hasSeenOnboarding = prefs[Keys.HAS_SEEN_ONBOARDING] ?: false,
@@ -146,11 +160,13 @@ class PreferencesRepository(private val context: Context) {
             alertNoTradeUpdates = prefs[Keys.ALERT_NO_TRADE] ?: true,
             capitalProtectionConfig = cp,
             manualReviewedTrades = reviewedTrades,
-            selectedMarketProvider = prefs[Keys.SELECTED_MARKET_PROVIDER]
-                ?.takeUnless { it == "OFFLINE_REFERENCE" }
-                ?: "PUBLIC_DELAYED_FEED",
-            growwPaidSubscriptionActive = prefs[Keys.GROWW_PAID_SUB_ACTIVE] ?: false,
-            growwLiveFeedEnabled = prefs[Keys.GROWW_LIVE_FEED_ENABLED] ?: false,
+            selectedMarketProvider = normalizedProvider,
+            liveFeedAutoStartEnabled = prefs[Keys.LIVE_FEED_AUTO_START] ?: true,
+            providerRestBaseUrl = prefs[Keys.PROVIDER_REST_BASE_URL].orEmpty().trim(),
+            providerWebSocketUrl = prefs[Keys.PROVIDER_WS_URL].orEmpty().trim(),
+            providerApiKey = prefs[Keys.PROVIDER_API_KEY].orEmpty().trim(),
+            providerAccessToken = prefs[Keys.PROVIDER_ACCESS_TOKEN].orEmpty().trim(),
+            providerClientId = prefs[Keys.PROVIDER_CLIENT_ID].orEmpty().trim(),
             preferredLanguage = prefs[Keys.PREFERRED_LANGUAGE] ?: "English (India)",
             aiSignalMinConfidence = (prefs[Keys.AI_MIN_CONFIDENCE] ?: 65).coerceIn(40, 95),
             aiPreferredHorizon = prefs[Keys.AI_PREFERRED_HORIZON] ?: "Intraday & Swing",
@@ -205,21 +221,42 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setSelectedMarketProvider(provider: String) {
+    suspend fun setSelectedMarketProvider(providerId: String) {
+        val validId = IndependentMarketProvider.fromId(providerId).id
         context.signaloraDataStore.edit {
-            it[Keys.SELECTED_MARKET_PROVIDER] = provider
+            it[Keys.SELECTED_MARKET_PROVIDER] = validId
         }
     }
 
-    suspend fun setGrowwSubscriptionActive(active: Boolean) {
+    suspend fun setLiveFeedAutoStartEnabled(enabled: Boolean) {
         context.signaloraDataStore.edit {
-            it[Keys.GROWW_PAID_SUB_ACTIVE] = active
+            it[Keys.LIVE_FEED_AUTO_START] = enabled
         }
     }
 
-    suspend fun setGrowwLiveFeedEnabled(enabled: Boolean) {
+    suspend fun saveProviderCredentials(
+        restBaseUrl: String,
+        webSocketUrl: String,
+        apiKey: String,
+        accessToken: String,
+        clientId: String
+    ) {
         context.signaloraDataStore.edit {
-            it[Keys.GROWW_LIVE_FEED_ENABLED] = enabled
+            it[Keys.PROVIDER_REST_BASE_URL] = restBaseUrl.trim().trimEnd('/')
+            it[Keys.PROVIDER_WS_URL] = webSocketUrl.trim()
+            it[Keys.PROVIDER_API_KEY] = apiKey.trim()
+            it[Keys.PROVIDER_ACCESS_TOKEN] = accessToken.trim()
+            it[Keys.PROVIDER_CLIENT_ID] = clientId.trim()
+        }
+    }
+
+    suspend fun clearProviderCredentials() {
+        context.signaloraDataStore.edit {
+            it[Keys.PROVIDER_REST_BASE_URL] = ""
+            it[Keys.PROVIDER_WS_URL] = ""
+            it[Keys.PROVIDER_API_KEY] = ""
+            it[Keys.PROVIDER_ACCESS_TOKEN] = ""
+            it[Keys.PROVIDER_CLIENT_ID] = ""
         }
     }
 

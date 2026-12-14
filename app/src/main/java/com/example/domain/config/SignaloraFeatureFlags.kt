@@ -17,7 +17,6 @@ object SignaloraFeatureFlags {
 
     // Strict No-Broker Execution Guarantees
     const val BROKER_INTEGRATION_ENABLED = false
-    const val GROWW_INTEGRATION_ENABLED = false
     const val LIVE_BROKER_EXECUTION_ENABLED = false
     const val AUTOMATIC_ORDER_EXECUTION_ENABLED = false
 

@@ -109,10 +109,13 @@ object FuturesAndOptionsIntelligenceEngine {
         val config = protectionStatus.config
         val quoteMap = quotes.associateBy { it.instrument.symbol }
 
-        // 1. Feed Disconnect / Provider Not Configured / Subscription Required / Auth Failed / Capital Lock / Active Position Gates
+        // 1. Feed Disconnect / Offline / Connecting / Stale / Provider Not Configured / Auth Failed / Capital Lock / Active Position Gates
         if (feedState.connectionStatus == FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED ||
             feedState.connectionStatus == FeedConnectionStatus.FEED_DISCONNECTED ||
-            feedState.connectionStatus == FeedConnectionStatus.SUBSCRIPTION_REQUIRED ||
+            feedState.connectionStatus == FeedConnectionStatus.OFFLINE ||
+            feedState.connectionStatus == FeedConnectionStatus.CONNECTING ||
+            feedState.connectionStatus == FeedConnectionStatus.RECONNECTING ||
+            feedState.connectionStatus == FeedConnectionStatus.STALE_OPTION_CHAIN ||
             feedState.connectionStatus == FeedConnectionStatus.AUTHENTICATION_FAILED
         ) {
             return buildHoldOpportunity(

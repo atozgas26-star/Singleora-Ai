@@ -89,8 +89,8 @@ enum class SettingsSectionId(
     val ownerRestricted: Boolean = false
 ) {
     ACCOUNT_OWNER(1, "Account & Owner Access", "Google identity, RBAC tier & profile settings", "account profile owner role uid rbac sign out", Icons.Default.AdminPanelSettings),
-    MARKET_DATA_GROWW(2, "Market Data & Groww API", "Provider mode, Stage A/B subscription & live feed toggle", "groww market data feed subscription stage live", Icons.Default.Router, ownerRestricted = true),
-    BACKEND_PROXY(3, "Backend HTTPS Proxy", "TLS proxy URL validation, credentials & health check", "https proxy backend url api credentials tls", Icons.Default.Lock, ownerRestricted = true),
+    MARKET_DATA_PROVIDER(2, "Live Market Data Provider", "Select NSE/BSE live feed, Start/Stop & Reconnect", "market data provider live feed websocket upstox dhan kite truedata start stop", Icons.Default.Router, ownerRestricted = true),
+    API_CREDENTIALS(3, "API Credentials & WebSocket", "Authorized REST/WSS endpoints, API key & connection test", "api credentials key token rest websocket url tls", Icons.Default.Lock, ownerRestricted = true),
     AI_PREFERENCES(4, "AI Signal Preferences", "Confidence filter, horizon & CE/PE/Equity/Futures scope", "ai signal confidence horizon ce pe options", Icons.Default.AutoAwesome),
     RISK_MANAGEMENT(5, "Risk Management", "Capital baseline, daily loss cap, slippage & emergency stop", "risk capital protection stop loss emergency slippage", Icons.Default.Shield),
     TRADING_INSTRUMENTS(6, "Trading Instruments (NSE/BSE)", "Exchange scope (NSE/BSE) & enabled market segments", "nse bse instruments nifty banknifty sensex equity options futures", Icons.Default.CandlestickChart),
@@ -136,7 +136,9 @@ fun SettingsHubScreen(
         }
     }
 
-    val proxyCheck = SettingsSecurityValidators.validateHttpsProxyUrl(systemConfig.providerBaseUrl, allowBlankForDisabled = false)
+    val restCheck = SettingsSecurityValidators.validateProviderRestUrl(prefs.providerRestBaseUrl, allowBlank = false)
+    val wsCheck = SettingsSecurityValidators.validateProviderWebSocketUrl(prefs.providerWebSocketUrl, allowBlank = false)
+    val hasCredentials = prefs.providerApiKey.isNotBlank() || prefs.providerAccessToken.isNotBlank()
     val profile = (profileState as? UiState.Success)?.data
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -197,7 +199,7 @@ fun SettingsHubScreen(
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = { Text("Search settings (Groww, HTTPS proxy, Risk, Theme, NSE)...") },
+                            placeholder = { Text("Search settings (Provider, API, WebSocket, Risk, Theme, NSE)...") },
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search Settings") },
                             trailingIcon = {
                                 if (searchQuery.isNotEmpty()) {
@@ -242,7 +244,7 @@ fun SettingsHubScreen(
                             ) {
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("No matching settings found", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Text("Try searching for Proxy, Groww, Theme, Risk, or Alerts.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("Try searching for Provider, API, WebSocket, Theme, Risk, or Alerts.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -251,12 +253,15 @@ fun SettingsHubScreen(
                             val (statusKind, statusLabel) = when (sec) {
                                 SettingsSectionId.ACCOUNT_OWNER ->
                                     (if (rbacTier == RbacTier.OWNER) InstitutionalFeedBadgeKind.LIVE else InstitutionalFeedBadgeKind.INFO) to rbacTier.name
-                                SettingsSectionId.MARKET_DATA_GROWW ->
+                                SettingsSectionId.MARKET_DATA_PROVIDER ->
                                     SettingsSecurityValidators.mapFeedStatusToInstitutionalBadge(feedState.connectionStatus) to feedState.connectionStatus.label
-                                SettingsSectionId.BACKEND_PROXY -> when {
-                                    systemConfig.providerBaseUrl.isBlank() -> InstitutionalFeedBadgeKind.NOT_CONFIGURED to "NOT CONFIGURED"
-                                    proxyCheck.isValid -> InstitutionalFeedBadgeKind.LIVE to "HTTPS OK"
-                                    else -> InstitutionalFeedBadgeKind.ERROR to "INVALID"
+                                SettingsSectionId.API_CREDENTIALS -> when {
+                                    !hasCredentials && prefs.providerRestBaseUrl.isBlank() && prefs.providerWebSocketUrl.isBlank() ->
+                                        InstitutionalFeedBadgeKind.NOT_CONFIGURED to "NOT CONFIGURED"
+                                    hasCredentials && (restCheck.isValid || wsCheck.isValid) ->
+                                        InstitutionalFeedBadgeKind.LIVE to "CONFIGURED"
+                                    else ->
+                                        InstitutionalFeedBadgeKind.ERROR to "INCOMPLETE"
                                 }
                                 SettingsSectionId.AI_PREFERENCES ->
                                     InstitutionalFeedBadgeKind.LIVE to "${prefs.aiSignalMinConfidence}% MIN"

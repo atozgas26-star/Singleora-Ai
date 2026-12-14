@@ -6,6 +6,7 @@ import com.example.domain.model.DataFreshness
 import com.example.domain.model.Exchange
 import com.example.domain.model.FuturesContract
 import com.example.domain.model.GreeksSource
+import com.example.domain.model.IndependentMarketProvider
 import com.example.domain.model.Instrument
 import com.example.domain.model.MarketQuote
 import com.example.domain.model.NewsEventItem
@@ -13,6 +14,7 @@ import com.example.domain.model.NewsEventRiskLevel
 import com.example.domain.model.OhlcCandle
 import com.example.domain.model.OptionChainSnapshot
 import com.example.domain.model.OptionChainStrike
+import com.example.domain.model.OptionContractType
 import com.example.domain.model.ProviderTelemetry
 import com.example.domain.model.Timeframe
 import com.example.domain.time.IndianMarketClock
@@ -21,20 +23,24 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -48,18 +54,44 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-data class GrowwDiagnosticResult(
+data class IndependentProviderConfig(
+    val providerId: String = IndependentMarketProvider.PUBLIC_DELAYED_FEED.id,
+    val restBaseUrl: String = "",
+    val webSocketUrl: String = "",
+    val apiKey: String = "",
+    val accessToken: String = "",
+    val clientId: String = ""
+) {
+    val provider: IndependentMarketProvider
+        get() = IndependentMarketProvider.fromId(providerId)
+
+    val hasValidRestEndpoint: Boolean
+        get() = restBaseUrl.trim().startsWith("https://")
+
+    val hasValidWebSocketEndpoint: Boolean
+        get() = webSocketUrl.trim().startsWith("wss://")
+
+    val hasCredentials: Boolean
+        get() = accessToken.trim().isNotEmpty() || apiKey.trim().isNotEmpty()
+
+    val isReadyForLiveStreaming: Boolean
+        get() = provider.supportsLiveWebSocket && (hasValidRestEndpoint || hasValidWebSocketEndpoint) && hasCredentials
+}
+
+data class ProviderConnectionTestResult(
     val ok: Boolean,
     val code: String,
     val message: String,
-    val subscriptionStage: String? = null,
-    val credentialsConfigured: Boolean = false,
-    val accessTokenPresent: Boolean = false,
-    val tokenExpiryIst: String? = null,
+    val latencyMs: Long = 0L,
+    val authenticated: Boolean = false,
+    val webSocketConfigured: Boolean = false,
     val instrumentCount: Int = 0
 )
 
 interface MarketDataProvider {
+    val liveTickFlow: SharedFlow<LiveMarketTick>
+    val webSocketMetrics: StateFlow<WebSocketFeedMetrics>
+
     suspend fun fetchQuote(instrument: Instrument, timeframe: Timeframe = Timeframe.M15): MarketQuote
     suspend fun fetchBatchQuotes(instruments: List<Instrument>, timeframe: Timeframe = Timeframe.M15): List<MarketQuote>
     suspend fun fetchOptionChain(symbol: String): OptionChainSnapshot
@@ -67,37 +99,46 @@ interface MarketDataProvider {
     suspend fun fetchFuturesContract(symbol: String): FuturesContract
     suspend fun fetchMarketEvents(): List<NewsEventItem>
     fun getTelemetry(): ProviderTelemetry
-    fun updateProviderConfig(mode: String, baseUrl: String)
-    fun updateGrowwSettings(paidSubscriptionActive: Boolean, liveFeedEnabled: Boolean) {}
-    suspend fun syncGrowwInstrumentMaster(): Result<List<GrowwInstrumentRecord>> = Result.success(emptyList())
-    suspend fun runGrowwDiagnostic(action: String): GrowwDiagnosticResult =
-        GrowwDiagnosticResult(ok = false, code = "UNSUPPORTED", message = "Diagnostics not supported by this provider")
-    fun getCachedInstrumentMaster(): List<GrowwInstrumentRecord> = emptyList()
-    fun getInstrumentMasterBreakdown(): InstrumentMasterBreakdown = GrowwInstrumentMaster.summarize(getCachedInstrumentMaster())
-    fun getReconnectAttemptCount(): Int = 0
+    fun updateProviderConfig(config: IndependentProviderConfig)
+    fun updateProviderConfig(mode: String, baseUrl: String) {
+        updateProviderConfig(
+            IndependentProviderConfig(
+                providerId = IndependentMarketProvider.fromId(mode).id,
+                restBaseUrl = baseUrl
+            )
+        )
+    }
+    fun startLiveStream(symbols: Set<String>) {}
+    fun stopLiveStream() {}
     suspend fun reconnectFeed() {}
+    suspend fun testProviderConnection(isNetworkOnline: Boolean = true): ProviderConnectionTestResult =
+        ProviderConnectionTestResult(ok = false, code = "UNSUPPORTED", message = "Connection test unsupported")
+    suspend fun syncExchangeInstrumentMaster(): Result<List<ExchangeInstrumentRecord>> = Result.success(emptyList())
+    fun getCachedInstrumentMaster(): List<ExchangeInstrumentRecord> = emptyList()
+    fun getInstrumentMasterBreakdown(): InstrumentMasterBreakdown = ExchangeInstrumentMaster.summarize(getCachedInstrumentMaster())
+    fun getReconnectAttemptCount(): Int = 0
 }
 
 /**
- * Provider-independent Indian Market Data Engine.
- * - Supports Groww Official Trading API v1 via Admin-configured HTTPS Backend Proxy (Stage A & Stage B).
- * - Connects to Admin-configured Licensed Backend Proxy when active (REAL_TIME).
- * - Otherwise fetches genuine delayed exchange OHLCV data from public NSE/BSE feed endpoints (DELAYED).
- * - Never fabricates random live prices, Greeks, or synthetic option chains; clearly labels
- *   SUBSCRIPTION_REQUIRED, AUTHENTICATION_FAILED, MARKET_CLOSED, OFFLINE / UNAVAILABLE, or NOT CONFIGURED.
+ * Independent, Provider-Agnostic Indian Market Data Engine.
+ * - Connects to Owner-configured authorized NSE/BSE REST + WebSocket market-data providers.
+ * - Supports automatic authentication headers, WebSocket tick streaming, automatic reconnect,
+ *   duplicate/stale tick protection, latency measurement, and initial REST snapshots.
+ * - Falls back to public delayed NSE/BSE spot quotes when Public Delayed Spot Feed is selected.
+ * - Strictly never invents endpoints, credentials, live prices, Greeks, or synthetic option chains.
  */
 class HybridIndianMarketDataProvider(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    internal val webSocketClient: IndependentMarketWebSocketClient = IndependentMarketWebSocketClient()
 ) : MarketDataProvider {
 
-    private var providerMode: String = "PUBLIC_DELAYED_FEED"
-    private var licensedProxyBaseUrl: String = ""
-    private var growwPaidSubscriptionActive: Boolean = false
-    private var growwLiveFeedEnabled: Boolean = false
+    override val liveTickFlow: SharedFlow<LiveMarketTick> = webSocketClient.tickFlow
+    override val webSocketMetrics: StateFlow<WebSocketFeedMetrics> = webSocketClient.metrics
 
+    private val configRef = AtomicReference(IndependentProviderConfig())
     private val totalRequests = AtomicInteger(0)
     private val failedRequests = AtomicInteger(0)
     private val reconnectAttempts = AtomicInteger(0)
@@ -107,8 +148,8 @@ class HybridIndianMarketDataProvider(
     private val lastErrorRef = AtomicReference<String?>(null)
     private val lastUpdatedIstRef = AtomicReference<String>("No market data received yet")
     private val lastDiagnosticIstRef = AtomicReference<String>("Not checked yet")
-    private val proxyReachableRef = AtomicReference<Boolean?>(null)
-    private val instrumentMasterCache = AtomicReference<List<GrowwInstrumentRecord>>(emptyList())
+    private val providerReachableRef = AtomicReference<Boolean?>(null)
+    private val instrumentMasterCache = AtomicReference<List<ExchangeInstrumentRecord>>(emptyList())
     private val instrumentBreakdownRef = AtomicReference(InstrumentMasterBreakdown())
     private val batchSemaphore = Semaphore(4)
     private val recentPublicQuotes = ConcurrentHashMap<String, Pair<Long, MarketQuote>>()
@@ -117,38 +158,229 @@ class HybridIndianMarketDataProvider(
         private const val PUBLIC_QUOTE_CACHE_TTL_MS = 20_000L
         private const val PUBLIC_BROWSER_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+        /**
+         * Merges a genuine incoming WebSocket tick into an existing [MarketQuote] without fabricating candles.
+         */
+        fun applyLiveTickToQuote(existing: MarketQuote, tick: LiveMarketTick): MarketQuote {
+            val ltp = tick.ltp.takeIf { it > 0.0 } ?: return existing
+            val prevClose = tick.previousClose ?: existing.previousClose
+            val chgPct = if (prevClose != null && prevClose > 0.0) {
+                (((ltp - prevClose) / prevClose) * 100.0 * 100.0).roundToInt() / 100.0
+            } else existing.changePercent
+            val updatedHigh = max(existing.high ?: ltp, tick.high ?: ltp)
+            val updatedLow = min(existing.low ?: ltp, tick.low ?: ltp)
+            val updatedOpen = tick.open ?: existing.open ?: ltp
+            val tickIst = IndianMarketClock.formatIstShort(tick.exchangeTimestampEpochSec * 1000L)
+            val nowIst = IndianMarketClock.formatIstShort(tick.receivedAtEpochMs)
+
+            val updatedCandles = if (existing.candles.isNotEmpty()) {
+                val last = existing.candles.last()
+                val replacedLast = last.copy(
+                    high = max(last.high, ltp),
+                    low = min(last.low, ltp),
+                    close = ltp,
+                    volume = max(last.volume, tick.volume ?: last.volume)
+                )
+                existing.candles.dropLast(1) + replacedLast
+            } else {
+                existing.candles
+            }
+
+            return existing.copy(
+                lastPrice = ltp,
+                open = updatedOpen,
+                high = updatedHigh,
+                low = updatedLow,
+                previousClose = prevClose,
+                volume = tick.volume ?: existing.volume,
+                changePercent = chgPct,
+                exchangeTimestampEpochSec = tick.exchangeTimestampEpochSec,
+                exchangeTimestampIst = tickIst,
+                fetchedAtIst = nowIst,
+                freshness = DataFreshness.REAL_TIME,
+                candles = updatedCandles,
+                errorMessage = null
+            )
+        }
+
+        /**
+         * Merges a genuine incoming option-contract or underlying-spot tick into an [OptionChainSnapshot],
+         * dynamically recalculating PCR and Max Pain from updated OI values.
+         */
+        fun applyLiveTickToOptionChain(
+            chain: OptionChainSnapshot,
+            tick: LiveMarketTick
+        ): OptionChainSnapshot {
+            val tickIst = IndianMarketClock.formatIstShort(tick.exchangeTimestampEpochSec * 1000L)
+
+            // Spot update for the underlying
+            if (tick.optionType == OptionContractType.NONE &&
+                tick.symbol.equals(chain.underlyingSymbol, ignoreCase = true)
+            ) {
+                return chain.copy(
+                    spotPrice = tick.ltp,
+                    exchangeTimestampEpochSec = tick.exchangeTimestampEpochSec,
+                    timestampIst = tickIst
+                )
+            }
+
+            // Option strike CE/PE tick update
+            val strikeTarget = tick.strikePrice ?: return chain
+            val isUnderlyingMatch = tick.underlyingSymbol?.equals(chain.underlyingSymbol, ignoreCase = true) == true ||
+                tick.symbol.startsWith(chain.underlyingSymbol, ignoreCase = true)
+            if (!isUnderlyingMatch || tick.optionType == OptionContractType.NONE) return chain
+
+            var matched = false
+            val updatedStrikes = chain.strikes.map { st ->
+                if (abs(st.strikePrice - strikeTarget) > 0.01) {
+                    st
+                } else {
+                    matched = true
+                    if (tick.optionType == OptionContractType.CE) {
+                        st.copy(
+                            callLtp = tick.ltp,
+                            callOi = tick.oi ?: st.callOi,
+                            callChangeOi = tick.changeOi ?: st.callChangeOi,
+                            callVolume = tick.volume ?: st.callVolume,
+                            callBid = tick.bid ?: st.callBid,
+                            callAsk = tick.ask ?: st.callAsk,
+                            callBidQty = tick.bidQty ?: st.callBidQty,
+                            callAskQty = tick.askQty ?: st.callAskQty,
+                            callIv = tick.iv ?: st.callIv,
+                            callDelta = tick.delta ?: st.callDelta,
+                            callGamma = tick.gamma ?: st.callGamma,
+                            callTheta = tick.theta ?: st.callTheta,
+                            callVega = tick.vega ?: st.callVega,
+                            greeksSource = if (tick.delta != null) GreeksSource.PROVIDER_SUPPLIED else st.greeksSource
+                        )
+                    } else {
+                        st.copy(
+                            putLtp = tick.ltp,
+                            putOi = tick.oi ?: st.putOi,
+                            putChangeOi = tick.changeOi ?: st.putChangeOi,
+                            putVolume = tick.volume ?: st.putVolume,
+                            putBid = tick.bid ?: st.putBid,
+                            putAsk = tick.ask ?: st.putAsk,
+                            putBidQty = tick.bidQty ?: st.putBidQty,
+                            putAskQty = tick.askQty ?: st.putAskQty,
+                            putIv = tick.iv ?: st.putIv,
+                            putDelta = tick.delta ?: st.putDelta,
+                            putGamma = tick.gamma ?: st.putGamma,
+                            putTheta = tick.theta ?: st.putTheta,
+                            putVega = tick.vega ?: st.putVega,
+                            greeksSource = if (tick.delta != null) GreeksSource.PROVIDER_SUPPLIED else st.greeksSource
+                        )
+                    }
+                }
+            }
+
+            if (!matched) return chain
+
+            val totalCallOi = updatedStrikes.sumOf { it.callOi ?: 0L }
+            val totalPutOi = updatedStrikes.sumOf { it.putOi ?: 0L }
+            val newPcr = if (totalCallOi > 0L && totalPutOi > 0L) {
+                ((totalPutOi.toDouble() / totalCallOi.toDouble()) * 100.0).roundToInt() / 100.0
+            } else chain.pcr
+
+            val newMaxPain = calculateMaxPainStrike(updatedStrikes) ?: chain.maxPainStrike
+
+            return chain.copy(
+                strikes = updatedStrikes,
+                pcr = newPcr,
+                maxPainStrike = newMaxPain,
+                freshness = DataFreshness.REAL_TIME,
+                exchangeTimestampEpochSec = tick.exchangeTimestampEpochSec,
+                timestampIst = tickIst
+            )
+        }
+
+        /**
+         * Deterministic Maximum Pain strike computation: finds the strike minimizing total
+         * aggregate option writer payout across all strikes with verified OI.
+         */
+        fun calculateMaxPainStrike(strikes: List<OptionChainStrike>): Double? {
+            if (strikes.isEmpty()) return null
+            val hasAnyOi = strikes.any { (it.callOi ?: 0L) > 0L || (it.putOi ?: 0L) > 0L }
+            if (!hasAnyOi) return null
+
+            var bestStrike: Double? = null
+            var minPain = Double.MAX_VALUE
+            for (candidate in strikes) {
+                val expirySpot = candidate.strikePrice
+                var totalPain = 0.0
+                for (st in strikes) {
+                    val callOi = (st.callOi ?: 0L).toDouble()
+                    val putOi = (st.putOi ?: 0L).toDouble()
+                    if (expirySpot > st.strikePrice && callOi > 0.0) {
+                        totalPain += (expirySpot - st.strikePrice) * callOi
+                    }
+                    if (expirySpot < st.strikePrice && putOi > 0.0) {
+                        totalPain += (st.strikePrice - expirySpot) * putOi
+                    }
+                }
+                if (totalPain < minPain) {
+                    minPain = totalPain
+                    bestStrike = expirySpot
+                }
+            }
+            return bestStrike
+        }
     }
 
-    override fun updateProviderConfig(mode: String, baseUrl: String) {
-        val normalizedUrl = baseUrl.trim().trimEnd('/')
-        val modeChanged = providerMode != mode
-        val urlChanged = licensedProxyBaseUrl != normalizedUrl
-        providerMode = mode
-        licensedProxyBaseUrl = normalizedUrl
-        if (modeChanged || urlChanged) {
+    override fun updateProviderConfig(config: IndependentProviderConfig) {
+        val normalized = config.copy(
+            providerId = IndependentMarketProvider.fromId(config.providerId).id,
+            restBaseUrl = config.restBaseUrl.trim().trimEnd('/'),
+            webSocketUrl = config.webSocketUrl.trim(),
+            apiKey = config.apiKey.trim(),
+            accessToken = config.accessToken.trim(),
+            clientId = config.clientId.trim()
+        )
+        val previous = configRef.getAndSet(normalized)
+        if (previous != normalized) {
             lastErrorRef.set(null)
             rateLimitCooldownUntilMs.set(0L)
-            proxyReachableRef.set(null)
+            providerReachableRef.set(null)
             totalRequests.set(0)
             failedRequests.set(0)
             recentPublicQuotes.clear()
         }
     }
 
-    override fun updateGrowwSettings(paidSubscriptionActive: Boolean, liveFeedEnabled: Boolean) {
-        val changed = growwPaidSubscriptionActive != paidSubscriptionActive || growwLiveFeedEnabled != liveFeedEnabled
-        growwPaidSubscriptionActive = paidSubscriptionActive
-        growwLiveFeedEnabled = liveFeedEnabled
-        if (changed) {
-            lastErrorRef.set(null)
+    override fun startLiveStream(symbols: Set<String>) {
+        val cfg = configRef.get()
+        if (!cfg.provider.supportsLiveWebSocket) {
+            webSocketClient.disconnect()
+            return
         }
+        val effectiveApiKey = resolveApiKey(cfg)
+        val effectiveToken = resolveAccessToken(cfg)
+        if (!cfg.hasValidWebSocketEndpoint) {
+            return
+        }
+        webSocketClient.connect(
+            config = WebSocketFeedConfig(
+                providerId = cfg.providerId,
+                webSocketUrl = cfg.webSocketUrl,
+                apiKey = effectiveApiKey,
+                accessToken = effectiveToken,
+                clientId = cfg.clientId
+            ),
+            symbols = symbols
+        )
     }
 
-    override fun getCachedInstrumentMaster(): List<GrowwInstrumentRecord> = instrumentMasterCache.get()
+    override fun stopLiveStream() {
+        webSocketClient.disconnect()
+    }
+
+    override fun getCachedInstrumentMaster(): List<ExchangeInstrumentRecord> = instrumentMasterCache.get()
 
     override fun getInstrumentMasterBreakdown(): InstrumentMasterBreakdown = instrumentBreakdownRef.get()
 
-    override fun getReconnectAttemptCount(): Int = reconnectAttempts.get()
+    override fun getReconnectAttemptCount(): Int =
+        max(reconnectAttempts.get(), webSocketClient.metrics.value.reconnectAttemptCount)
 
     override suspend fun reconnectFeed() {
         val attempt = reconnectAttempts.incrementAndGet()
@@ -157,27 +389,211 @@ class HybridIndianMarketDataProvider(
         rateLimitCooldownUntilMs.set(0L)
         lastErrorRef.set(null)
         recentPublicQuotes.clear()
+        val cfg = configRef.get()
+        if (cfg.provider.supportsLiveWebSocket && cfg.hasValidWebSocketEndpoint) {
+            webSocketClient.triggerReconnect()
+        }
         IndianMarketCatalog.findBySymbol("NIFTY50")?.let { nifty ->
             fetchQuote(nifty, Timeframe.M15)
         }
     }
 
-    private fun Request.Builder.applyLicensedHeaders(): Request.Builder {
-        val apiKey = runCatching { BuildConfig.MARKET_DATA_API_KEY }.getOrDefault("").trim()
+    private fun resolveApiKey(cfg: IndependentProviderConfig): String {
+        if (cfg.apiKey.isNotBlank()) return cfg.apiKey
+        return runCatching { BuildConfig.MARKET_DATA_API_KEY }.getOrDefault("").trim()
             .takeUnless { it == "MARKET_DATA_API_KEY_DEFAULT_VALUE" }.orEmpty()
-        val apiSecret = runCatching { BuildConfig.MARKET_DATA_API_SECRET }.getOrDefault("").trim()
+    }
+
+    private fun resolveAccessToken(cfg: IndependentProviderConfig): String {
+        if (cfg.accessToken.isNotBlank()) return cfg.accessToken
+        return runCatching { BuildConfig.MARKET_DATA_API_SECRET }.getOrDefault("").trim()
             .takeUnless { it == "MARKET_DATA_API_SECRET_DEFAULT_VALUE" }.orEmpty()
-        if (apiKey.isNotEmpty()) {
-            header("X-Api-Key", apiKey)
-            header("Authorization", "Bearer $apiKey")
+    }
+
+    private fun Request.Builder.applyProviderAuthHeaders(cfg: IndependentProviderConfig): Request.Builder {
+        val apiKey = resolveApiKey(cfg)
+        val token = resolveAccessToken(cfg)
+        when (cfg.provider) {
+            IndependentMarketProvider.UPSTOX_LIVE -> {
+                header("Api-Version", "2.0")
+                if (token.isNotEmpty()) header("Authorization", "Bearer $token")
+                if (apiKey.isNotEmpty()) header("X-API-Key", apiKey)
+            }
+            IndependentMarketProvider.DHAN_HQ_LIVE -> {
+                if (token.isNotEmpty()) header("access-token", token)
+                if (cfg.clientId.isNotEmpty()) header("client-id", cfg.clientId)
+                if (apiKey.isNotEmpty()) header("X-API-Key", apiKey)
+            }
+            IndependentMarketProvider.KITE_CONNECT_LIVE -> {
+                header("X-Kite-Version", "3")
+                if (apiKey.isNotEmpty() && token.isNotEmpty()) {
+                    header("Authorization", "token $apiKey:$token")
+                } else if (token.isNotEmpty()) {
+                    header("Authorization", "Bearer $token")
+                }
+            }
+            IndependentMarketProvider.TRUEDATA_LIVE -> {
+                if (token.isNotEmpty()) header("Authorization", "Bearer $token")
+                if (apiKey.isNotEmpty()) header("X-API-Key", apiKey)
+            }
+            IndependentMarketProvider.CUSTOM_AUTHORIZED_LIVE,
+            IndependentMarketProvider.PUBLIC_DELAYED_FEED -> {
+                if (token.isNotEmpty()) {
+                    header("Authorization", "Bearer $token")
+                    header("access-token", token)
+                } else if (apiKey.isNotEmpty()) {
+                    header("Authorization", "Bearer $apiKey")
+                }
+                if (apiKey.isNotEmpty()) header("X-API-Key", apiKey)
+                if (cfg.clientId.isNotEmpty()) {
+                    header("X-Client-Id", cfg.clientId)
+                    header("client-id", cfg.clientId)
+                }
+            }
         }
-        if (apiSecret.isNotEmpty()) {
-            header("X-Api-Secret", apiSecret)
-        }
+        header("Accept", "application/json")
         return this
     }
 
     private fun isRateLimitedNow(): Boolean = System.currentTimeMillis() < rateLimitCooldownUntilMs.get()
+
+    override suspend fun testProviderConnection(isNetworkOnline: Boolean): ProviderConnectionTestResult =
+        withContext(Dispatchers.IO) {
+            val diagIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
+            lastDiagnosticIstRef.set(diagIst)
+
+            if (!isNetworkOnline) {
+                providerReachableRef.set(false)
+                lastErrorRef.set("OFFLINE: No active internet connection.")
+                return@withContext ProviderConnectionTestResult(
+                    ok = false,
+                    code = "OFFLINE",
+                    message = "Device is offline. Restore internet connectivity and retry."
+                )
+            }
+
+            val cfg = configRef.get()
+            if (!cfg.provider.supportsLiveWebSocket) {
+                val start = System.currentTimeMillis()
+                val nifty = IndianMarketCatalog.findBySymbol("NIFTY50")
+                val quote = nifty?.let { fetchFromPublicDelayedFeed(it, Timeframe.M15, diagIst) }
+                val latency = System.currentTimeMillis() - start
+                val spotPrice = quote?.lastPrice
+                val reachable = spotPrice != null
+                providerReachableRef.set(reachable)
+                return@withContext ProviderConnectionTestResult(
+                    ok = reachable,
+                    code = if (reachable) "DELAYED_CONNECTED" else "DISCONNECTED",
+                    message = if (spotPrice != null) {
+                        "Public Delayed NSE/BSE Spot Feed reachable (${latency}ms). Spot NIFTY50: ₹$spotPrice. Configure an authorized live provider for real-time WebSocket ticks & Option Chain."
+                    } else {
+                        quote?.errorMessage ?: "Public delayed market feed currently unreachable."
+                    },
+                    latencyMs = latency,
+                    authenticated = false,
+                    webSocketConfigured = false,
+                    instrumentCount = IndianMarketCatalog.instruments.size
+                )
+            }
+
+            if (!cfg.hasValidRestEndpoint && !cfg.hasValidWebSocketEndpoint) {
+                providerReachableRef.set(null)
+                return@withContext ProviderConnectionTestResult(
+                    ok = false,
+                    code = "NOT_CONFIGURED",
+                    message = "Configure your authorized ${cfg.provider.displayName} REST (https://) and WebSocket (wss://) URLs plus API credentials first."
+                )
+            }
+
+            val hasAuth = resolveApiKey(cfg).isNotBlank() || resolveAccessToken(cfg).isNotBlank()
+            if (!hasAuth) {
+                providerReachableRef.set(false)
+                lastErrorRef.set("AUTHENTICATION_FAILED: Missing API Key or Access Token.")
+                return@withContext ProviderConnectionTestResult(
+                    ok = false,
+                    code = "AUTH_MISSING",
+                    message = "Enter your authorized API Key or Access Token before testing ${cfg.provider.displayName}.",
+                    webSocketConfigured = cfg.hasValidWebSocketEndpoint
+                )
+            }
+
+            if (!cfg.hasValidRestEndpoint) {
+                return@withContext ProviderConnectionTestResult(
+                    ok = true,
+                    code = "WS_READY",
+                    message = "WebSocket endpoint configured (${cfg.webSocketUrl}). Start Live Feed to connect real-time stream.",
+                    authenticated = true,
+                    webSocketConfigured = true,
+                    instrumentCount = instrumentMasterCache.get().size
+                )
+            }
+
+            val start = System.currentTimeMillis()
+            val healthUrl = "${cfg.restBaseUrl}/api/v1/health"
+            try {
+                val req = Request.Builder().url(healthUrl).applyProviderAuthHeaders(cfg).get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val latency = System.currentTimeMillis() - start
+                    lastLatencyMs.set(latency)
+                    val body = resp.body?.string().orEmpty()
+                    val msg = extractJsonMessage(body)
+                    when {
+                        resp.code == 401 || resp.code == 403 -> {
+                            providerReachableRef.set(true)
+                            val err = "AUTHENTICATION_FAILED (HTTP ${resp.code}): ${msg ?: "Invalid API Key / Access Token"}"
+                            lastErrorRef.set(err)
+                            ProviderConnectionTestResult(
+                                ok = false,
+                                code = "AUTHENTICATION_FAILED",
+                                message = err,
+                                latencyMs = latency,
+                                authenticated = false,
+                                webSocketConfigured = cfg.hasValidWebSocketEndpoint
+                            )
+                        }
+                        resp.isSuccessful -> {
+                            providerReachableRef.set(true)
+                            lastErrorRef.set(null)
+                            ProviderConnectionTestResult(
+                                ok = true,
+                                code = "LIVE_AUTHENTICATED",
+                                message = msg ?: "${cfg.provider.displayName} authenticated and reachable (${latency}ms).",
+                                latencyMs = latency,
+                                authenticated = true,
+                                webSocketConfigured = cfg.hasValidWebSocketEndpoint,
+                                instrumentCount = instrumentMasterCache.get().size
+                            )
+                        }
+                        else -> {
+                            providerReachableRef.set(resp.code < 500)
+                            val err = "Provider HTTP ${resp.code}: ${msg ?: "Unexpected response"}"
+                            lastErrorRef.set(err)
+                            ProviderConnectionTestResult(
+                                ok = false,
+                                code = "HTTP_${resp.code}",
+                                message = err,
+                                latencyMs = latency,
+                                authenticated = false,
+                                webSocketConfigured = cfg.hasValidWebSocketEndpoint
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                val latency = System.currentTimeMillis() - start
+                providerReachableRef.set(false)
+                val err = e.localizedMessage ?: "Unable to reach ${cfg.provider.displayName}"
+                lastErrorRef.set(err)
+                ProviderConnectionTestResult(
+                    ok = false,
+                    code = "UNREACHABLE",
+                    message = err,
+                    latencyMs = latency,
+                    authenticated = false,
+                    webSocketConfigured = cfg.hasValidWebSocketEndpoint
+                )
+            }
+        }
 
     override suspend fun fetchQuote(instrument: Instrument, timeframe: Timeframe): MarketQuote =
         withContext(Dispatchers.IO) {
@@ -191,39 +607,22 @@ class HybridIndianMarketDataProvider(
                 )
             }
 
-            if (providerMode == "GROWW_API_PROXY") {
-                if (!licensedProxyBaseUrl.startsWith("https://")) {
+            val cfg = configRef.get()
+            if (cfg.provider.supportsLiveWebSocket) {
+                if (!cfg.hasValidRestEndpoint) {
                     return@withContext unavailableQuote(
                         instrument,
                         nowIst,
-                        "DATA PROVIDER NOT CONFIGURED: Set HTTPS Groww Backend Proxy URL in Owner Control Centre."
+                        "NOT CONFIGURED: Enter authorized ${cfg.provider.displayName} REST (https://) URL & credentials in Owner Control Centre."
                     )
                 }
-                if (!growwPaidSubscriptionActive) {
-                    val msg = "SUBSCRIPTION_REQUIRED: Stage A Free Trial active — Groww Paid Trading API Subscription required for live quotes."
-                    lastErrorRef.set(msg)
-                    return@withContext unavailableQuote(instrument, nowIst, msg)
-                }
-                if (!growwLiveFeedEnabled) {
-                    return@withContext unavailableQuote(
-                        instrument,
-                        nowIst,
-                        "Groww Live Feed is disabled in Owner Control Centre."
-                    )
-                }
-                return@withContext fetchFromGrowwProxy(instrument, timeframe, nowIst)
-            }
-
-            if (providerMode == "LICENSED_PROXY") {
-                if (!licensedProxyBaseUrl.startsWith("https://")) {
-                    return@withContext unavailableQuote(
-                        instrument,
-                        nowIst,
-                        "DATA PROVIDER NOT CONFIGURED: Set HTTPS Licensed Proxy URL in Owner Control Centre."
-                    )
-                }
-                val proxyResult = fetchFromLicensedProxy(instrument, timeframe, nowIst)
-                if (proxyResult != null) return@withContext proxyResult
+                val liveResult = fetchFromAuthorizedProviderRest(cfg, instrument, timeframe, nowIst)
+                if (liveResult != null) return@withContext liveResult
+                return@withContext unavailableQuote(
+                    instrument,
+                    nowIst,
+                    lastErrorRef.get() ?: "Authorized provider quote unavailable."
+                )
             }
 
             fetchFromPublicDelayedFeed(instrument, timeframe, nowIst)
@@ -233,6 +632,7 @@ class HybridIndianMarketDataProvider(
         instruments: List<Instrument>,
         timeframe: Timeframe
     ): List<MarketQuote> = coroutineScope {
+        val cfg = configRef.get()
         val results = instruments.map { inst ->
             async {
                 batchSemaphore.withPermit {
@@ -240,7 +640,7 @@ class HybridIndianMarketDataProvider(
                 }
             }
         }.awaitAll()
-        if (providerMode == "PUBLIC_DELAYED_FEED") {
+        if (!cfg.provider.supportsLiveWebSocket) {
             val anyValid = results.any { it.freshness != DataFreshness.UNAVAILABLE && it.lastPrice != null }
             if (anyValid && lastErrorRef.get()?.contains("429") != true) {
                 lastErrorRef.set(null)
@@ -254,20 +654,21 @@ class HybridIndianMarketDataProvider(
 
     override suspend fun fetchOptionChain(symbol: String, expiryDate: String?): OptionChainSnapshot =
         withContext(Dispatchers.IO) {
+            val cfg = configRef.get()
             val inst = IndianMarketCatalog.findBySymbol(symbol)
             val spotQuote = inst?.let { getCachedPublicQuote(it.symbol) ?: fetchQuote(it, Timeframe.M15) }
             val spotPrice = spotQuote?.lastPrice
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
-            val cachedExpiries = GrowwInstrumentMaster.extractAvailableExpiries(instrumentMasterCache.get(), symbol)
-            val masterLot = GrowwInstrumentMaster.findContractsForUnderlying(instrumentMasterCache.get(), symbol)
+            val cachedExpiries = ExchangeInstrumentMaster.extractAvailableExpiries(instrumentMasterCache.get(), symbol)
+            val masterLot = ExchangeInstrumentMaster.findContractsForUnderlying(instrumentMasterCache.get(), symbol)
                 .firstOrNull { it.lotSize != null }?.lotSize
 
-            if (providerMode == "GROWW_API_PROXY") {
-                if (!licensedProxyBaseUrl.startsWith("https://")) {
+            if (cfg.provider.supportsLiveWebSocket) {
+                if (!cfg.hasValidRestEndpoint) {
                     return@withContext OptionChainSnapshot(
                         underlyingSymbol = symbol,
                         spotPrice = spotPrice,
-                        expiryDateIst = IndianMarketClock.getNextExpiryIst(symbol),
+                        expiryDateIst = expiryDate ?: cachedExpiries.firstOrNull() ?: IndianMarketClock.getNextExpiryIst(symbol),
                         pcr = null,
                         maxPainStrike = null,
                         indiaVix = null,
@@ -275,58 +676,23 @@ class HybridIndianMarketDataProvider(
                         strikes = emptyList(),
                         freshness = DataFreshness.UNAVAILABLE,
                         timestampIst = spotQuote?.exchangeTimestampIst ?: nowIst,
-                        statusMessage = "DATA PROVIDER NOT CONFIGURED: Set HTTPS Groww Proxy URL in Owner Control Centre.",
+                        statusMessage = "NOT CONFIGURED: Configure authorized ${cfg.provider.displayName} REST & WebSocket credentials in Owner Control Centre.",
                         contractLotSize = masterLot,
                         availableExpiries = cachedExpiries
                     )
                 }
-                if (!growwPaidSubscriptionActive) {
-                    val msg = "SUBSCRIPTION_REQUIRED (Stage A Free Trial): Groww Paid Trading API Subscription required for live Option Chain & Greeks."
-                    lastErrorRef.set(msg)
-                    return@withContext OptionChainSnapshot(
-                        underlyingSymbol = symbol,
-                        spotPrice = spotPrice,
-                        expiryDateIst = expiryDate ?: cachedExpiries.firstOrNull() ?: IndianMarketClock.getNextExpiryIst(symbol),
-                        pcr = null,
-                        maxPainStrike = null,
-                        indiaVix = null,
-                        buildupSummary = BuildupType.NEUTRAL,
-                        strikes = emptyList(),
-                        freshness = DataFreshness.UNAVAILABLE,
-                        timestampIst = nowIst,
-                        statusMessage = msg,
-                        contractLotSize = masterLot,
-                        availableExpiries = cachedExpiries
-                    )
-                }
-                if (!growwLiveFeedEnabled) {
-                    return@withContext OptionChainSnapshot(
-                        underlyingSymbol = symbol,
-                        spotPrice = spotPrice,
-                        expiryDateIst = expiryDate ?: cachedExpiries.firstOrNull() ?: IndianMarketClock.getNextExpiryIst(symbol),
-                        pcr = null,
-                        maxPainStrike = null,
-                        indiaVix = null,
-                        buildupSummary = BuildupType.NEUTRAL,
-                        strikes = emptyList(),
-                        freshness = DataFreshness.UNAVAILABLE,
-                        timestampIst = nowIst,
-                        statusMessage = "Groww Live Feed is paused in Owner Control Centre.",
-                        contractLotSize = masterLot,
-                        availableExpiries = cachedExpiries
-                    )
-                }
+
                 if (!isRateLimitedNow()) {
-                    val growwUnderlying = GrowwInstrumentMaster.toGrowwUnderlying(symbol)
-                    val growwEx = GrowwInstrumentMaster.toGrowwExchange(symbol, inst?.exchange ?: Exchange.NSE)
+                    val underlying = ExchangeInstrumentMaster.toExchangeUnderlying(symbol)
+                    val exch = ExchangeInstrumentMaster.toExchange(symbol, inst?.exchange ?: Exchange.NSE)
                     val expiryParam = expiryDate?.takeIf { it.isNotBlank() }?.let {
                         "&expiry_date=${URLEncoder.encode(it, "UTF-8")}"
                     }.orEmpty()
-                    val url = "$licensedProxyBaseUrl/api/v1/option-chain?exchange=${growwEx.name}&underlying=${URLEncoder.encode(growwUnderlying, "UTF-8")}$expiryParam"
+                    val url = "${cfg.restBaseUrl}/api/v1/option-chain?exchange=${exch.name}&underlying=${URLEncoder.encode(underlying, "UTF-8")}$expiryParam"
                     val start = System.currentTimeMillis()
                     totalRequests.incrementAndGet()
                     try {
-                        val req = Request.Builder().url(url).applyLicensedHeaders().get().build()
+                        val req = Request.Builder().url(url).applyProviderAuthHeaders(cfg).get().build()
                         httpClient.newCall(req).execute().use { resp ->
                             lastLatencyMs.set(System.currentTimeMillis() - start)
                             resp.header("X-RateLimit-Remaining")?.let { rateLimitRemainingRef.set(it) }
@@ -334,7 +700,7 @@ class HybridIndianMarketDataProvider(
                             when {
                                 resp.code == 401 || resp.code == 403 -> {
                                     failedRequests.incrementAndGet()
-                                    val err = extractJsonMessage(body) ?: "Groww Token Rejected (HTTP ${resp.code})"
+                                    val err = extractJsonMessage(body) ?: "Provider Token Rejected (HTTP ${resp.code})"
                                     lastErrorRef.set("AUTHENTICATION_FAILED (HTTP ${resp.code}): $err")
                                     return@withContext OptionChainSnapshot(
                                         underlyingSymbol = symbol,
@@ -347,27 +713,7 @@ class HybridIndianMarketDataProvider(
                                         strikes = emptyList(),
                                         freshness = DataFreshness.UNAVAILABLE,
                                         timestampIst = nowIst,
-                                        statusMessage = "AUTHENTICATION FAILED: $err",
-                                        contractLotSize = masterLot,
-                                        availableExpiries = cachedExpiries
-                                    )
-                                }
-                                resp.code == 402 -> {
-                                    failedRequests.incrementAndGet()
-                                    val err = extractJsonMessage(body) ?: "Groww Paid Trading API subscription required."
-                                    lastErrorRef.set("SUBSCRIPTION_REQUIRED (HTTP 402): $err")
-                                    return@withContext OptionChainSnapshot(
-                                        underlyingSymbol = symbol,
-                                        spotPrice = spotPrice,
-                                        expiryDateIst = expiryDate ?: IndianMarketClock.getNextExpiryIst(symbol),
-                                        pcr = null,
-                                        maxPainStrike = null,
-                                        indiaVix = null,
-                                        buildupSummary = BuildupType.NEUTRAL,
-                                        strikes = emptyList(),
-                                        freshness = DataFreshness.UNAVAILABLE,
-                                        timestampIst = nowIst,
-                                        statusMessage = "SUBSCRIPTION REQUIRED: $err",
+                                        statusMessage = "AUTH FAILED: $err",
                                         contractLotSize = masterLot,
                                         availableExpiries = cachedExpiries
                                     )
@@ -375,12 +721,13 @@ class HybridIndianMarketDataProvider(
                                 resp.code == 429 -> {
                                     failedRequests.incrementAndGet()
                                     rateLimitCooldownUntilMs.set(System.currentTimeMillis() + 30_000L)
-                                    lastErrorRef.set("Groww Option-Chain HTTP 429 Rate Limited")
+                                    lastErrorRef.set("Option-Chain HTTP 429 Rate Limited")
                                 }
                                 resp.isSuccessful && body.isNotBlank() -> {
+                                    providerReachableRef.set(true)
                                     lastUpdatedIstRef.set(nowIst)
                                     lastErrorRef.set(null)
-                                    val parsed = parseOptionChainJson(symbol, spotPrice, body, nowIst)
+                                    val parsed = parseOptionChainJson(symbol, spotPrice, body, nowIst, cfg.provider.displayName)
                                     return@withContext parsed.copy(
                                         contractLotSize = parsed.contractLotSize ?: masterLot,
                                         availableExpiries = if (parsed.availableExpiries.isNotEmpty()) parsed.availableExpiries else cachedExpiries
@@ -388,13 +735,13 @@ class HybridIndianMarketDataProvider(
                                 }
                                 else -> {
                                     failedRequests.incrementAndGet()
-                                    lastErrorRef.set("Groww Option-Chain HTTP ${resp.code}")
+                                    lastErrorRef.set("Option-Chain HTTP ${resp.code}")
                                 }
                             }
                         }
                     } catch (e: Exception) {
                         failedRequests.incrementAndGet()
-                        lastErrorRef.set("Groww Option-Chain error: ${e.message}")
+                        lastErrorRef.set("Option-Chain error: ${e.message}")
                     }
                 }
                 return@withContext OptionChainSnapshot(
@@ -408,57 +755,10 @@ class HybridIndianMarketDataProvider(
                     strikes = emptyList(),
                     freshness = DataFreshness.UNAVAILABLE,
                     timestampIst = nowIst,
-                    statusMessage = lastErrorRef.get() ?: "Groww Option Chain unavailable.",
+                    statusMessage = lastErrorRef.get() ?: "${cfg.provider.displayName} Option Chain unavailable.",
                     contractLotSize = masterLot,
                     availableExpiries = cachedExpiries
                 )
-            }
-
-            if (providerMode == "LICENSED_PROXY" && !licensedProxyBaseUrl.startsWith("https://")) {
-                return@withContext OptionChainSnapshot(
-                    underlyingSymbol = symbol,
-                    spotPrice = spotPrice,
-                    expiryDateIst = IndianMarketClock.getNextExpiryIst(symbol),
-                    pcr = null,
-                    maxPainStrike = null,
-                    indiaVix = null,
-                    buildupSummary = BuildupType.NEUTRAL,
-                    strikes = emptyList(),
-                    freshness = DataFreshness.UNAVAILABLE,
-                    timestampIst = spotQuote?.exchangeTimestampIst ?: nowIst,
-                    statusMessage = "DATA PROVIDER NOT CONFIGURED: Add authorized HTTPS option-chain feed endpoint in Owner Control Centre."
-                )
-            }
-
-            if (providerMode == "LICENSED_PROXY" && licensedProxyBaseUrl.startsWith("https://") && !isRateLimitedNow()) {
-                val url = "$licensedProxyBaseUrl/api/v1/options/$symbol"
-                val start = System.currentTimeMillis()
-                totalRequests.incrementAndGet()
-                try {
-                    val req = Request.Builder().url(url).applyLicensedHeaders().get().build()
-                    httpClient.newCall(req).execute().use { resp ->
-                        lastLatencyMs.set(System.currentTimeMillis() - start)
-                        resp.header("X-RateLimit-Remaining")?.let { rateLimitRemainingRef.set(it) }
-                        if (resp.code == 429) {
-                            failedRequests.incrementAndGet()
-                            rateLimitCooldownUntilMs.set(System.currentTimeMillis() + 30_000L)
-                            lastErrorRef.set("Option-Chain HTTP 429 Rate Limited")
-                        } else if (resp.isSuccessful) {
-                            val body = resp.body?.string()
-                            if (!body.isNullOrBlank()) {
-                                lastUpdatedIstRef.set(nowIst)
-                                lastErrorRef.set(null)
-                                return@withContext parseOptionChainJson(symbol, spotPrice, body, nowIst)
-                            }
-                        } else {
-                            failedRequests.incrementAndGet()
-                            lastErrorRef.set("Option-Chain HTTP ${resp.code}")
-                        }
-                    }
-                } catch (e: Exception) {
-                    failedRequests.incrementAndGet()
-                    lastErrorRef.set("F&O Proxy error: ${e.message}")
-                }
             }
 
             OptionChainSnapshot(
@@ -472,7 +772,7 @@ class HybridIndianMarketDataProvider(
                 strikes = emptyList(),
                 freshness = DataFreshness.UNAVAILABLE,
                 timestampIst = spotQuote?.exchangeTimestampIst ?: nowIst,
-                statusMessage = "LIVE OPTION-CHAIN FEED REQUIRED: Live NSE/BSE CE/PE option chain, OI, IV, Greeks, Bid/Ask, PCR, India VIX & Max Pain require a configured Groww or Licensed HTTPS Proxy in Owner Control Centre. Option prices are never fabricated."
+                statusMessage = "AUTHORIZED LIVE PROVIDER REQUIRED: Live NSE/BSE CE/PE option chain, OI, IV, Greeks, Bid/Ask, PCR & Max Pain require an Owner-configured authorized real-time provider in Owner Control Centre. Option prices are never fabricated."
             )
         }
 
@@ -480,7 +780,8 @@ class HybridIndianMarketDataProvider(
         symbol: String,
         fallbackSpot: Double?,
         jsonBody: String,
-        nowIst: String
+        nowIst: String,
+        providerDisplayName: String = "Authorized Live Market Feed"
     ): OptionChainSnapshot {
         val json = JSONObject(jsonBody)
         val spotPrice = json.optDouble("spotPrice", fallbackSpot ?: Double.NaN).takeIf { !it.isNaN() }
@@ -624,6 +925,7 @@ class HybridIndianMarketDataProvider(
         val computedPcr = if (totalCallOi > 0L && totalPutOi > 0L) {
             ((totalPutOi.toDouble() / totalCallOi.toDouble()) * 100.0).roundToInt() / 100.0
         } else null
+        val computedMaxPain = calculateMaxPainStrike(parsedStrikes)
 
         val buildup = enumValues<BuildupType>()
             .firstOrNull { it.name == json.optString("buildupSummary", "NEUTRAL") }
@@ -647,15 +949,14 @@ class HybridIndianMarketDataProvider(
             spotPrice = spotPrice,
             expiryDateIst = expiryStr,
             pcr = json.optDouble("pcr", Double.NaN).takeIf { !it.isNaN() } ?: computedPcr,
-            maxPainStrike = json.optDouble("maxPain", Double.NaN).takeIf { !it.isNaN() },
+            maxPainStrike = json.optDouble("maxPain", Double.NaN).takeIf { !it.isNaN() } ?: computedMaxPain,
             indiaVix = json.optDouble("indiaVix", Double.NaN).takeIf { !it.isNaN() },
             buildupSummary = buildup,
             strikes = parsedStrikes,
             freshness = if (parsedStrikes.isNotEmpty()) DataFreshness.REAL_TIME else DataFreshness.UNAVAILABLE,
             timestampIst = tsIst,
             statusMessage = if (parsedStrikes.isNotEmpty()) {
-                val label = if (providerMode == "GROWW_API_PROXY") "Groww Trading API v1" else "Licensed F&O Backend Proxy"
-                "Connected to $label (${parsedStrikes.size} strikes • ${overallGreeksSource.label})"
+                "Connected to $providerDisplayName (${parsedStrikes.size} strikes • ${overallGreeksSource.label})"
             } else {
                 "Provider returned no active strikes for $symbol."
             },
@@ -670,84 +971,41 @@ class HybridIndianMarketDataProvider(
 
     override suspend fun fetchFuturesContract(symbol: String): FuturesContract =
         withContext(Dispatchers.IO) {
+            val cfg = configRef.get()
             val inst = IndianMarketCatalog.findBySymbol(symbol)
             val spotQuote = inst?.let { getCachedPublicQuote(it.symbol) ?: fetchQuote(it, Timeframe.M15) }
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
 
-            if (providerMode == "GROWW_API_PROXY") {
-                if (!licensedProxyBaseUrl.startsWith("https://")) {
-                    return@withContext unavailableFutures(symbol, spotQuote?.lastPrice, nowIst, "DATA PROVIDER NOT CONFIGURED: Set HTTPS Groww Proxy URL.")
-                }
-                if (!growwPaidSubscriptionActive) {
-                    return@withContext unavailableFutures(
-                        symbol,
-                        spotQuote?.lastPrice,
-                        nowIst,
-                        "SUBSCRIPTION REQUIRED: Stage A Free Trial active. Paid Groww Trading API Subscription required for live futures quotes."
-                    )
-                }
-                if (!growwLiveFeedEnabled) {
-                    return@withContext unavailableFutures(symbol, spotQuote?.lastPrice, nowIst, "Groww Live Feed disabled in Owner Control Centre.")
-                }
-                if (!isRateLimitedNow()) {
-                    val masterRec = GrowwInstrumentMaster.resolveNearestFuturesContract(instrumentMasterCache.get(), symbol)
-                    val futSym = masterRec?.tradingSymbol ?: "${GrowwInstrumentMaster.toGrowwUnderlying(symbol)}-FUT"
-                    val exch = masterRec?.exchange ?: GrowwInstrumentMaster.toGrowwExchange(symbol, inst?.exchange ?: Exchange.NSE)
-                    val url = "$licensedProxyBaseUrl/api/v1/futures/${URLEncoder.encode(futSym, "UTF-8")}?exchange=${exch.name}"
-                    totalRequests.incrementAndGet()
-                    try {
-                        val req = Request.Builder().url(url).applyLicensedHeaders().get().build()
-                        httpClient.newCall(req).execute().use { resp ->
-                            val body = resp.body?.string().orEmpty()
-                            if (resp.code == 401 || resp.code == 403) {
-                                failedRequests.incrementAndGet()
-                                lastErrorRef.set("AUTHENTICATION_FAILED (HTTP ${resp.code})")
-                                return@withContext unavailableFutures(symbol, spotQuote?.lastPrice, nowIst, "AUTHENTICATION FAILED (HTTP ${resp.code})")
-                            }
-                            if (resp.code == 402) {
-                                failedRequests.incrementAndGet()
-                                lastErrorRef.set("SUBSCRIPTION_REQUIRED (HTTP 402)")
-                                return@withContext unavailableFutures(symbol, spotQuote?.lastPrice, nowIst, "SUBSCRIPTION REQUIRED (HTTP 402)")
-                            }
-                            if (resp.isSuccessful && body.isNotBlank()) {
-                                lastUpdatedIstRef.set(nowIst)
-                                val parsed = parseFuturesJson(symbol, spotQuote?.lastPrice, body, nowIst)
-                                return@withContext parsed.copy(
-                                    contractLotSize = parsed.contractLotSize ?: masterRec?.lotSize,
-                                    expiryIst = masterRec?.expiryDate ?: parsed.expiryIst
-                                )
-                            } else {
-                                failedRequests.incrementAndGet()
-                            }
-                        }
-                    } catch (e: Exception) {
-                        failedRequests.incrementAndGet()
-                        lastErrorRef.set("Groww Futures error: ${e.message}")
-                    }
-                }
-                return@withContext unavailableFutures(symbol, spotQuote?.lastPrice, nowIst, lastErrorRef.get() ?: "Groww futures feed unavailable.")
-            }
-
-            if (providerMode == "LICENSED_PROXY" && licensedProxyBaseUrl.startsWith("https://") && !isRateLimitedNow()) {
-                val url = "$licensedProxyBaseUrl/api/v1/futures/$symbol"
+            if (cfg.provider.supportsLiveWebSocket && cfg.hasValidRestEndpoint && !isRateLimitedNow()) {
+                val masterRec = ExchangeInstrumentMaster.resolveNearestFuturesContract(instrumentMasterCache.get(), symbol)
+                val futSym = masterRec?.tradingSymbol ?: "${ExchangeInstrumentMaster.toExchangeUnderlying(symbol)}-FUT"
+                val exch = masterRec?.exchange ?: ExchangeInstrumentMaster.toExchange(symbol, inst?.exchange ?: Exchange.NSE)
+                val url = "${cfg.restBaseUrl}/api/v1/futures/${URLEncoder.encode(futSym, "UTF-8")}?exchange=${exch.name}"
                 totalRequests.incrementAndGet()
                 try {
-                    val req = Request.Builder().url(url).applyLicensedHeaders().get().build()
+                    val req = Request.Builder().url(url).applyProviderAuthHeaders(cfg).get().build()
                     httpClient.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            val body = resp.body?.string()
-                            if (!body.isNullOrBlank()) {
-                                lastUpdatedIstRef.set(nowIst)
-                                return@withContext parseFuturesJson(symbol, spotQuote?.lastPrice, body, nowIst)
-                            }
+                        val body = resp.body?.string().orEmpty()
+                        if (resp.code == 401 || resp.code == 403) {
+                            failedRequests.incrementAndGet()
+                            lastErrorRef.set("AUTHENTICATION_FAILED (HTTP ${resp.code})")
+                            return@withContext unavailableFutures(symbol, spotQuote?.lastPrice, nowIst, "AUTH FAILED (HTTP ${resp.code})")
+                        }
+                        if (resp.isSuccessful && body.isNotBlank()) {
+                            lastUpdatedIstRef.set(nowIst)
+                            val parsed = parseFuturesJson(symbol, spotQuote?.lastPrice, body, nowIst, cfg.provider.displayName)
+                            return@withContext parsed.copy(
+                                contractLotSize = parsed.contractLotSize ?: masterRec?.lotSize,
+                                expiryIst = masterRec?.expiryDate ?: parsed.expiryIst
+                            )
                         } else {
                             failedRequests.incrementAndGet()
-                            lastErrorRef.set("Futures Proxy HTTP ${resp.code}")
+                            lastErrorRef.set("Futures Feed HTTP ${resp.code}")
                         }
                     }
                 } catch (e: Exception) {
                     failedRequests.incrementAndGet()
-                    lastErrorRef.set("Futures Proxy error: ${e.message}")
+                    lastErrorRef.set("Futures feed error: ${e.message}")
                 }
             }
 
@@ -755,11 +1013,7 @@ class HybridIndianMarketDataProvider(
                 symbol,
                 spotQuote?.lastPrice,
                 spotQuote?.exchangeTimestampIst ?: nowIst,
-                if (providerMode == "LICENSED_PROXY" && !licensedProxyBaseUrl.startsWith("https://")) {
-                    "DATA PROVIDER NOT CONFIGURED: Futures contract OI, basis & premium/discount require a licensed exchange derivatives endpoint."
-                } else {
-                    "LIVE DERIVATIVES FEED REQUIRED: Futures contract OI, basis & premium/discount require a configured Groww or Licensed HTTPS Proxy in Owner Control Centre. Spot reference is fetched from public NSE/BSE feed when available."
-                }
+                "LIVE DERIVATIVES FEED REQUIRED: Futures contract OI, basis & premium/discount require an Owner-configured authorized NSE/BSE live provider in Owner Control Centre."
             )
         }
 
@@ -786,7 +1040,8 @@ class HybridIndianMarketDataProvider(
         symbol: String,
         fallbackSpot: Double?,
         jsonBody: String,
-        nowIst: String
+        nowIst: String,
+        providerDisplayName: String = "Authorized Live Futures Feed"
     ): FuturesContract {
         val json = JSONObject(jsonBody)
         val spot = json.optDouble("spotPrice", fallbackSpot ?: Double.NaN).takeIf { !it.isNaN() }
@@ -816,9 +1071,9 @@ class HybridIndianMarketDataProvider(
             freshness = if (futPrice != null) DataFreshness.REAL_TIME else DataFreshness.UNAVAILABLE,
             timestampIst = tsIst,
             statusMessage = if (futPrice != null) {
-                "Connected to Licensed Futures Feed"
+                "Connected to $providerDisplayName"
             } else {
-                "Licensed futures contract price unavailable."
+                "Authorized futures contract price unavailable."
             },
             changeInOi = json.optLong("changeInOi", Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }
                 ?: json.optLong("oiDayChange", Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE },
@@ -831,179 +1086,91 @@ class HybridIndianMarketDataProvider(
         )
     }
 
-    override suspend fun syncGrowwInstrumentMaster(): Result<List<GrowwInstrumentRecord>> =
+    override suspend fun syncExchangeInstrumentMaster(): Result<List<ExchangeInstrumentRecord>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                if (licensedProxyBaseUrl.startsWith("https://")) {
-                    val req = Request.Builder()
-                        .url("$licensedProxyBaseUrl/api/v1/instruments?refresh=true&full=true")
-                        .applyLicensedHeaders()
-                        .get()
-                        .build()
-                    httpClient.newCall(req).execute().use { resp ->
-                        proxyReachableRef.set(resp.code < 500)
-                        if (resp.isSuccessful) {
-                            val body = resp.body?.string().orEmpty()
-                            val json = JSONObject(body)
-                            val arr = json.optJSONArray("instruments") ?: JSONArray()
-                            val list = buildList {
-                                for (i in 0 until arr.length()) {
-                                    val o = arr.optJSONObject(i) ?: continue
-                                    add(
-                                        GrowwInstrumentRecord(
-                                            exchange = if (o.optString("exchange") == "BSE") Exchange.BSE else Exchange.NSE,
-                                            exchangeToken = o.optString("exchangeToken").ifBlank { null },
-                                            tradingSymbol = o.optString("tradingSymbol"),
-                                            growwSymbol = o.optString("growwSymbol"),
-                                            name = o.optString("name"),
-                                            instrumentType = o.optString("instrumentType", "EQ"),
-                                            segment = o.optString("segment", "CASH"),
-                                            underlyingSymbol = o.optString("underlyingSymbol").ifBlank { null },
-                                            expiryDate = o.optString("expiryDate").ifBlank { null },
-                                            strikePrice = o.optDouble("strikePrice", Double.NaN).takeIf { !it.isNaN() },
-                                            lotSize = o.optInt("lotSize", -1).takeIf { it > 0 },
-                                            tickSize = o.optDouble("tickSize", Double.NaN).takeIf { !it.isNaN() },
-                                            buyAllowed = o.optBoolean("buyAllowed", true),
-                                            sellAllowed = o.optBoolean("sellAllowed", true)
-                                        )
-                                    )
-                                }
-                            }
-                            if (list.isNotEmpty()) {
-                                instrumentMasterCache.set(list)
-                                val bJson = json.optJSONObject("breakdown")
-                                val breakdown = if (bJson != null) {
-                                    InstrumentMasterBreakdown(
-                                        total = bJson.optInt("total", list.size),
-                                        nseCount = bJson.optInt("nseCount", 0),
-                                        bseCount = bJson.optInt("bseCount", 0),
-                                        cashCount = bJson.optInt("cashCount", 0),
-                                        fnoCount = bJson.optInt("fnoCount", 0),
-                                        indicesCount = bJson.optInt("indicesCount", bJson.optInt("indexCount", 0))
-                                    )
-                                } else {
-                                    GrowwInstrumentMaster.summarize(list)
-                                }
-                                instrumentBreakdownRef.set(breakdown)
-                                return@runCatching list
-                            }
-                        }
-                    }
+                val cfg = configRef.get()
+                if (!cfg.hasValidRestEndpoint) {
+                    error("Configure an authorized provider REST endpoint (https://) to sync the live NSE/BSE F&O instrument master.")
                 }
-                // Stage A fallback: fetch Official public Groww instrument CSV directly
-                val csvReq = Request.Builder()
-                    .url(GrowwInstrumentMaster.OFFICIAL_INSTRUMENT_CSV_URL)
-                    .header("Accept", "text/csv")
+                val req = Request.Builder()
+                    .url("${cfg.restBaseUrl}/api/v1/instruments?refresh=true")
+                    .applyProviderAuthHeaders(cfg)
                     .get()
                     .build()
-                httpClient.newCall(csvReq).execute().use { resp ->
-                    if (!resp.isSuccessful) error("Groww Instrument CSV HTTP ${resp.code}")
-                    val csv = resp.body?.string().orEmpty()
-                    val parsed = GrowwInstrumentMaster.parseCsv(csv)
+                httpClient.newCall(req).execute().use { resp ->
+                    providerReachableRef.set(resp.code < 500)
+                    if (!resp.isSuccessful) error("Instrument Master HTTP ${resp.code}")
+                    val body = resp.body?.string().orEmpty()
+                    val parsed = if (body.trimStart().startsWith("{") || body.trimStart().startsWith("[")) {
+                        val json = JSONObject(body)
+                        val arr = json.optJSONArray("instruments") ?: JSONArray()
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                val o = arr.optJSONObject(i) ?: continue
+                                add(
+                                    ExchangeInstrumentRecord(
+                                        exchange = if (o.optString("exchange") == "BSE") Exchange.BSE else Exchange.NSE,
+                                        exchangeToken = o.optString("exchangeToken").ifBlank { null },
+                                        tradingSymbol = o.optString("tradingSymbol"),
+                                        providerSymbol = o.optString("providerSymbol", o.optString("tradingSymbol")),
+                                        name = o.optString("name"),
+                                        instrumentType = o.optString("instrumentType", "EQ"),
+                                        segment = o.optString("segment", "CASH"),
+                                        underlyingSymbol = o.optString("underlyingSymbol").ifBlank { null },
+                                        expiryDate = o.optString("expiryDate").ifBlank { null },
+                                        strikePrice = o.optDouble("strikePrice", Double.NaN).takeIf { !it.isNaN() },
+                                        lotSize = o.optInt("lotSize", -1).takeIf { it > 0 },
+                                        tickSize = o.optDouble("tickSize", Double.NaN).takeIf { !it.isNaN() },
+                                        buyAllowed = o.optBoolean("buyAllowed", true),
+                                        sellAllowed = o.optBoolean("sellAllowed", true)
+                                    )
+                                )
+                            }
+                        }
+                    } else {
+                        ExchangeInstrumentMaster.parseCsv(body)
+                    }
                     instrumentMasterCache.set(parsed)
-                    instrumentBreakdownRef.set(GrowwInstrumentMaster.summarize(parsed))
+                    instrumentBreakdownRef.set(ExchangeInstrumentMaster.summarize(parsed))
                     parsed
                 }
             }
         }
 
-    override suspend fun runGrowwDiagnostic(action: String): GrowwDiagnosticResult =
-        withContext(Dispatchers.IO) {
-            if (!licensedProxyBaseUrl.startsWith("https://")) {
-                proxyReachableRef.set(null)
-                return@withContext GrowwDiagnosticResult(
-                    ok = false,
-                    code = "NOT_CONFIGURED",
-                    message = "Set HTTPS Groww Backend Proxy URL in Owner Control Centre first."
-                )
-            }
-            val (endpoint, isPost) = when (action) {
-                "test-connection" -> "$licensedProxyBaseUrl/api/v1/groww/test-connection" to true
-                "validate-credentials" -> "$licensedProxyBaseUrl/api/v1/groww/validate-credentials" to true
-                "refresh-auth" -> "$licensedProxyBaseUrl/api/v1/groww/refresh-auth" to true
-                else -> "$licensedProxyBaseUrl/api/v1/health" to false
-            }
-            val start = System.currentTimeMillis()
-            val diagIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
-            try {
-                val builder = Request.Builder().url(endpoint).applyLicensedHeaders()
-                val req = if (isPost) {
-                    builder.post("{}".toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-                } else {
-                    builder.get().build()
-                }
-                httpClient.newCall(req).execute().use { resp ->
-                    lastLatencyMs.set(System.currentTimeMillis() - start)
-                    lastDiagnosticIstRef.set(diagIst)
-                    proxyReachableRef.set(resp.code < 500)
-                    val body = resp.body?.string().orEmpty()
-                    val json = runCatching { JSONObject(body) }.getOrNull() ?: JSONObject()
-                    val code = json.optString("code", if (resp.isSuccessful) "CONNECTED" else "HTTP_${resp.code}")
-                    val message = json.optString("message", "HTTP ${resp.code}")
-                    if (resp.code == 401 || resp.code == 403 || code == "AUTHENTICATION_FAILED") {
-                        lastErrorRef.set("AUTHENTICATION_FAILED: $message")
-                    } else if (resp.code == 402 || code == "SUBSCRIPTION_REQUIRED") {
-                        lastErrorRef.set("SUBSCRIPTION_REQUIRED: $message")
-                    } else if (resp.isSuccessful) {
-                        lastErrorRef.set(null)
-                    }
-                    GrowwDiagnosticResult(
-                        ok = json.optBoolean("ok", resp.isSuccessful),
-                        code = code,
-                        message = message,
-                        subscriptionStage = json.optString("subscriptionStage").ifBlank { null },
-                        credentialsConfigured = json.optBoolean("credentialsConfigured", false),
-                        accessTokenPresent = json.optBoolean("accessTokenPresent", false),
-                        tokenExpiryIst = json.optString("tokenExpiryIst").ifBlank { null },
-                        instrumentCount = json.optInt("instrumentCount", json.optInt("instrumentMasterCachedCount", 0))
-                    )
-                }
-            } catch (e: Exception) {
-                lastDiagnosticIstRef.set(diagIst)
-                proxyReachableRef.set(false)
-                lastErrorRef.set("Diagnostic error: ${e.message}")
-                GrowwDiagnosticResult(
-                    ok = false,
-                    code = "DISCONNECTED",
-                    message = e.localizedMessage ?: "Unable to reach Groww Backend Proxy"
-                )
-            }
-        }
-
     override suspend fun fetchMarketEvents(): List<NewsEventItem> =
         withContext(Dispatchers.IO) {
-            if ((providerMode != "LICENSED_PROXY" && providerMode != "GROWW_API_PROXY") ||
-                !licensedProxyBaseUrl.startsWith("https://")
-            ) {
+            val cfg = configRef.get()
+            if (!cfg.provider.supportsLiveWebSocket || !cfg.hasValidRestEndpoint) {
                 return@withContext emptyList()
             }
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
             try {
-                val req = Request.Builder().url("$licensedProxyBaseUrl/api/v1/events").applyLicensedHeaders().get().build()
+                val req = Request.Builder().url("${cfg.restBaseUrl}/api/v1/events").applyProviderAuthHeaders(cfg).get().build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext emptyList()
                     val body = resp.body?.string() ?: return@withContext emptyList()
                     val arr = JSONObject(body).optJSONArray("events") ?: return@withContext emptyList()
-                    val items = mutableListOf<NewsEventItem>()
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val sevName = obj.optString("severity", "ELEVATED")
-                        val sev = enumValues<NewsEventRiskLevel>().firstOrNull { it.name == sevName }
-                            ?: NewsEventRiskLevel.ELEVATED
-                        items.add(
-                            NewsEventItem(
-                                id = obj.optString("id", "ev_$i"),
-                                title = obj.optString("title", "Exchange Announcement"),
-                                source = obj.optString("source", "Licensed Proxy"),
-                                category = obj.optString("category", "EXCHANGE_ANNOUNCEMENT"),
-                                severity = sev,
-                                timestampIst = obj.optString("timestampIst", nowIst),
-                                summary = obj.optString("summary", ""),
-                                isLiveFeedVerified = true
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val sevName = obj.optString("severity", "ELEVATED")
+                            val sev = enumValues<NewsEventRiskLevel>().firstOrNull { it.name == sevName }
+                                ?: NewsEventRiskLevel.ELEVATED
+                            add(
+                                NewsEventItem(
+                                    id = obj.optString("id", "ev_$i"),
+                                    title = obj.optString("title", "Exchange Announcement"),
+                                    source = obj.optString("source", cfg.provider.displayName),
+                                    category = obj.optString("category", "EXCHANGE_ANNOUNCEMENT"),
+                                    severity = sev,
+                                    timestampIst = obj.optString("timestampIst", nowIst),
+                                    summary = obj.optString("summary", ""),
+                                    isLiveFeedVerified = true
+                                )
                             )
-                        )
+                        }
                     }
-                    items
                 }
             } catch (_: Exception) {
                 emptyList()
@@ -1011,52 +1178,72 @@ class HybridIndianMarketDataProvider(
         }
 
     override fun getTelemetry(): ProviderTelemetry {
+        val cfg = configRef.get()
+        val ws = webSocketClient.metrics.value
         val total = totalRequests.get()
         val failed = failedRequests.get()
-        val isProxy = providerMode == "LICENSED_PROXY" || providerMode == "GROWW_API_PROXY"
+        val isAuthorizedMode = cfg.provider.supportsLiveWebSocket
         val remaining = rateLimitRemainingRef.get()
-            ?: if (isProxy) "Managed by Backend" else "Public Delayed Feed"
-        val errUpper = lastErrorRef.get().orEmpty().uppercase(Locale.US)
+            ?: if (isAuthorizedMode) "Managed by ${cfg.provider.displayName}" else "Public Delayed Feed"
+        val errUpper = (ws.lastError ?: lastErrorRef.get()).orEmpty().uppercase(Locale.US)
+        val effectiveLatency = if (ws.lastLatencyMs > 0L) ws.lastLatencyMs else lastLatencyMs.get()
+        val transportLabel = when (ws.state) {
+            WebSocketFeedState.LIVE_CONNECTED -> "WebSocket LIVE (${ws.subscribedSymbolsCount} instruments • ${ws.ticksReceivedCount} ticks)"
+            WebSocketFeedState.CONNECTING -> "WebSocket CONNECTING..."
+            WebSocketFeedState.RECONNECTING -> "WebSocket RECONNECTING (Attempt ${ws.reconnectAttemptCount})"
+            WebSocketFeedState.AUTH_FAILED -> "WebSocket AUTH FAILED"
+            WebSocketFeedState.OFFLINE -> when {
+                !isAuthorizedMode -> "REST Polling Only (Public Delayed Spot)"
+                cfg.hasValidWebSocketEndpoint -> "WebSocket Standby (Press Start Live)"
+                else -> "WebSocket URL Not Configured"
+            }
+        }
         return ProviderTelemetry(
-            providerMode = providerMode,
-            endpointConfigured = licensedProxyBaseUrl.startsWith("https://"),
+            providerMode = cfg.providerId,
+            endpointConfigured = cfg.hasValidRestEndpoint || cfg.hasValidWebSocketEndpoint,
             totalRequests = total,
             failedRequests = failed,
-            lastLatencyMs = lastLatencyMs.get(),
+            lastLatencyMs = effectiveLatency,
             rateLimitRemaining = remaining,
             lastUpdatedIst = lastUpdatedIstRef.get(),
             connectionStatus = when {
-                isProxy && !licensedProxyBaseUrl.startsWith("https://") -> "NOT CONFIGURED"
-                errUpper.contains("AUTHENTICATION_FAILED") -> "AUTHENTICATION FAILED"
-                errUpper.contains("SUBSCRIPTION_REQUIRED") || (providerMode == "GROWW_API_PROXY" && !growwPaidSubscriptionActive) -> "SUBSCRIPTION REQUIRED"
+                ws.state == WebSocketFeedState.LIVE_CONNECTED -> "LIVE CONNECTED"
+                ws.state == WebSocketFeedState.CONNECTING -> "CONNECTING"
+                ws.state == WebSocketFeedState.RECONNECTING -> "RECONNECTING"
+                ws.state == WebSocketFeedState.AUTH_FAILED || errUpper.contains("AUTHENTICATION_FAILED") -> "AUTH FAILED"
+                isAuthorizedMode && !cfg.hasValidRestEndpoint && !cfg.hasValidWebSocketEndpoint -> "NOT CONFIGURED"
                 isRateLimitedNow() -> "Rate-Limited (Cooldown)"
-                total == 0 -> "Idle (Awaiting First Sync)"
+                total == 0 -> "Idle (Awaiting Sync)"
                 failed < total -> "Connected (${total - failed}/$total OK)"
-                else -> "DISCONNECTED"
+                else -> "OFFLINE"
             },
-            lastError = lastErrorRef.get(),
+            lastError = ws.lastError ?: lastErrorRef.get(),
             lastDiagnosticIst = lastDiagnosticIstRef.get(),
-            proxyReachable = proxyReachableRef.get(),
-            websocketAvailable = false,
-            transportModeLabel = "NOT AVAILABLE — REST Polling Only"
+            providerReachable = providerReachableRef.get(),
+            websocketAvailable = ws.state == WebSocketFeedState.LIVE_CONNECTED,
+            webSocketState = ws.state.name,
+            transportModeLabel = transportLabel,
+            ticksReceivedCount = ws.ticksReceivedCount,
+            duplicateTicksBlockedCount = ws.duplicateTicksBlockedCount,
+            staleTicksBlockedCount = ws.staleTicksBlockedCount,
+            missingTickAlertsCount = ws.missingTickAlertsCount,
+            lastTickIst = ws.lastTickIst
         )
     }
 
-    private fun fetchFromGrowwProxy(
+    private fun fetchFromAuthorizedProviderRest(
+        cfg: IndependentProviderConfig,
         instrument: Instrument,
         timeframe: Timeframe,
         nowIst: String
-    ): MarketQuote {
+    ): MarketQuote? {
         val start = System.currentTimeMillis()
         totalRequests.incrementAndGet()
-        val sym = if (instrument.isIndex) GrowwInstrumentMaster.toGrowwUnderlying(instrument.symbol) else instrument.symbol
-        val ex = GrowwInstrumentMaster.toGrowwExchange(instrument.symbol, instrument.exchange)
-        val seg = if (instrument.segment.supportsFutures || instrument.segment.supportsOptions) {
-            if (instrument.isIndex) "CASH" else "FNO"
-        } else "CASH"
-        val url = "$licensedProxyBaseUrl/api/v1/quote?symbol=${URLEncoder.encode(sym, "UTF-8")}&exchange=${ex.name}&segment=$seg"
+        val sym = if (instrument.isIndex) ExchangeInstrumentMaster.toExchangeUnderlying(instrument.symbol) else instrument.symbol
+        val ex = ExchangeInstrumentMaster.toExchange(instrument.symbol, instrument.exchange)
+        val url = "${cfg.restBaseUrl}/api/v1/quote?symbol=${URLEncoder.encode(sym, "UTF-8")}&exchange=${ex.name}&interval=${timeframe.apiInterval}"
         return try {
-            val req = Request.Builder().url(url).applyLicensedHeaders().get().build()
+            val req = Request.Builder().url(url).applyProviderAuthHeaders(cfg).get().build()
             httpClient.newCall(req).execute().use { resp ->
                 lastLatencyMs.set(System.currentTimeMillis() - start)
                 resp.header("X-RateLimit-Remaining")?.let { rateLimitRemainingRef.set(it) }
@@ -1064,26 +1251,20 @@ class HybridIndianMarketDataProvider(
                 when {
                     resp.code == 401 || resp.code == 403 -> {
                         failedRequests.incrementAndGet()
-                        val msg = extractJsonMessage(body) ?: "Groww Token Rejected (HTTP ${resp.code})"
+                        val msg = extractJsonMessage(body) ?: "Provider Token Rejected (HTTP ${resp.code})"
                         lastErrorRef.set("AUTHENTICATION_FAILED (HTTP ${resp.code}): $msg")
-                        return unavailableQuote(instrument, nowIst, "AUTHENTICATION FAILED: $msg")
-                    }
-                    resp.code == 402 -> {
-                        failedRequests.incrementAndGet()
-                        val msg = extractJsonMessage(body) ?: "Groww Paid Trading API Subscription Required"
-                        lastErrorRef.set("SUBSCRIPTION_REQUIRED (HTTP 402): $msg")
-                        return unavailableQuote(instrument, nowIst, "SUBSCRIPTION REQUIRED: $msg")
+                        null
                     }
                     resp.code == 429 -> {
                         failedRequests.incrementAndGet()
                         rateLimitCooldownUntilMs.set(System.currentTimeMillis() + 30_000L)
-                        lastErrorRef.set("Groww Proxy HTTP 429 Rate Limited")
-                        return unavailableQuote(instrument, nowIst, "Rate Limited (HTTP 429)")
+                        lastErrorRef.set("${cfg.provider.displayName} HTTP 429 Rate Limited")
+                        null
                     }
-                    !resp.isSuccessful -> {
+                    !resp.isSuccessful || body.isBlank() -> {
                         failedRequests.incrementAndGet()
-                        lastErrorRef.set("Groww Proxy HTTP ${resp.code}")
-                        return unavailableQuote(instrument, nowIst, "Groww Proxy HTTP ${resp.code}")
+                        lastErrorRef.set("${cfg.provider.displayName} HTTP ${resp.code}")
+                        null
                     }
                     else -> {
                         val json = JSONObject(body)
@@ -1093,7 +1274,8 @@ class HybridIndianMarketDataProvider(
                             ((ltp - prevClose) / prevClose) * 100.0
                         } else null
                         val ts = json.optLong("timestampEpochSec", System.currentTimeMillis() / 1000L)
-                        val candles = fetchGrowwHistoricalCandles(sym, ex.name, seg, timeframe)
+                        val candles = fetchAuthorizedHistoricalCandles(cfg, sym, ex.name, timeframe)
+                        providerReachableRef.set(true)
                         lastUpdatedIstRef.set(nowIst)
                         lastErrorRef.set(null)
                         MarketQuote(
@@ -1109,7 +1291,7 @@ class HybridIndianMarketDataProvider(
                             exchangeTimestampIst = IndianMarketClock.formatIstShort(ts * 1000L),
                             fetchedAtIst = nowIst,
                             freshness = if (ltp != null) DataFreshness.REAL_TIME else DataFreshness.UNAVAILABLE,
-                            sourceLabel = "Groww Official Trading API v1 (${ex.name})",
+                            sourceLabel = "${cfg.provider.displayName} (${ex.name})",
                             candles = candles
                         )
                     }
@@ -1117,15 +1299,15 @@ class HybridIndianMarketDataProvider(
             }
         } catch (e: Exception) {
             failedRequests.incrementAndGet()
-            lastErrorRef.set("Groww Proxy error: ${e.message}")
-            unavailableQuote(instrument, nowIst, e.localizedMessage ?: "Groww Proxy unreachable")
+            lastErrorRef.set("${cfg.provider.displayName} error: ${e.message}")
+            null
         }
     }
 
-    private fun fetchGrowwHistoricalCandles(
+    private fun fetchAuthorizedHistoricalCandles(
+        cfg: IndependentProviderConfig,
         symbol: String,
         exchange: String,
-        segment: String,
         timeframe: Timeframe
     ): List<OhlcCandle> {
         val nowMs = System.currentTimeMillis()
@@ -1142,13 +1324,13 @@ class HybridIndianMarketDataProvider(
             Timeframe.H1, Timeframe.H4 -> 60
             Timeframe.DAILY, Timeframe.WEEKLY -> 1440
         }
-        val url = "$licensedProxyBaseUrl/api/v1/historical/candles?symbol=${URLEncoder.encode(symbol, "UTF-8")}" +
-            "&exchange=$exchange&segment=$segment" +
+        val url = "${cfg.restBaseUrl}/api/v1/historical/candles?symbol=${URLEncoder.encode(symbol, "UTF-8")}" +
+            "&exchange=$exchange" +
             "&start_time=${URLEncoder.encode(fmt.format(startMs), "UTF-8")}" +
             "&end_time=${URLEncoder.encode(fmt.format(nowMs), "UTF-8")}" +
             "&interval_in_minutes=$intervalMinutes"
         return runCatching {
-            val req = Request.Builder().url(url).applyLicensedHeaders().get().build()
+            val req = Request.Builder().url(url).applyProviderAuthHeaders(cfg).get().build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
                 val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("candles") ?: return@use emptyList()
@@ -1174,64 +1356,8 @@ class HybridIndianMarketDataProvider(
         }.getOrDefault(emptyList())
     }
 
-    private fun fetchFromLicensedProxy(
-        instrument: Instrument,
-        timeframe: Timeframe,
-        nowIst: String
-    ): MarketQuote? {
-        val start = System.currentTimeMillis()
-        totalRequests.incrementAndGet()
-        val url = "$licensedProxyBaseUrl/api/v1/quote?symbol=${instrument.symbol}&exchange=${instrument.exchange.name}&interval=${timeframe.apiInterval}"
-        return try {
-            val req = Request.Builder().url(url).applyLicensedHeaders().get().build()
-            httpClient.newCall(req).execute().use { resp ->
-                lastLatencyMs.set(System.currentTimeMillis() - start)
-                resp.header("X-RateLimit-Remaining")?.let { rateLimitRemainingRef.set(it) }
-                if (resp.code == 429) {
-                    failedRequests.incrementAndGet()
-                    rateLimitCooldownUntilMs.set(System.currentTimeMillis() + 30_000L)
-                    lastErrorRef.set("Proxy HTTP 429 Rate Limited")
-                    return null
-                }
-                if (!resp.isSuccessful) {
-                    failedRequests.incrementAndGet()
-                    lastErrorRef.set("Proxy HTTP ${resp.code}")
-                    return null
-                }
-                val body = resp.body?.string() ?: return null
-                val json = JSONObject(body)
-                val ltp = json.optDouble("ltp", Double.NaN).takeIf { !it.isNaN() }
-                val prevClose = json.optDouble("previousClose", Double.NaN).takeIf { !it.isNaN() }
-                val chgPct = if (ltp != null && prevClose != null && prevClose > 0) {
-                    ((ltp - prevClose) / prevClose) * 100.0
-                } else null
-                val ts = json.optLong("timestampEpochSec", System.currentTimeMillis() / 1000L)
-                lastUpdatedIstRef.set(nowIst)
-                MarketQuote(
-                    instrument = instrument,
-                    lastPrice = ltp,
-                    open = json.optDouble("open", Double.NaN).takeIf { !it.isNaN() },
-                    high = json.optDouble("high", Double.NaN).takeIf { !it.isNaN() },
-                    low = json.optDouble("low", Double.NaN).takeIf { !it.isNaN() },
-                    previousClose = prevClose,
-                    volume = json.optLong("volume", 0L),
-                    changePercent = chgPct?.let { (it * 100.0).roundToInt() / 100.0 },
-                    exchangeTimestampEpochSec = ts,
-                    exchangeTimestampIst = IndianMarketClock.formatIstShort(ts * 1000L),
-                    fetchedAtIst = nowIst,
-                    freshness = DataFreshness.REAL_TIME,
-                    sourceLabel = "Licensed Backend Proxy (${instrument.exchange.name})"
-                )
-            }
-        } catch (e: Exception) {
-            failedRequests.incrementAndGet()
-            lastErrorRef.set("Proxy error: ${e.message}")
-            null
-        }
-    }
-
     private fun getCachedPublicQuote(symbol: String): MarketQuote? {
-        if (providerMode != "PUBLIC_DELAYED_FEED") return null
+        if (configRef.get().provider.supportsLiveWebSocket) return null
         val entry = recentPublicQuotes[symbol] ?: return null
         return if (System.currentTimeMillis() - entry.first <= PUBLIC_QUOTE_CACHE_TTL_MS) {
             entry.second
@@ -1291,6 +1417,7 @@ class HybridIndianMarketDataProvider(
                     if (parsed.lastPrice != null) {
                         recentPublicQuotes[instrument.symbol] = System.currentTimeMillis() to parsed
                         lastUpdatedIstRef.set(nowIst)
+                        providerReachableRef.set(true)
                         if (lastErrorRef.get()?.contains("429") != true) {
                             lastErrorRef.set(null)
                         }
@@ -1425,6 +1552,7 @@ class HybridIndianMarketDataProvider(
     }
 
     private fun unavailableQuote(instrument: Instrument, nowIst: String, error: String): MarketQuote {
+        val provider = configRef.get().provider
         return MarketQuote(
             instrument = instrument,
             lastPrice = null,
@@ -1438,11 +1566,7 @@ class HybridIndianMarketDataProvider(
             exchangeTimestampIst = "Unavailable",
             fetchedAtIst = nowIst,
             freshness = DataFreshness.UNAVAILABLE,
-            sourceLabel = if (providerMode == "GROWW_API_PROXY") {
-                "Groww Trading API ($error)"
-            } else {
-                "Market Feed Unavailable ($error)"
-            },
+            sourceLabel = "${provider.displayName} ($error)",
             candles = emptyList(),
             errorMessage = error
         )

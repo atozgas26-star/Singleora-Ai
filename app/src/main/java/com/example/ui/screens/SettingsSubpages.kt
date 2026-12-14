@@ -42,11 +42,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.firebase.AppCheckTokenStatus
 import com.example.domain.model.CapitalProtectionConfig
-import com.example.domain.model.GrowwSubscriptionStage
+import com.example.domain.model.IndependentMarketProvider
 import com.example.domain.model.RbacTier
 import com.example.domain.validation.InstitutionalFeedBadgeKind
 import com.example.domain.validation.SettingsSecurityValidators
@@ -94,8 +95,8 @@ fun SettingsSubpageContainer(
         ) {
             when (section) {
                 SettingsSectionId.ACCOUNT_OWNER -> item { AccountOwnerSubpage(viewModel, onOpenAdminPanel, onSignOut) }
-                SettingsSectionId.MARKET_DATA_GROWW -> item { MarketDataGrowwSubpage(viewModel, onOpenAdminPanel) }
-                SettingsSectionId.BACKEND_PROXY -> item { BackendProxySubpage(viewModel) }
+                SettingsSectionId.MARKET_DATA_PROVIDER -> item { MarketDataProviderSubpage(viewModel, onOpenAdminPanel) }
+                SettingsSectionId.API_CREDENTIALS -> item { ApiCredentialsSubpage(viewModel) }
                 SettingsSectionId.AI_PREFERENCES -> item { AiPreferencesSubpage(viewModel, onBack) }
                 SettingsSectionId.RISK_MANAGEMENT -> item { RiskManagementSubpage(viewModel, onBack) }
                 SettingsSectionId.TRADING_INSTRUMENTS -> item { TradingInstrumentsSubpage(viewModel, onBack) }
@@ -122,7 +123,7 @@ private fun OwnerOnlyLockBanner(rbacTier: RbacTier) {
             Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Lock, contentDescription = null, tint = ext.sell)
                 Text(
-                    text = "Owner Access Required: Non-Owner accounts cannot edit market provider, Groww subscription, or Backend HTTPS Proxy settings.",
+                    text = "Owner Access Required: Non-Owner accounts cannot edit market data provider selection or API credentials.",
                     style = MaterialTheme.typography.bodySmall,
                     color = ext.sell
                 )
@@ -195,13 +196,13 @@ private fun AccountOwnerSubpage(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MarketDataGrowwSubpage(
+private fun MarketDataProviderSubpage(
     viewModel: SignaloraViewModel,
     onOpenAdminPanel: () -> Unit
 ) {
     val prefs by viewModel.localPreferences.collectAsStateWithLifecycle()
-    val systemConfig by viewModel.systemConfig.collectAsStateWithLifecycle()
     val feedState by viewModel.feedConnectionState.collectAsStateWithLifecycle()
+    val isLiveRunning by viewModel.isLiveServiceRunning.collectAsStateWithLifecycle()
     val rbacTier by viewModel.rbacTier.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
     val canEdit = rbacTier.canManageAdminsAndSystemConfig
@@ -209,92 +210,89 @@ private fun MarketDataGrowwSubpage(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OwnerOnlyLockBanner(rbacTier)
         InstitutionalSectionCard(
-            title = "MARKET DATA PROVIDER & GROWW API",
+            title = "INDEPENDENT LIVE MARKET DATA PROVIDER",
+            subtitle = "Authorized NSE/BSE WebSocket & REST market feed — zero fabricated ticks",
             badge = { InstitutionalStatusBadge(feedStatus = feedState.connectionStatus) }
         ) {
-            val activeProvider = SignaloraViewModel.resolveEffectiveProviderMode(
-                configProviderMode = systemConfig.providerMode,
-                configProxyUrl = systemConfig.providerBaseUrl,
-                selectedMarketProvider = prefs.selectedMarketProvider
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(
-                    "GROWW_API_PROXY" to "Groww API",
-                    "LICENSED_PROXY" to "Licensed Proxy",
-                    "PUBLIC_DELAYED_FEED" to "Public Delayed"
-                ).forEach { (key, label) ->
+            val activeProvider = SignaloraViewModel.resolveEffectiveProviderMode(prefs.selectedMarketProvider)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                IndependentMarketProvider.entries.forEach { provider ->
                     FilterChip(
-                        selected = activeProvider == key,
+                        selected = activeProvider == provider.id,
                         enabled = canEdit,
-                        onClick = { viewModel.setSelectedMarketProvider(key) },
-                        label = { Text(label) }
+                        onClick = { viewModel.setSelectedMarketProvider(provider.id) },
+                        label = { Text(provider.displayName.substringBefore(" (")) }
                     )
                 }
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Groww Paid Subscription (Stage B)", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        if (prefs.growwPaidSubscriptionActive) "Stage B active (requires valid backend token)"
-                        else GrowwSubscriptionStage.FREE_TRIAL_STAGE_A.label,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = prefs.growwPaidSubscriptionActive,
-                    enabled = canEdit,
-                    onCheckedChange = { viewModel.setGrowwSubscriptionActive(it) }
-                )
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Enable Live Market Feed", fontWeight = FontWeight.SemiBold)
-                    Text("Blocked until HTTPS proxy & Groww/Licensed provider are verified.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(
-                    checked = prefs.growwLiveFeedEnabled,
-                    enabled = canEdit,
-                    onCheckedChange = { viewModel.setGrowwLiveFeedEnabled(it) }
-                )
-            }
+            Text("Status: ${feedState.connectionStatus.label} • Service: ${if (isLiveRunning) "RUNNING" else "STOPPED"}", style = SignaloraMonoSmall)
+            Text("Last Tick IST: ${feedState.lastReceivedTickIst} • Latency: ${feedState.lastLatencyMs} ms", style = SignaloraMonoSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
-                    onClick = { viewModel.testGrowwApiConnection() },
+                    onClick = { viewModel.startLiveFeed(isAutoStartup = false) },
+                    enabled = rbacTier.canOperateDiagnostics,
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.buy, contentColor = PureWhite),
+                    modifier = Modifier.weight(1f).testTag("settings_start_live_button")
+                ) { Text("Start Live") }
+                OutlinedButton(
+                    onClick = { viewModel.stopLiveFeed() },
+                    enabled = rbacTier.canOperateDiagnostics,
+                    modifier = Modifier.weight(1f).testTag("settings_stop_live_button")
+                ) { Text("Stop Live", color = ext.sell) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { viewModel.reconnectMarketFeed() },
+                    enabled = rbacTier.canOperateDiagnostics,
+                    modifier = Modifier.weight(1f).testTag("settings_reconnect_feed_button")
+                ) { Text("Reconnect") }
+                Button(
+                    onClick = { viewModel.testProviderConnection() },
                     enabled = rbacTier.canOperateDiagnostics,
                     colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
                     modifier = Modifier.weight(1f)
-                ) { Text("Connection Test") }
-                OutlinedButton(onClick = onOpenAdminPanel, modifier = Modifier.weight(1f)) {
-                    Text("Owner Diagnostics")
-                }
+                ) { Text("Test Connection") }
+            }
+            OutlinedButton(onClick = onOpenAdminPanel, modifier = Modifier.fillMaxWidth()) {
+                Text("Open Owner Control Centre")
             }
         }
     }
 }
 
 @Composable
-private fun BackendProxySubpage(viewModel: SignaloraViewModel) {
-    val systemConfig by viewModel.systemConfig.collectAsStateWithLifecycle()
+private fun ApiCredentialsSubpage(viewModel: SignaloraViewModel) {
+    val prefs by viewModel.localPreferences.collectAsStateWithLifecycle()
     val maskedCredentials by viewModel.maskedCredentialSummary.collectAsStateWithLifecycle()
     val rbacTier by viewModel.rbacTier.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
     val canManage = rbacTier.canManageAdminsAndSystemConfig
 
-    var urlInput by remember(systemConfig.providerBaseUrl) { mutableStateOf(systemConfig.providerBaseUrl) }
+    var restUrlInput by remember(prefs.providerRestBaseUrl) { mutableStateOf(prefs.providerRestBaseUrl) }
+    var wsUrlInput by remember(prefs.providerWebSocketUrl) { mutableStateOf(prefs.providerWebSocketUrl) }
+    var apiKeyInput by remember(prefs.providerApiKey) { mutableStateOf(prefs.providerApiKey) }
+    var accessTokenInput by remember(prefs.providerAccessToken) { mutableStateOf(prefs.providerAccessToken) }
+    var clientIdInput by remember(prefs.providerClientId) { mutableStateOf(prefs.providerClientId) }
     var showSaveConfirm by remember { mutableStateOf(false) }
-    val check = remember(urlInput) { SettingsSecurityValidators.validateHttpsProxyUrl(urlInput, allowBlankForDisabled = false) }
+
+    val restCheck = remember(restUrlInput) {
+        SettingsSecurityValidators.validateProviderRestUrl(restUrlInput, allowBlank = true)
+    }
+    val wsCheck = remember(wsUrlInput) {
+        SettingsSecurityValidators.validateProviderWebSocketUrl(wsUrlInput, allowBlank = true)
+    }
+    val hasValidEndpoint = (restUrlInput.isNotBlank() && restCheck.isValid) || (wsUrlInput.isNotBlank() && wsCheck.isValid)
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OwnerOnlyLockBanner(rbacTier)
         InstitutionalSectionCard(
-            title = "BACKEND HTTPS PROXY URL",
-            subtitle = "Strict TLS verification — live feeds stay disabled unless valid HTTPS proxy passes",
+            title = "AUTHORIZED PROVIDER CREDENTIALS & ENDPOINTS",
+            subtitle = "TLS encrypted https:// REST and wss:// WebSocket endpoints — stored privately on Owner device",
             badge = {
                 InstitutionalStatusBadge(
                     kind = when {
-                        urlInput.isBlank() -> InstitutionalFeedBadgeKind.NOT_CONFIGURED
-                        check.isValid -> InstitutionalFeedBadgeKind.LIVE
+                        restUrlInput.isBlank() && wsUrlInput.isBlank() -> InstitutionalFeedBadgeKind.NOT_CONFIGURED
+                        restCheck.isValid && wsCheck.isValid && hasValidEndpoint -> InstitutionalFeedBadgeKind.LIVE
                         else -> InstitutionalFeedBadgeKind.ERROR
                     }
                 )
@@ -302,29 +300,75 @@ private fun BackendProxySubpage(viewModel: SignaloraViewModel) {
         ) {
             Text("Credential Policy: $maskedCredentials", style = SignaloraMonoSmall)
             OutlinedTextField(
-                value = urlInput,
-                onValueChange = { urlInput = it },
+                value = restUrlInput,
+                onValueChange = { restUrlInput = it },
                 enabled = canManage,
-                isError = urlInput.isNotBlank() && !check.isValid,
+                isError = restUrlInput.isNotBlank() && !restCheck.isValid,
                 supportingText = {
-                    val err = check.errorMessage
-                    Text(err ?: "Validated HTTPS URL required (e.g. https://proxy.signalora.in)", color = if (err != null) ext.sell else MaterialTheme.colorScheme.onSurfaceVariant)
+                    val err = restCheck.errorMessage
+                    Text(err ?: "Authorized REST base URL (must start with https://)", color = if (err != null) ext.sell else MaterialTheme.colorScheme.onSurfaceVariant)
                 },
-                label = { Text("Backend HTTPS Proxy URL") },
+                label = { Text("Provider REST API URL (https://)") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("settings_proxy_url_input")
+                modifier = Modifier.fillMaxWidth().testTag("settings_rest_url_input")
+            )
+            OutlinedTextField(
+                value = wsUrlInput,
+                onValueChange = { wsUrlInput = it },
+                enabled = canManage,
+                isError = wsUrlInput.isNotBlank() && !wsCheck.isValid,
+                supportingText = {
+                    val err = wsCheck.errorMessage
+                    Text(err ?: "Authorized WebSocket feed URL (must start with wss://)", color = if (err != null) ext.sell else MaterialTheme.colorScheme.onSurfaceVariant)
+                },
+                label = { Text("Provider WebSocket URL (wss://)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("settings_ws_url_input")
+            )
+            OutlinedTextField(
+                value = apiKeyInput,
+                onValueChange = { apiKeyInput = it },
+                enabled = canManage,
+                visualTransformation = PasswordVisualTransformation(),
+                label = { Text("API Key (Optional if Token-only)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("settings_api_key_input")
+            )
+            OutlinedTextField(
+                value = accessTokenInput,
+                onValueChange = { accessTokenInput = it },
+                enabled = canManage,
+                visualTransformation = PasswordVisualTransformation(),
+                label = { Text("Access Token / Bearer Token") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("settings_access_token_input")
+            )
+            OutlinedTextField(
+                value = clientIdInput,
+                onValueChange = { clientIdInput = it },
+                enabled = canManage,
+                label = { Text("Client ID (Optional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("settings_client_id_input")
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = { showSaveConfirm = true },
-                    enabled = canManage && check.isValid,
+                    enabled = canManage && restCheck.isValid && wsCheck.isValid,
                     colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
-                    modifier = Modifier.weight(1f).testTag("settings_save_proxy_button")
-                ) { Text("Save & Test HTTPS") }
+                    modifier = Modifier.weight(1f).testTag("settings_save_credentials_button")
+                ) { Text("Save & Test") }
                 OutlinedButton(
-                    onClick = { urlInput = systemConfig.providerBaseUrl },
+                    onClick = {
+                        viewModel.clearProviderCredentialsAsOwner()
+                        restUrlInput = ""
+                        wsUrlInput = ""
+                        apiKeyInput = ""
+                        accessTokenInput = ""
+                        clientIdInput = ""
+                    },
                     enabled = canManage
-                ) { Text("Cancel") }
+                ) { Text("Clear", color = ext.sell) }
             }
         }
     }
@@ -332,12 +376,18 @@ private fun BackendProxySubpage(viewModel: SignaloraViewModel) {
     if (showSaveConfirm) {
         AlertDialog(
             onDismissRequest = { showSaveConfirm = false },
-            title = { Text("Update Backend HTTPS Proxy URL?") },
-            text = { Text("Apply and verify ${check.normalizedUrl} as the authoritative market proxy endpoint?") },
+            title = { Text("Save Authorized Provider Credentials?") },
+            text = { Text("Store TLS endpoints and masked credentials locally on this Owner device and run a live connection test?") },
             confirmButton = {
                 Button(onClick = {
                     showSaveConfirm = false
-                    viewModel.saveBackendProxyUrlAsOwner(urlInput)
+                    viewModel.saveProviderCredentialsAsOwner(
+                        restBaseUrl = restUrlInput,
+                        webSocketUrl = wsUrlInput,
+                        apiKey = apiKeyInput,
+                        accessToken = accessTokenInput,
+                        clientId = clientIdInput
+                    )
                 }) { Text("Confirm & Test") }
             },
             dismissButton = { TextButton(onClick = { showSaveConfirm = false }) { Text("Cancel") } }
@@ -648,7 +698,7 @@ private fun SecurityPrivacySubpage(viewModel: SignaloraViewModel, onBack: () -> 
 
         InstitutionalSectionCard(
             title = "FIREBASE APP CHECK & TOKEN SEPARATION",
-            subtitle = "Production attestation & strict separation of Auth ID, App Check, and Proxy tokens",
+            subtitle = "Production attestation & strict separation of Auth ID, App Check, and Market Provider tokens",
             badge = {
                 val kind = when (appCheckReport?.tokenStatus) {
                     AppCheckTokenStatus.VALID -> InstitutionalFeedBadgeKind.LIVE
