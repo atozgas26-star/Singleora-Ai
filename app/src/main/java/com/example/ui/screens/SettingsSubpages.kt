@@ -17,7 +17,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,14 +48,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.firebase.AppCheckTokenStatus
 import com.example.domain.model.CapitalProtectionConfig
 import com.example.domain.model.IndependentMarketProvider
 import com.example.domain.model.RbacTier
+import com.example.domain.security.AuthSecurityManager
+import com.example.domain.time.IndianMarketClock
 import com.example.domain.validation.InstitutionalFeedBadgeKind
 import com.example.domain.validation.SettingsSecurityValidators
+import com.example.ui.auth.PasswordPolicyChecklistCard
 import com.example.ui.components.InstitutionalSectionCard
 import com.example.ui.components.InstitutionalStatusBadge
 import com.example.ui.theme.AppThemeMode
@@ -67,7 +76,8 @@ fun SettingsSubpageContainer(
     onBack: () -> Unit,
     onOpenAdminPanel: () -> Unit,
     onOpenConnectionDashboard: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onLogoutAllDevices: () -> Unit = onSignOut
 ) {
     val ext = LocalSignaloraColors.current
     Column(modifier = Modifier.fillMaxSize()) {
@@ -94,7 +104,9 @@ fun SettingsSubpageContainer(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when (section) {
-                SettingsSectionId.ACCOUNT_OWNER -> item { AccountOwnerSubpage(viewModel, onOpenAdminPanel, onSignOut) }
+                SettingsSectionId.ACCOUNT_OWNER -> item {
+                    AccountOwnerSubpage(viewModel, onOpenAdminPanel, onSignOut, onLogoutAllDevices)
+                }
                 SettingsSectionId.MARKET_DATA_PROVIDER -> item { MarketDataProviderSubpage(viewModel, onOpenAdminPanel) }
                 SettingsSectionId.API_CREDENTIALS -> item { ApiCredentialsSubpage(viewModel) }
                 SettingsSectionId.AI_PREFERENCES -> item { AiPreferencesSubpage(viewModel, onBack) }
@@ -103,7 +115,9 @@ fun SettingsSubpageContainer(
                 SettingsSectionId.NOTIFICATIONS_ALERTS -> item { NotificationsAlertsSubpage(viewModel, onBack) }
                 SettingsSectionId.APPEARANCE -> item { AppearanceSubpage(viewModel) }
                 SettingsSectionId.LANGUAGE -> item { LanguageSubpage(viewModel, onBack) }
-                SettingsSectionId.SECURITY_PRIVACY -> item { SecurityPrivacySubpage(viewModel, onBack) }
+                SettingsSectionId.SECURITY_PRIVACY -> item {
+                    SecurityPrivacySubpage(viewModel, onBack, onLogoutAllDevices)
+                }
                 SettingsSectionId.SYSTEM_HEALTH_LOGS -> item { SystemHealthLogsSubpage(viewModel, onOpenConnectionDashboard) }
                 SettingsSectionId.ABOUT_SIGNALORA -> item { AboutSignaloraSubpage(viewModel) }
             }
@@ -132,65 +146,311 @@ private fun OwnerOnlyLockBanner(rbacTier: RbacTier) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccountOwnerSubpage(
     viewModel: SignaloraViewModel,
     onOpenAdminPanel: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onLogoutAllDevices: () -> Unit
 ) {
     val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val rbacTier by viewModel.rbacTier.collectAsStateWithLifecycle()
+    val authUser by viewModel.authSessionUser.collectAsStateWithLifecycle()
+    val localPrefs by viewModel.localPreferences.collectAsStateWithLifecycle()
+    val isUpdatingPassword by viewModel.isUpdatingPassword.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
     val profile = (profileState as? UiState.Success)?.data
     var displayName by remember(profile?.displayName) { mutableStateOf(profile?.displayName ?: "") }
     var nameError by remember { mutableStateOf<String?>(null) }
 
-    InstitutionalSectionCard(
-        title = "ACCOUNT & OWNER ACCESS",
-        badge = {
-            InstitutionalStatusBadge(
-                kind = if (rbacTier == RbacTier.OWNER) InstitutionalFeedBadgeKind.LIVE else InstitutionalFeedBadgeKind.INFO,
-                customLabel = rbacTier.name
-            )
-        }
-    ) {
-        Text("Email: ${profile?.email ?: "Authenticated Google Account"}", style = MaterialTheme.typography.bodySmall)
-        Text("UID: ${profile?.userId?.let { SettingsSecurityValidators.maskSecretForDisplay(it, "UID") } ?: "Active"}", style = SignaloraMonoSmall)
-        Text("RBAC Tier: ${rbacTier.label}", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue)
+    // Password change / linking state (cleared immediately after success; never persisted locally)
+    var currentPassword by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmNewPassword by remember { mutableStateOf("") }
+    var showCurrentPwd by remember { mutableStateOf(false) }
+    var showNewPwd by remember { mutableStateOf(false) }
+    var showLogoutAllConfirm by remember { mutableStateOf(false) }
 
-        OutlinedTextField(
-            value = displayName,
-            onValueChange = {
-                displayName = it
-                nameError = if (it.trim().length in 2..60) null else "Name must be 2-60 characters."
-            },
-            isError = nameError != null,
-            supportingText = nameError?.let { msg -> { Text(msg, color = ext.sell) } },
-            label = { Text("Display Name") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(
-                onClick = { viewModel.updateUserDisplayName(displayName) },
-                enabled = nameError == null && displayName.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
-                modifier = Modifier.weight(1f)
-            ) { Text("Save Name") }
-            OutlinedButton(onClick = { displayName = profile?.displayName ?: "" }) { Text("Cancel") }
-        }
-        if (rbacTier.canViewControlCentre) {
-            Button(
-                onClick = onOpenAdminPanel,
-                colors = ButtonDefaults.buttonColors(containerColor = ext.electricBlue, contentColor = PureWhite),
+    val hasPasswordProvider = authUser?.hasPasswordProvider == true
+    val activeEmail = authUser?.email?.ifBlank { null } ?: profile?.email.orEmpty()
+    val passwordPolicy = remember(newPassword, activeEmail) {
+        AuthSecurityManager.validatePasswordPolicy(newPassword, activeEmail)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        InstitutionalSectionCard(
+            title = "ACCOUNT & OWNER ACCESS",
+            badge = {
+                InstitutionalStatusBadge(
+                    kind = if (rbacTier == RbacTier.OWNER) InstitutionalFeedBadgeKind.LIVE else InstitutionalFeedBadgeKind.INFO,
+                    customLabel = rbacTier.name
+                )
+            }
+        ) {
+            Text("Email: ${activeEmail.ifBlank { "Authenticated Account" }}", style = MaterialTheme.typography.bodySmall)
+            Text("UID: ${profile?.userId?.let { SettingsSecurityValidators.maskSecretForDisplay(it, "UID") } ?: "Active"}", style = SignaloraMonoSmall)
+            Text("RBAC Tier: ${rbacTier.label}", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue)
+            val providersText = buildList {
+                if (authUser?.hasPasswordProvider == true) add("Email & Password")
+                if (authUser?.hasGoogleProvider == true) add("Google")
+            }.ifEmpty { listOf("Firebase Auth") }.joinToString(" + ")
+            Text("Auth Providers: $providersText", style = SignaloraMonoSmall)
+
+            if (authUser != null && !authUser!!.isEmailVerified) {
+                Surface(
+                    color = ext.warningContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Email verification pending — verify your inbox to unlock full Owner/Admin Firestore rules.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.warning
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { viewModel.sendAccountEmailVerification() }) {
+                                Text("Send Verification Email")
+                            }
+                            TextButton(onClick = { viewModel.refreshAuthSessionIdentity() }) {
+                                Icon(Icons.Default.Refresh, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Refresh")
+                            }
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = displayName,
+                onValueChange = {
+                    displayName = it
+                    nameError = if (it.trim().length in 2..60) null else "Name must be 2-60 characters."
+                },
+                isError = nameError != null,
+                supportingText = nameError?.let { msg -> { Text(msg, color = ext.sell) } },
+                label = { Text("Display Name") },
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Open Owner Control Centre") }
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { viewModel.updateUserDisplayName(displayName) },
+                    enabled = nameError == null && displayName.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
+                    modifier = Modifier.weight(1f)
+                ) { Text("Save Name") }
+                OutlinedButton(onClick = { displayName = profile?.displayName ?: "" }) { Text("Cancel") }
+            }
+            if (rbacTier.canViewControlCentre) {
+                Button(
+                    onClick = onOpenAdminPanel,
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.electricBlue, contentColor = PureWhite),
+                    modifier = Modifier.fillMaxWidth().testTag("account_open_owner_control_centre")
+                ) { Text("Open Owner Control Centre") }
+            }
         }
-        OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
-            Spacer(Modifier.width(6.dp))
-            Text("Sign Out")
+
+        // Password Security Card (Change Password or Link Password to Google Account)
+        InstitutionalSectionCard(
+            title = if (hasPasswordProvider) "CHANGE ACCOUNT PASSWORD" else "ENABLE PASSWORD LOGIN",
+            subtitle = if (hasPasswordProvider) {
+                "Re-authenticates your current password before updating via Firebase Auth"
+            } else {
+                "Attach a strong password to your existing account without resetting data"
+            },
+            badge = {
+                InstitutionalStatusBadge(
+                    kind = if (hasPasswordProvider) InstitutionalFeedBadgeKind.LIVE else InstitutionalFeedBadgeKind.INFO,
+                    customLabel = if (hasPasswordProvider) "PASSWORD ON" else "LINK PASSWORD"
+                )
+            }
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().testTag("account_password_security_card")
+            ) {
+                if (hasPasswordProvider) {
+                    OutlinedTextField(
+                        value = currentPassword,
+                        onValueChange = { currentPassword = it },
+                        label = { Text("Current Password") },
+                        visualTransformation = if (showCurrentPwd) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showCurrentPwd = !showCurrentPwd }) {
+                                Icon(
+                                    imageVector = if (showCurrentPwd) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showCurrentPwd) "Hide current password" else "Show current password"
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("change_password_current_input")
+                    )
+                }
+
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = { newPassword = it },
+                    label = { Text(if (hasPasswordProvider) "New Password" else "Create Account Password") },
+                    visualTransformation = if (showNewPwd) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showNewPwd = !showNewPwd }) {
+                            Icon(
+                                imageVector = if (showNewPwd) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (showNewPwd) "Hide new password" else "Show new password"
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("change_password_new_input")
+                )
+
+                if (newPassword.isNotEmpty()) {
+                    PasswordPolicyChecklistCard(validation = passwordPolicy)
+                }
+
+                OutlinedTextField(
+                    value = confirmNewPassword,
+                    onValueChange = { confirmNewPassword = it },
+                    label = { Text("Confirm Password") },
+                    visualTransformation = if (showNewPwd) VisualTransformation.None else PasswordVisualTransformation(),
+                    isError = confirmNewPassword.isNotEmpty() && confirmNewPassword != newPassword,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("change_password_confirm_input")
+                )
+
+                Button(
+                    onClick = {
+                        if (hasPasswordProvider) {
+                            viewModel.changeAccountPassword(
+                                currentPassword = currentPassword,
+                                newPassword = newPassword,
+                                confirmNewPassword = confirmNewPassword,
+                                onSuccess = {
+                                    currentPassword = ""
+                                    newPassword = ""
+                                    confirmNewPassword = ""
+                                }
+                            )
+                        } else {
+                            viewModel.linkEmailPasswordAccount(
+                                newPassword = newPassword,
+                                confirmNewPassword = confirmNewPassword,
+                                onSuccess = {
+                                    newPassword = ""
+                                    confirmNewPassword = ""
+                                }
+                            )
+                        }
+                    },
+                    enabled = !isUpdatingPassword && passwordPolicy.isValid && confirmNewPassword == newPassword &&
+                        (!hasPasswordProvider || currentPassword.isNotBlank()),
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
+                    modifier = Modifier.fillMaxWidth().testTag("change_password_submit_button")
+                ) {
+                    Icon(Icons.Default.Key, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        when {
+                            isUpdatingPassword -> "Updating Password..."
+                            hasPasswordProvider -> "Update Password Securely"
+                            else -> "Set Account Password"
+                        }
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { viewModel.sendAccountPasswordResetEmail() },
+                    modifier = Modifier.fillMaxWidth().testTag("send_password_reset_link_button")
+                ) {
+                    Text("Send Secure Password Reset Link")
+                }
+            }
         }
+
+        // Session Controls & Logout from All Devices
+        InstitutionalSectionCard(
+            title = "SESSION SECURITY & EXPIRATION",
+            subtitle = "Automatic session expiration, Remember Me & remote device logout"
+        ) {
+            val startedLabel = if (localPrefs.sessionStartedAtEpochMs > 0L) {
+                IndianMarketClock.formatIstShort(localPrefs.sessionStartedAtEpochMs)
+            } else "Active Session"
+            Text("Session Started: $startedLabel • Auto-Expiry: ${localPrefs.sessionExpiryHours}h", style = SignaloraMonoSmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Remember Me on This Device", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "When off, app requires re-login after reopening or 30m inactivity.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = localPrefs.rememberMeEnabled,
+                    onCheckedChange = { viewModel.updateRememberMeSetting(it) },
+                    modifier = Modifier.testTag("account_remember_me_switch")
+                )
+            }
+            Text("Automatic Session Expiration Window", style = MaterialTheme.typography.labelSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(1L to "1 Hour", 8L to "8 Hours", 24L to "24 Hours", 168L to "7 Days").forEach { (hrs, label) ->
+                    FilterChip(
+                        selected = localPrefs.sessionExpiryHours == hrs,
+                        onClick = { viewModel.updateSessionExpiryHours(hrs) },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("session_expiry_chip_${hrs}h")
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = onSignOut,
+                modifier = Modifier.fillMaxWidth().testTag("secure_logout_button")
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Secure Logout (This Device)")
+            }
+            Button(
+                onClick = { showLogoutAllConfirm = true },
+                colors = ButtonDefaults.buttonColors(containerColor = ext.sell, contentColor = PureWhite),
+                modifier = Modifier.fillMaxWidth().testTag("logout_all_devices_button")
+            ) {
+                Icon(Icons.Default.Devices, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Logout from All Devices")
+            }
+        }
+    }
+
+    if (showLogoutAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLogoutAllConfirm = false },
+            title = { Text("Logout from All Devices?") },
+            text = {
+                Text("This immediately revokes all active SIGNALORA AI sessions across every signed-in device and requires fresh authentication.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLogoutAllConfirm = false
+                        onLogoutAllDevices()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.sell, contentColor = PureWhite),
+                    modifier = Modifier.testTag("confirm_logout_all_devices_button")
+                ) { Text("Revoke & Logout All") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutAllConfirm = false }) { Text("Cancel") }
+            }
+        )
     }
 }
 
@@ -661,7 +921,11 @@ private fun LanguageSubpage(viewModel: SignaloraViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-private fun SecurityPrivacySubpage(viewModel: SignaloraViewModel, onBack: () -> Unit) {
+private fun SecurityPrivacySubpage(
+    viewModel: SignaloraViewModel,
+    onBack: () -> Unit,
+    onLogoutAllDevices: () -> Unit = {}
+) {
     val prefs by viewModel.localPreferences.collectAsStateWithLifecycle()
     val masked by viewModel.maskedCredentialSummary.collectAsStateWithLifecycle()
     val appCheckReport by viewModel.appCheckDiagnostic.collectAsStateWithLifecycle()
@@ -670,6 +934,7 @@ private fun SecurityPrivacySubpage(viewModel: SignaloraViewModel, onBack: () -> 
     val ext = LocalSignaloraColors.current
     var confirmSensitive by remember(prefs.requireSessionLockOnSensitiveActions) { mutableStateOf(prefs.requireSessionLockOnSensitiveActions) }
     var maskSecrets by remember(prefs.maskSensitiveValuesInUi) { mutableStateOf(prefs.maskSensitiveValuesInUi) }
+    var showRevokeConfirm by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         InstitutionalSectionCard(
@@ -677,6 +942,7 @@ private fun SecurityPrivacySubpage(viewModel: SignaloraViewModel, onBack: () -> 
             badge = { InstitutionalStatusBadge(kind = InstitutionalFeedBadgeKind.LIVE, customLabel = "ZERO-TRUST") }
         ) {
             Text("API Credentials: $masked", style = SignaloraMonoSmall)
+            Text("Session Auto-Expiry: ${prefs.sessionExpiryHours}h • Remember Me: ${if (prefs.rememberMeEnabled) "ON" else "OFF"}", style = SignaloraMonoSmall)
             Text("Auto Broker Order Execution: PERMANENTLY DISABLED", style = SignaloraMonoSmall, color = ext.buy, fontWeight = FontWeight.Bold)
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Text("Mask Sensitive Tokens & IDs in UI", modifier = Modifier.weight(1f))
@@ -694,6 +960,31 @@ private fun SecurityPrivacySubpage(viewModel: SignaloraViewModel, onBack: () -> 
                 ) { Text("Save Security") }
                 OutlinedButton(onClick = onBack) { Text("Cancel") }
             }
+            OutlinedButton(
+                onClick = { showRevokeConfirm = true },
+                modifier = Modifier.fillMaxWidth().testTag("security_logout_all_devices_button")
+            ) {
+                Icon(Icons.Default.Devices, contentDescription = null, tint = ext.sell)
+                Spacer(Modifier.width(6.dp))
+                Text("Logout from All Devices", color = ext.sell)
+            }
+        }
+        if (showRevokeConfirm) {
+            AlertDialog(
+                onDismissRequest = { showRevokeConfirm = false },
+                title = { Text("Logout from All Devices?") },
+                text = { Text("Revokes all active sessions across all devices and requires signing in again.") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showRevokeConfirm = false
+                            onLogoutAllDevices()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = ext.sell, contentColor = PureWhite)
+                    ) { Text("Logout All") }
+                },
+                dismissButton = { TextButton(onClick = { showRevokeConfirm = false }) { Text("Cancel") } }
+            )
         }
 
         InstitutionalSectionCard(

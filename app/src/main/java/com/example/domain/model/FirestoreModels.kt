@@ -72,6 +72,7 @@ data class UserProfile(
     val sebiRiskAcknowledged: Boolean = false,
     val notificationsEnabled: Boolean = true,
     val preferredTheme: String = "DARK",
+    val sessionRevokedAfterEpochMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {

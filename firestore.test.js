@@ -797,5 +797,53 @@ test("Bootstrapped owner UID A8YGz7ssjVTMdJMzMroGtIeuo153 can create profile, se
   await assertSucceeds(aliceDb.collection("published_signals").doc("nonexistent_sig").get());
 });
 
+test("User can trigger Logout from All Devices via sessionRevokedAfterEpochMs; negative values and cross-user revocations fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+  }).firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice Trader",
+      email: "alice@example.com",
+      role: "FREE_USER",
+      subscriptionTier: "FREE",
+      subscriptionStatus: "INACTIVE",
+      sebiRiskAcknowledged: false,
+      notificationsEnabled: true,
+      preferredTheme: "DARK",
+      createdAt: pastDate(5000),
+      updatedAt: pastDate(5000),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      sessionRevokedAfterEpochMs: Date.now(),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      sessionRevokedAfterEpochMs: -1,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      sessionRevokedAfterEpochMs: Date.now(),
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
 
 

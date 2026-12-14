@@ -72,16 +72,19 @@ class ExampleRobolectricTest {
     fun `welcome and Google auth screen renders Signalora branding and sign-in button`() {
         composeTestRule.setContent {
             SignaloraTheme(themeMode = AppThemeMode.DARK) {
-                AuthScreen(onAuthSuccess = {})
+                AuthScreen(onAuthSuccess = { _, _ -> })
             }
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("SIGNALORA AI").assertIsDisplayed()
         composeTestRule.onNodeWithText("Smart Signals. Smarter Trading.").assertIsDisplayed()
-        composeTestRule.onNodeWithText("100% Free • Deterministic TA + AI Signals")
+        composeTestRule.onNodeWithTag("auth_email_input")
             .performScrollTo()
             .assertIsDisplayed()
-        composeTestRule.onNodeWithText("Capital Protection & Compliance Gate")
+        composeTestRule.onNodeWithTag("auth_password_input")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("auth_login_button")
             .performScrollTo()
             .assertIsDisplayed()
         composeTestRule.onNodeWithTag("google_sign_in_button")

@@ -82,9 +82,13 @@ import com.example.domain.model.TrackingMode
 import com.example.domain.model.TradingSignal
 import com.example.domain.model.TwelvePointOptionExplanation
 import com.example.domain.model.UserProfile
+import com.example.data.firebase.AuthSessionUser
+import com.example.data.firebase.FirebaseAuthGateway
+import com.example.data.firebase.SignaloraAuthGateway
 import com.example.domain.model.UserRole
 import com.example.domain.model.WalkForwardBacktestReport
 import com.example.domain.model.WatchlistDoc
+import com.example.domain.security.AuthSecurityManager
 import com.example.domain.time.IndianMarketClock
 import com.example.domain.validation.ConfigHistoryEntry
 import com.example.domain.validation.SettingsSecurityValidators
@@ -156,7 +160,8 @@ class SignaloraViewModel(
     private val authEmailOverride: String? = null,
     private val authEmailVerifiedOverride: Boolean? = null,
     private val isNetworkOnlineProvider: () -> Boolean = { true },
-    private val networkOnlineFlow: StateFlow<Boolean>? = null
+    private val networkOnlineFlow: StateFlow<Boolean>? = null,
+    private val authGateway: SignaloraAuthGateway = FirebaseAuthGateway()
 ) : ViewModel() {
 
     companion object {
@@ -261,6 +266,12 @@ class SignaloraViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
     private val _authIdentity = MutableStateFlow(readInitialAuthIdentity())
+
+    private val _authSessionUser = MutableStateFlow(runCatching { authGateway.currentSessionUser() }.getOrNull())
+    val authSessionUser: StateFlow<AuthSessionUser?> = _authSessionUser.asStateFlow()
+
+    private val _isUpdatingPassword = MutableStateFlow(false)
+    val isUpdatingPassword: StateFlow<Boolean> = _isUpdatingPassword.asStateFlow()
 
     private fun readInitialAuthIdentity(): Pair<String?, Boolean> {
         if (authEmailOverride != null) {
@@ -2588,6 +2599,177 @@ class SignaloraViewModel(
             runCatching { Firebase.auth.removeAuthStateListener(listener) }
         }
         super.onCleared()
+    }
+
+    fun changeAccountPassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmNewPassword: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (currentPassword.isBlank()) {
+            _feedbackMessage.value = "Enter your current password to verify your identity."
+            return
+        }
+        val email = _authSessionUser.value?.email
+            ?: (userProfileState.value as? UiState.Success)?.data?.email
+            ?: ""
+        val validation = AuthSecurityManager.validatePasswordPolicy(newPassword, email)
+        if (!validation.isValid) {
+            _feedbackMessage.value = validation.primaryError ?: "New password does not meet security requirements."
+            return
+        }
+        if (newPassword == currentPassword) {
+            _feedbackMessage.value = "New password must be different from your current password."
+            return
+        }
+        if (confirmNewPassword != newPassword) {
+            _feedbackMessage.value = "Confirm new password does not match."
+            return
+        }
+        viewModelScope.launch {
+            _isUpdatingPassword.value = true
+            val res = authGateway.changePassword(currentPassword, newPassword)
+            _isUpdatingPassword.value = false
+            res.onSuccess {
+                _authSessionUser.value = runCatching { authGateway.currentSessionUser() }.getOrNull()
+                recordConfigHistory("Security", "Account password updated securely")
+                _feedbackMessage.value = "Password updated securely via Firebase Authentication."
+                onSuccess()
+            }.onFailure { err ->
+                _feedbackMessage.value = err.message ?: "Unable to change password right now."
+            }
+        }
+    }
+
+    fun linkEmailPasswordAccount(
+        newPassword: String,
+        confirmNewPassword: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val email = _authSessionUser.value?.email
+            ?: (userProfileState.value as? UiState.Success)?.data?.email
+            ?: ""
+        val idCheck = AuthSecurityManager.normalizeAndValidateIdentifier(email)
+        if (!idCheck.isValid) {
+            _feedbackMessage.value = "A verified account email is required before setting an account password."
+            return
+        }
+        val validation = AuthSecurityManager.validatePasswordPolicy(newPassword, idCheck.normalizedEmail)
+        if (!validation.isValid) {
+            _feedbackMessage.value = validation.primaryError ?: "Password does not meet security requirements."
+            return
+        }
+        if (confirmNewPassword != newPassword) {
+            _feedbackMessage.value = "Confirm password does not match."
+            return
+        }
+        viewModelScope.launch {
+            _isUpdatingPassword.value = true
+            val res = authGateway.linkEmailPasswordToCurrentUser(idCheck.normalizedEmail, newPassword)
+            _isUpdatingPassword.value = false
+            res.onSuccess {
+                _authSessionUser.value = runCatching { authGateway.currentSessionUser() }.getOrNull()
+                recordConfigHistory("Security", "Email/Password login enabled on existing account")
+                _feedbackMessage.value = "Account password linked securely. You can now sign in with Email & Password or Google."
+                onSuccess()
+            }.onFailure { err ->
+                _feedbackMessage.value = err.message ?: "Unable to set account password right now."
+            }
+        }
+    }
+
+    fun sendAccountPasswordResetEmail() {
+        val email = _authSessionUser.value?.email
+            ?: (userProfileState.value as? UiState.Success)?.data?.email
+            ?: ""
+        val idCheck = AuthSecurityManager.normalizeAndValidateIdentifier(email)
+        if (!idCheck.isValid) {
+            _feedbackMessage.value = "No valid email address found on this account."
+            return
+        }
+        viewModelScope.launch {
+            val res = authGateway.sendPasswordResetEmail(idCheck.normalizedEmail)
+            res.onSuccess {
+                recordConfigHistory("Security", "Password reset email requested")
+                _feedbackMessage.value = "Secure password reset link sent to ${idCheck.normalizedEmail}. Existing passwords are never exposed."
+            }.onFailure { err ->
+                _feedbackMessage.value = err.message ?: "Unable to send password reset email."
+            }
+        }
+    }
+
+    fun sendAccountEmailVerification() {
+        viewModelScope.launch {
+            val res = authGateway.sendEmailVerification()
+            res.onSuccess {
+                _feedbackMessage.value = "Verification email sent. Verify your inbox, then tap Refresh Status."
+            }.onFailure { err ->
+                _feedbackMessage.value = err.message ?: "Unable to send verification email."
+            }
+        }
+    }
+
+    fun refreshAuthSessionIdentity() {
+        viewModelScope.launch {
+            val reloaded = authGateway.reloadCurrentUser().getOrNull()
+            _authSessionUser.value = reloaded ?: runCatching { authGateway.currentSessionUser() }.getOrNull()
+            if (authEmailOverride == null) {
+                val u = runCatching { Firebase.auth.currentUser }.getOrNull()
+                _authIdentity.value = u?.email?.trim()?.ifBlank { null } to (u?.isEmailVerified ?: false)
+            }
+            _feedbackMessage.value = "Account verification status refreshed."
+        }
+    }
+
+    fun updateSessionExpiryHours(hours: Long) {
+        val safeHours = hours.coerceIn(1L, 168L)
+        viewModelScope.launch {
+            prefsRepository.updateSessionExpiryHours(safeHours)
+            recordConfigHistory("Security", "Automatic session expiry set to ${safeHours}h")
+            _feedbackMessage.value = "Automatic session expiration updated to ${safeHours} hour(s)."
+        }
+    }
+
+    fun updateRememberMeSetting(enabled: Boolean) {
+        val email = _authSessionUser.value?.email
+            ?: (userProfileState.value as? UiState.Success)?.data?.email
+            ?: ""
+        viewModelScope.launch {
+            prefsRepository.updateRememberMePreference(enabled, email)
+            recordConfigHistory("Security", "Remember Me ${if (enabled) "enabled" else "disabled"}")
+            _feedbackMessage.value = if (enabled) {
+                "Remember Me enabled — session stays signed in until automatic expiration or logout."
+            } else {
+                "Remember Me disabled — login will be required when you reopen SIGNALORA AI."
+            }
+        }
+    }
+
+    fun prepareForLocalLogout() {
+        marketDataProvider.stopLiveStream()
+        viewModelScope.launch {
+            runCatching { prefsRepository.clearLocalSessionOnLogout(preserveRememberedEmail = true) }
+        }
+    }
+
+    fun logoutAllDevices(onComplete: () -> Unit) {
+        marketDataProvider.stopLiveStream()
+        viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            val revokeRes = repository.revokeAllDeviceSessions(currentUserId, nowMs)
+            runCatching { prefsRepository.clearLocalSessionOnLogout(preserveRememberedEmail = false) }
+            if (revokeRes.isFailure) {
+                Log.w(TAG, "Remote session revocation warning: ${revokeRes.exceptionOrNull()?.message}")
+            }
+            onComplete()
+        }
+    }
+
+    fun touchActiveSession() {
+        viewModelScope.launch {
+            runCatching { prefsRepository.touchSessionActivity(System.currentTimeMillis()) }
+        }
     }
 
     fun deleteAccount(onComplete: () -> Unit) {

@@ -60,7 +60,8 @@ import com.example.ui.viewmodel.UiState
 fun ProfileScreen(
     viewModel: SignaloraViewModel,
     onOpenAdminPanel: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onLogoutAllDevices: () -> Unit = onSignOut
 ) {
     val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val localPrefs by viewModel.localPreferences.collectAsStateWithLifecycle()
@@ -266,16 +267,27 @@ fun ProfileScreen(
             }
 
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = onSignOut, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f).height(48.dp).testTag("sign_out_button")) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Sign Out")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = onSignOut, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f).height(48.dp).testTag("sign_out_button")) {
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Sign Out")
+                        }
+                        OutlinedButton(onClick = { showDeleteConfirm = true }, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f).height(48.dp)) {
+                            Icon(Icons.Default.DeleteForever, contentDescription = null, tint = ext.sell)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Delete Account", color = ext.sell)
+                        }
                     }
-                    OutlinedButton(onClick = { showDeleteConfirm = true }, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f).height(48.dp)) {
-                        Icon(Icons.Default.DeleteForever, contentDescription = null, tint = ext.sell)
+                    OutlinedButton(
+                        onClick = onLogoutAllDevices,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("profile_logout_all_devices_button")
+                    ) {
+                        Icon(Icons.Default.Shield, contentDescription = null, tint = ext.sell)
                         Spacer(Modifier.width(6.dp))
-                        Text("Delete Account", color = ext.sell)
+                        Text("Logout from All Devices", color = ext.sell)
                     }
                 }
             }

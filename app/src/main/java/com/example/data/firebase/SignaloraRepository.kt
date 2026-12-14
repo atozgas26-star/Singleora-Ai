@@ -256,6 +256,35 @@ class SignaloraRepository(
         }
     }
 
+    suspend fun revokeAllDeviceSessions(
+        userId: String,
+        revokedAtEpochMs: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Cannot revoke sessions for another user." }
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "sessionRevokedAfterEpochMs" to revokedAtEpochMs.coerceAtLeast(1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            logAuditInternal(
+                category = "AUTH",
+                action = "LOGOUT_ALL_DEVICES",
+                targetPath = path,
+                details = "All active device sessions revoked at epoch=$revokedAtEpochMs"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteUserAccountRecord(userId: String): Result<Unit> {
         val path = "users/$userId"
         return try {

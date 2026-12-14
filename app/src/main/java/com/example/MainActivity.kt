@@ -90,14 +90,20 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.compose.runtime.produceState
+import com.example.data.firebase.FirebaseAuthGateway
 import com.example.data.firebase.SignaloraAiRepository
 import com.example.data.firebase.SignaloraRepository
 import com.example.data.firebase.configureAppCheck
+import com.example.data.local.LocalAppPreferences
 import com.example.data.local.PreferencesRepository
 import com.example.data.market.HybridIndianMarketDataProvider
+import com.example.domain.security.AuthSecurityManager
+import com.example.domain.security.SessionValidityStatus
 import com.example.notifications.AndroidSignalNotificationDispatcher
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOut
+import com.example.ui.viewmodel.UiState
 import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.AiAssistantAndStudioScreen
 import com.example.ui.screens.CapitalGuardianSettingsScreen
@@ -242,6 +248,11 @@ private fun SignaloraSplashOverlay() {
     }
 }
 
+private object SignaloraProcessSessionState {
+    var hasAuthenticatedInProcess: Boolean = false
+    var explicitlyLoggedOut: Boolean = false
+}
+
 @Composable
 fun SignaloraRootApp() {
     val context = LocalContext.current
@@ -258,9 +269,18 @@ fun SignaloraRootApp() {
         return
     }
 
+    val prefsRepository = remember(context) { PreferencesRepository(context.applicationContext) }
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val rootScope = rememberCoroutineScope()
+
+    val loadedPrefs by produceState<LocalAppPreferences?>(initialValue = null, prefsRepository) {
+        prefsRepository.preferencesFlow.collect { value = it }
+    }
+
     var currentUser by remember {
         mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull())
     }
+    var authNotice by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         val auth = runCatching { Firebase.auth }.getOrNull()
@@ -271,10 +291,59 @@ fun SignaloraRootApp() {
         onDispose { auth?.removeAuthStateListener(listener) }
     }
 
+    val prefsSnapshot = loadedPrefs
+    if (prefsSnapshot == null) {
+        // Hold authentication gate briefly until DataStore session prefs load (prevents flashing protected screens)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CharcoalBg)
+        )
+        return
+    }
+
     val user = currentUser
-    if (user == null) {
+    val startupSessionStatus = if (user != null) {
+        AuthSecurityManager.evaluateSessionValidity(
+            hasAuthenticatedInProcess = SignaloraProcessSessionState.hasAuthenticatedInProcess,
+            rememberMeEnabled = prefsSnapshot.rememberMeEnabled,
+            sessionStartedAtEpochMs = prefsSnapshot.sessionStartedAtEpochMs,
+            sessionLastActiveAtEpochMs = prefsSnapshot.sessionLastActiveAtEpochMs,
+            sessionRevokedAfterEpochMs = 0L,
+            sessionExpiryHours = prefsSnapshot.sessionExpiryHours,
+            nowEpochMs = System.currentTimeMillis()
+        )
+    } else {
+        SessionValidityStatus.VALID
+    }
+
+    LaunchedEffect(user?.uid, startupSessionStatus) {
+        if (user != null && startupSessionStatus != SessionValidityStatus.VALID) {
+            authNotice = startupSessionStatus.noticeMessage
+            SignaloraProcessSessionState.hasAuthenticatedInProcess = false
+            SignaloraProcessSessionState.explicitlyLoggedOut = true
+            signOut(
+                credentialManager = credentialManager,
+                scope = rootScope,
+                preferencesRepository = prefsRepository,
+                preserveRememberedEmail = true
+            )
+        }
+    }
+
+    if (user == null || startupSessionStatus != SessionValidityStatus.VALID) {
         SignaloraTheme(themeMode = AppThemeMode.DARK) {
-            AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+            AuthScreen(
+                initialNotice = authNotice,
+                allowSilentGoogleAutoSignIn = prefsSnapshot.rememberMeEnabled && !SignaloraProcessSessionState.explicitlyLoggedOut,
+                preferencesRepository = prefsRepository,
+                onAuthSuccess = { _, _ ->
+                    SignaloraProcessSessionState.hasAuthenticatedInProcess = true
+                    SignaloraProcessSessionState.explicitlyLoggedOut = false
+                    authNotice = null
+                    currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                }
+            )
         }
     } else {
         val networkOnlineState = remember(context) { MutableStateFlow(isDeviceNetworkOnline(context)) }
@@ -313,14 +382,23 @@ fun SignaloraRootApp() {
                             prefsRepository = PreferencesRepository(app.applicationContext),
                             notificationDispatcher = AndroidSignalNotificationDispatcher(app.applicationContext),
                             isNetworkOnlineProvider = { isDeviceNetworkOnline(app.applicationContext) },
-                            networkOnlineFlow = networkOnlineState.asStateFlow()
+                            networkOnlineFlow = networkOnlineState.asStateFlow(),
+                            authGateway = FirebaseAuthGateway(app.applicationContext)
                         )
                     }
                 }
             )
             val localPrefs by viewModel.localPreferences.collectAsStateWithLifecycle()
             SignaloraTheme(themeMode = localPrefs.themeMode) {
-                SignaloraMainShell(viewModel = viewModel)
+                SignaloraMainShell(
+                    viewModel = viewModel,
+                    preferencesRepository = prefsRepository,
+                    onSessionTerminated = { notice ->
+                        SignaloraProcessSessionState.hasAuthenticatedInProcess = false
+                        SignaloraProcessSessionState.explicitlyLoggedOut = true
+                        authNotice = notice
+                    }
+                )
             }
         }
     }
@@ -382,27 +460,94 @@ fun SignaloraBottomBar(
 }
 
 @Composable
-fun SignaloraMainShell(viewModel: SignaloraViewModel) {
+fun SignaloraMainShell(
+    viewModel: SignaloraViewModel,
+    preferencesRepository: PreferencesRepository? = null,
+    onSessionTerminated: (notice: String?) -> Unit = {}
+) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val snackbarHostState = remember { SnackbarHostState() }
     val feedback by viewModel.feedbackMessage.collectAsStateWithLifecycle()
+    val localPrefs by viewModel.localPreferences.collectAsStateWithLifecycle()
+    val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
+
+    fun performSingleDeviceLogout(notice: String? = "Signed out securely.") {
+        viewModel.prepareForLocalLogout()
+        onSessionTerminated(notice)
+        signOut(
+            credentialManager = credentialManager,
+            scope = scope,
+            preferencesRepository = preferencesRepository,
+            preserveRememberedEmail = true
+        )
+    }
+
+    fun performLogoutAllDevices() {
+        viewModel.logoutAllDevices {
+            onSessionTerminated("Signed out from all devices securely.")
+            signOut(
+                credentialManager = credentialManager,
+                scope = scope,
+                preferencesRepository = preferencesRepository,
+                preserveRememberedEmail = false
+            )
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
     LaunchedEffect(Unit) {
+        viewModel.touchActiveSession()
         AndroidSignalNotificationDispatcher.ensureChannelsCreated(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !AndroidSignalNotificationDispatcher.hasNotificationPermission(context)
         ) {
             runCatching {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    // Reactive cross-device revocation check (Logout from All Devices)
+    val remoteRevokedAfterMs = (profileState as? UiState.Success)?.data?.sessionRevokedAfterEpochMs ?: 0L
+    LaunchedEffect(remoteRevokedAfterMs, localPrefs.sessionStartedAtEpochMs) {
+        val status = AuthSecurityManager.evaluateSessionValidity(
+            hasAuthenticatedInProcess = true,
+            rememberMeEnabled = localPrefs.rememberMeEnabled,
+            sessionStartedAtEpochMs = localPrefs.sessionStartedAtEpochMs,
+            sessionLastActiveAtEpochMs = localPrefs.sessionLastActiveAtEpochMs,
+            sessionRevokedAfterEpochMs = remoteRevokedAfterMs,
+            sessionExpiryHours = localPrefs.sessionExpiryHours,
+            nowEpochMs = System.currentTimeMillis()
+        )
+        if (status != SessionValidityStatus.VALID) {
+            performSingleDeviceLogout(status.noticeMessage)
+        }
+    }
+
+    // Periodic automatic session expiration heartbeat
+    LaunchedEffect(localPrefs.sessionStartedAtEpochMs, localPrefs.sessionExpiryHours, localPrefs.rememberMeEnabled) {
+        while (true) {
+            delay(30_000L)
+            val status = AuthSecurityManager.evaluateSessionValidity(
+                hasAuthenticatedInProcess = true,
+                rememberMeEnabled = localPrefs.rememberMeEnabled,
+                sessionStartedAtEpochMs = localPrefs.sessionStartedAtEpochMs,
+                sessionLastActiveAtEpochMs = localPrefs.sessionLastActiveAtEpochMs,
+                sessionRevokedAfterEpochMs = remoteRevokedAfterMs,
+                sessionExpiryHours = localPrefs.sessionExpiryHours,
+                nowEpochMs = System.currentTimeMillis()
+            )
+            if (status != SessionValidityStatus.VALID) {
+                performSingleDeviceLogout(status.noticeMessage)
+                break
             }
         }
     }
@@ -666,9 +811,8 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                         ProfileScreen(
                             viewModel = viewModel,
                             onOpenAdminPanel = { navController.navigate(SignaloraRoutes.ADMIN_PANEL) },
-                            onSignOut = {
-                                signOut(credentialManager = credentialManager, scope = scope)
-                            }
+                            onSignOut = { performSingleDeviceLogout() },
+                            onLogoutAllDevices = { performLogoutAllDevices() }
                         )
                     }
                     composable(SignaloraRoutes.SETTINGS) {
@@ -681,9 +825,8 @@ fun SignaloraMainShell(viewModel: SignaloraViewModel) {
                             },
                             onOpenAdminPanel = { navController.navigate(SignaloraRoutes.ADMIN_PANEL) },
                             onOpenConnectionDashboard = { navController.navigate(SignaloraRoutes.CONNECTION_DASHBOARD) },
-                            onSignOut = {
-                                signOut(credentialManager = credentialManager, scope = scope)
-                            }
+                            onSignOut = { performSingleDeviceLogout() },
+                            onLogoutAllDevices = { performLogoutAllDevices() }
                         )
                     }
                     composable(SignaloraRoutes.ADMIN_PANEL) {

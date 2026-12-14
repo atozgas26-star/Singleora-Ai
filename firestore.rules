@@ -76,6 +76,7 @@ service cloud.firestore {
         data.sebiRiskAcknowledged is bool &&
         data.notificationsEnabled is bool &&
         data.preferredTheme in ['SYSTEM', 'DARK', 'LIGHT'] &&
+        (!('sessionRevokedAfterEpochMs' in data) || (data.sessionRevokedAfterEpochMs is int && data.sessionRevokedAfterEpochMs >= 0)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -269,7 +270,7 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(userId) && isOwner(userId) &&
         incoming().userId == request.auth.uid &&
         incoming().keys().hasAll(['userId', 'displayName', 'email', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'sessionRevokedAfterEpochMs', 'createdAt', 'updatedAt']) &&
         isValidUserProfile(incoming()) &&
         (
           (isBootstrappedSuperAdmin() && incoming().role in ['FREE_USER', 'SUPER_ADMIN']) ||
@@ -279,16 +280,16 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) &&
         incoming().userId == userId &&
         (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) && (
-          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'displayName', 'email', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'createdAt', 'updatedAt'])) ||
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'displayName', 'email', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'sessionRevokedAfterEpochMs', 'createdAt', 'updatedAt'])) ||
           (isBootstrappedSuperAdmin() && isOwner(userId) &&
             incoming().role == 'SUPER_ADMIN' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'displayName', 'email', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'createdAt', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'displayName', 'email', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'sessionRevokedAfterEpochMs', 'createdAt', 'updatedAt'])) ||
           (isOwner(userId) &&
             (!('role' in existing()) ? incoming().role == 'FREE_USER' : incoming().role == existing().role) &&
             (!('subscriptionTier' in existing()) ? incoming().subscriptionTier == 'FREE' : incoming().subscriptionTier == existing().subscriptionTier) &&
             (!('subscriptionStatus' in existing()) ? incoming().subscriptionStatus == 'INACTIVE' : incoming().subscriptionStatus == existing().subscriptionStatus) &&
             (!('email' in existing()) || existing().email == null || existing().email == '' || incoming().email == existing().email) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'displayName', 'email', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'createdAt', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'displayName', 'email', 'role', 'subscriptionTier', 'subscriptionStatus', 'sebiRiskAcknowledged', 'notificationsEnabled', 'preferredTheme', 'sessionRevokedAfterEpochMs', 'createdAt', 'updatedAt']))
         );
 
       allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isSuperAdmin());

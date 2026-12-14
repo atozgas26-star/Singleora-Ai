@@ -11,6 +11,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.CapitalProtectionConfig
 import com.example.domain.model.IndependentMarketProvider
 import com.example.domain.model.ManualReviewedTradeRecord
+import com.example.domain.security.AuthSecurityManager
+import com.example.domain.security.LockoutState
 import com.example.domain.validation.ConfigHistoryEntry
 import com.example.ui.theme.AppThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -55,7 +57,15 @@ data class LocalAppPreferences(
     val enabledSegments: Set<String> = setOf("EQUITY", "INDEX_OPTIONS", "FUTURES"),
     val requireSessionLockOnSensitiveActions: Boolean = true,
     val maskSensitiveValuesInUi: Boolean = true,
-    val configHistory: List<ConfigHistoryEntry> = emptyList()
+    val configHistory: List<ConfigHistoryEntry> = emptyList(),
+    // Secure session & login lockout metadata (NEVER stores plaintext passwords or tokens)
+    val rememberMeEnabled: Boolean = true,
+    val rememberedEmail: String = "",
+    val sessionStartedAtEpochMs: Long = 0L,
+    val sessionLastActiveAtEpochMs: Long = 0L,
+    val sessionExpiryHours: Long = AuthSecurityManager.DEFAULT_SESSION_EXPIRY_HOURS,
+    val failedLoginAttempts: Int = 0,
+    val lockoutUntilEpochMs: Long = 0L
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -112,6 +122,15 @@ class PreferencesRepository(private val context: Context) {
         val REQUIRE_SENSITIVE_CONFIRM = booleanPreferencesKey("require_sensitive_confirm")
         val MASK_SENSITIVE_VALUES = booleanPreferencesKey("mask_sensitive_values")
         val CONFIG_HISTORY_JSON = stringPreferencesKey("config_history_json")
+
+        // Secure Session & Lockout keys (metadata only — never stores passwords)
+        val AUTH_REMEMBER_ME = booleanPreferencesKey("auth_remember_me_enabled")
+        val AUTH_REMEMBERED_EMAIL = stringPreferencesKey("auth_remembered_email")
+        val AUTH_SESSION_STARTED_AT = longPreferencesKey("auth_session_started_at_ms")
+        val AUTH_SESSION_LAST_ACTIVE_AT = longPreferencesKey("auth_session_last_active_at_ms")
+        val AUTH_SESSION_EXPIRY_HOURS = longPreferencesKey("auth_session_expiry_hours")
+        val AUTH_FAILED_ATTEMPTS = intPreferencesKey("auth_failed_login_attempts")
+        val AUTH_LOCKOUT_UNTIL_MS = longPreferencesKey("auth_lockout_until_epoch_ms")
     }
 
     val preferencesFlow: Flow<LocalAppPreferences> = context.signaloraDataStore.data.map { prefs ->
@@ -177,7 +196,15 @@ class PreferencesRepository(private val context: Context) {
             enabledSegments = segSet,
             requireSessionLockOnSensitiveActions = prefs[Keys.REQUIRE_SENSITIVE_CONFIRM] ?: true,
             maskSensitiveValuesInUi = prefs[Keys.MASK_SENSITIVE_VALUES] ?: true,
-            configHistory = decodeConfigHistory(prefs[Keys.CONFIG_HISTORY_JSON])
+            configHistory = decodeConfigHistory(prefs[Keys.CONFIG_HISTORY_JSON]),
+            rememberMeEnabled = prefs[Keys.AUTH_REMEMBER_ME] ?: true,
+            rememberedEmail = prefs[Keys.AUTH_REMEMBERED_EMAIL].orEmpty().trim(),
+            sessionStartedAtEpochMs = prefs[Keys.AUTH_SESSION_STARTED_AT] ?: 0L,
+            sessionLastActiveAtEpochMs = prefs[Keys.AUTH_SESSION_LAST_ACTIVE_AT] ?: 0L,
+            sessionExpiryHours = (prefs[Keys.AUTH_SESSION_EXPIRY_HOURS] ?: AuthSecurityManager.DEFAULT_SESSION_EXPIRY_HOURS)
+                .coerceIn(1L, 168L),
+            failedLoginAttempts = (prefs[Keys.AUTH_FAILED_ATTEMPTS] ?: 0).coerceAtLeast(0),
+            lockoutUntilEpochMs = (prefs[Keys.AUTH_LOCKOUT_UNTIL_MS] ?: 0L).coerceAtLeast(0L)
         )
     }
 
@@ -307,6 +334,80 @@ class PreferencesRepository(private val context: Context) {
             val current = decodeConfigHistory(prefs[Keys.CONFIG_HISTORY_JSON]).toMutableList()
             current.add(0, entry)
             prefs[Keys.CONFIG_HISTORY_JSON] = encodeConfigHistory(current.take(60))
+        }
+    }
+
+    suspend fun recordSuccessfulLogin(
+        email: String,
+        rememberMe: Boolean,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ) {
+        val cleanedEmail = email.trim().lowercase().take(200)
+        context.signaloraDataStore.edit {
+            it[Keys.AUTH_REMEMBER_ME] = rememberMe
+            it[Keys.AUTH_REMEMBERED_EMAIL] = if (rememberMe) cleanedEmail else ""
+            it[Keys.AUTH_SESSION_STARTED_AT] = nowEpochMs
+            it[Keys.AUTH_SESSION_LAST_ACTIVE_AT] = nowEpochMs
+            it[Keys.AUTH_FAILED_ATTEMPTS] = 0
+            it[Keys.AUTH_LOCKOUT_UNTIL_MS] = 0L
+        }
+    }
+
+    suspend fun recordFailedLoginAttempt(
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): LockoutState {
+        var result = AuthSecurityManager.evaluateLockout(0, 0L, nowEpochMs)
+        context.signaloraDataStore.edit { prefs ->
+            val currentAttempts = (prefs[Keys.AUTH_FAILED_ATTEMPTS] ?: 0).coerceAtLeast(0)
+            val (nextAttempts, lockoutUntil) = AuthSecurityManager.computeNextLockout(currentAttempts, nowEpochMs)
+            prefs[Keys.AUTH_FAILED_ATTEMPTS] = nextAttempts
+            prefs[Keys.AUTH_LOCKOUT_UNTIL_MS] = lockoutUntil
+            result = AuthSecurityManager.evaluateLockout(nextAttempts, lockoutUntil, nowEpochMs)
+        }
+        return result
+    }
+
+    suspend fun clearFailedLoginAttempts() {
+        context.signaloraDataStore.edit {
+            it[Keys.AUTH_FAILED_ATTEMPTS] = 0
+            it[Keys.AUTH_LOCKOUT_UNTIL_MS] = 0L
+        }
+    }
+
+    suspend fun touchSessionActivity(nowEpochMs: Long = System.currentTimeMillis()) {
+        context.signaloraDataStore.edit {
+            if ((it[Keys.AUTH_SESSION_STARTED_AT] ?: 0L) == 0L) {
+                it[Keys.AUTH_SESSION_STARTED_AT] = nowEpochMs
+            }
+            it[Keys.AUTH_SESSION_LAST_ACTIVE_AT] = nowEpochMs
+        }
+    }
+
+    suspend fun updateSessionExpiryHours(hours: Long) {
+        context.signaloraDataStore.edit {
+            it[Keys.AUTH_SESSION_EXPIRY_HOURS] = hours.coerceIn(1L, 168L)
+        }
+    }
+
+    suspend fun updateRememberMePreference(enabled: Boolean, email: String = "") {
+        context.signaloraDataStore.edit {
+            it[Keys.AUTH_REMEMBER_ME] = enabled
+            if (!enabled) {
+                it[Keys.AUTH_REMEMBERED_EMAIL] = ""
+            } else if (email.isNotBlank()) {
+                it[Keys.AUTH_REMEMBERED_EMAIL] = email.trim().lowercase().take(200)
+            }
+        }
+    }
+
+    suspend fun clearLocalSessionOnLogout(preserveRememberedEmail: Boolean = true) {
+        context.signaloraDataStore.edit {
+            it[Keys.AUTH_SESSION_STARTED_AT] = 0L
+            it[Keys.AUTH_SESSION_LAST_ACTIVE_AT] = 0L
+            if (!preserveRememberedEmail) {
+                it[Keys.AUTH_REMEMBER_ME] = false
+                it[Keys.AUTH_REMEMBERED_EMAIL] = ""
+            }
         }
     }
 

@@ -88,7 +88,7 @@ enum class SettingsSectionId(
     val icon: ImageVector,
     val ownerRestricted: Boolean = false
 ) {
-    ACCOUNT_OWNER(1, "Account & Owner Access", "Google identity, RBAC tier & profile settings", "account profile owner role uid rbac sign out", Icons.Default.AdminPanelSettings),
+    ACCOUNT_OWNER(1, "Account & Owner Access", "Password security, session expiry, RBAC tier & logout", "account profile owner password reset change remember me logout devices role uid rbac sign out", Icons.Default.AdminPanelSettings),
     MARKET_DATA_PROVIDER(2, "Live Market Data Provider", "Select NSE/BSE live feed, Start/Stop & Reconnect", "market data provider live feed websocket upstox dhan kite truedata start stop", Icons.Default.Router, ownerRestricted = true),
     API_CREDENTIALS(3, "API Credentials & WebSocket", "Authorized REST/WSS endpoints, API key & connection test", "api credentials key token rest websocket url tls", Icons.Default.Lock, ownerRestricted = true),
     AI_PREFERENCES(4, "AI Signal Preferences", "Confidence filter, horizon & CE/PE/Equity/Futures scope", "ai signal confidence horizon ce pe options", Icons.Default.AutoAwesome),
@@ -108,7 +108,8 @@ fun SettingsHubScreen(
     onBack: () -> Unit,
     onOpenAdminPanel: () -> Unit,
     onOpenConnectionDashboard: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onLogoutAllDevices: () -> Unit = onSignOut
 ) {
     val prefs by viewModel.localPreferences.collectAsStateWithLifecycle()
     val systemConfig by viewModel.systemConfig.collectAsStateWithLifecycle()
@@ -365,7 +366,8 @@ fun SettingsHubScreen(
                     onBack = { activeSection = null },
                     onOpenAdminPanel = onOpenAdminPanel,
                     onOpenConnectionDashboard = onOpenConnectionDashboard,
-                    onSignOut = onSignOut
+                    onSignOut = onSignOut,
+                    onLogoutAllDevices = onLogoutAllDevices
                 )
             }
         }

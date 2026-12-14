@@ -4,5 +4,21 @@
     <string name="signals_only_badge">SIGNALS ONLY • NO AUTO EXECUTION</string>
     <string name="ist_timezone_label">IST (Asia/Kolkata • UTC+05:30)</string>
     <string name="sign_in_google">Sign in with Google</string>
+    <string name="auth_sign_in_title">Sign In</string>
+    <string name="auth_create_account_title">Create Account</string>
+    <string name="auth_email_label">Email / Username</string>
+    <string name="auth_password_label">Password</string>
+    <string name="auth_confirm_password_label">Confirm Password</string>
+    <string name="auth_display_name_label">Full Name (Optional)</string>
+    <string name="auth_remember_me">Remember Me</string>
+    <string name="auth_forgot_password">Forgot Password?</string>
+    <string name="auth_login_cta">Sign In Securely</string>
+    <string name="auth_register_cta">Create Secure Account</string>
+    <string name="auth_show_password">Show password</string>
+    <string name="auth_hide_password">Hide password</string>
+    <string name="auth_reset_password_title">Reset Your Password</string>
+    <string name="auth_reset_password_subtitle">Enter your registered email address. If an account exists, Firebase Authentication will send a secure password reset link. Existing passwords are never revealed.</string>
+    <string name="auth_reset_send_link">Send Reset Link</string>
+    <string name="auth_reset_confirmation">If an account is registered for that email, a secure password reset link has been sent. Check your inbox and spam folder, then sign in with your new password.</string>
     <string name="risk_disclosure_short">Market investments and F&amp;O derivatives involve market risk. Signals are for informational analysis only with zero guaranteed profits and no automatic broker order execution.</string>
 </resources>
