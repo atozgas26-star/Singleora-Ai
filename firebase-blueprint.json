@@ -171,7 +171,7 @@
       "type": "object",
       "properties": {
         "configType": { "type": "string" },
-        "providerMode": { "type": "string", "enum": ["DHAN", "DHAN_HQ_LIVE", "DHAN_SECURE_BACKEND"] },
+        "providerMode": { "type": "string", "enum": ["FREE_MODE", "TRUEDATA_FUTURE", "DHAN", "DHAN_HQ_LIVE", "DHAN_SECURE_BACKEND"] },
         "providerBaseUrl": { "type": "string" },
         "refreshIntervalSec": { "type": "integer" },
         "minConfidenceThreshold": { "type": "integer" },
@@ -283,6 +283,39 @@
     "/error_logs/{logId}": {
       "schema": { "$ref": "#/entities/ErrorLog" },
       "description": "Immutable signal validation and data error logs"
+    },
+    "/users/{userId}/paper_trades/{tradeId}": {
+      "description": "100% simulated paper trades (virtual balance, zero broker execution)"
+    },
+    "/users/{userId}/generated_signals/{signalId}": {
+      "description": "Automatic 5-minute generated signals with 100-point rule confirmation breakdown"
+    },
+    "/users/{userId}/signal_history/{historyId}": {
+      "description": "Permanent deduplicated signal history for CSV export and analytics"
+    },
+    "/users/{userId}/notifications/{notifId}": {
+      "description": "User signal and data-feed alert notifications"
+    },
+    "/users/{userId}/market_snapshots/{snapshotId}": {
+      "description": "User-imported Manual Market Snapshots (MANUAL_INPUT)"
+    },
+    "/users/{userId}/historical_candles/{datasetId}": {
+      "description": "User-imported OHLCV historical candle datasets"
+    },
+    "/users/{userId}/option_chain_snapshots/{chainId}": {
+      "description": "User-imported Option Chain CSV snapshots"
+    },
+    "/users/{userId}/technical_analysis/{analysisId}": {
+      "description": "Deterministic technical indicator snapshots"
+    },
+    "/market_sources/{sourceId}": {
+      "description": "Configured non-secret market data source metadata"
+    },
+    "/provider_settings/{settingId}": {
+      "description": "Owner-only non-secret provider rules and scan settings"
+    },
+    "/system_logs/{logId}": {
+      "description": "Immutable system and diagnostic logs"
     }
   }
 }

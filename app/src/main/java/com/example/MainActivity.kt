@@ -109,14 +109,21 @@ import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.AiAssistantAndStudioScreen
 import com.example.ui.screens.CapitalGuardianSettingsScreen
 import com.example.ui.screens.ConnectionDashboardScreen
+import com.example.ui.screens.FreeDataAndBacktestScreen
 import com.example.ui.screens.HomeDashboardScreen
+import com.example.ui.screens.IndexAndStockFnoHubScreen
+import com.example.ui.screens.LiveChartsWidgetsScreen
+import com.example.ui.screens.MarketOverviewWidgetsScreen
 import com.example.ui.screens.MoreHubScreen
+import com.example.ui.screens.MultiScannerCenterScreen
 import com.example.ui.screens.OrdersScreen
+import com.example.ui.screens.PaperTradingScreen
 import com.example.ui.screens.PortfolioScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ResearchScreen
 import com.example.ui.screens.ScannerAndDerivativesScreen
 import com.example.ui.screens.SettingsHubScreen
+import com.example.ui.screens.SignalHistoryCenterScreen
 import com.example.ui.screens.SignalsAndChartScreen
 import com.example.ui.screens.TradeReviewScreen
 import com.example.ui.screens.WatchlistAndAlertsScreen
@@ -158,6 +165,14 @@ object SignaloraRoutes {
     const val AI_ASSISTANT = "ai_assistant"
     const val VISUAL_STUDIO = "visual_studio"
     const val ADMIN_PANEL = "admin_panel"
+    const val DATA_STATUS = "data_status"
+    const val PAPER_TRADING = "paper_trading"
+    const val SIGNAL_HISTORY_CENTER = "signal_history_center"
+    const val MARKET_OVERVIEW_WIDGETS = "market_overview_widgets"
+    const val LIVE_CHARTS = "live_charts"
+    const val MULTI_SCANNER = "multi_scanner"
+    const val INDEX_FNO_HUB = "index_fno_hub"
+    const val STOCK_FNO_HUB = "stock_fno_hub"
 }
 
 data class MainNavTab(
@@ -706,7 +721,16 @@ fun SignaloraMainShell(
                             onOpenTradeReview = { opp ->
                                 viewModel.openTradeReview(opp)
                                 navigateSingle(SignaloraRoutes.TRADE_REVIEW)
-                            }
+                            },
+                            onNavigateMarketOverview = { navigateSingle(SignaloraRoutes.MARKET_OVERVIEW_WIDGETS) },
+                            onNavigateLiveCharts = { navigateSingle(SignaloraRoutes.LIVE_CHARTS) },
+                            onNavigateMultiScanner = { navigateSingle(SignaloraRoutes.MULTI_SCANNER) },
+                            onNavigateIndexFno = { navigateSingle(SignaloraRoutes.INDEX_FNO_HUB) },
+                            onNavigateStockFno = { navigateSingle(SignaloraRoutes.STOCK_FNO_HUB) },
+                            onNavigatePaperTrading = { navigateSingle(SignaloraRoutes.PAPER_TRADING) },
+                            onNavigateSignalHistoryCenter = { navigateSingle(SignaloraRoutes.SIGNAL_HISTORY_CENTER) },
+                            onNavigateDataStatus = { navigateSingle(SignaloraRoutes.DATA_STATUS) },
+                            onNavigateOwnerControl = { navigateSingle(SignaloraRoutes.ADMIN_PANEL) }
                         )
                     }
                     composable(SignaloraRoutes.WATCHLIST) {
@@ -864,6 +888,103 @@ fun SignaloraMainShell(
                     composable(SignaloraRoutes.ADMIN_PANEL) {
                         AdminPanelScreen(
                             viewModel = viewModel,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(SignaloraRoutes.DATA_STATUS) {
+                        val opMode by viewModel.operatingMode.collectAsStateWithLifecycle()
+                        val dqStatus by viewModel.dataQualityStatus.collectAsStateWithLifecycle()
+                        val dqReason by viewModel.dataQualityReason.collectAsStateWithLifecycle()
+                        val importedCount by viewModel.importedDatasetsCount.collectAsStateWithLifecycle()
+                        val lastBt by viewModel.lastFiveMinuteBacktest.collectAsStateWithLifecycle()
+                        FreeDataAndBacktestScreen(
+                            operatingModeLabel = opMode.label,
+                            dataQualityStatus = dqStatus,
+                            dataQualityReason = dqReason,
+                            importedSymbolsCount = importedCount,
+                            lastBacktestReport = lastBt,
+                            onImportManualSnapshot = { viewModel.importManualMarketSnapshot(it) },
+                            onImportOhlcvCsv = { sym, csv -> viewModel.importOhlcvCsvDataset(sym, csv) },
+                            onImportOptionChainCsv = { sym, spot, csv -> viewModel.importOptionChainCsvDataset(sym, spot, csv) },
+                            onRunFiveMinuteBacktest = { sym, slip, brok -> viewModel.runFiveMinuteHistoricalBacktest(sym, slip, brok) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(SignaloraRoutes.PAPER_TRADING) {
+                        val summary by viewModel.paperPortfolioSummary.collectAsStateWithLifecycle()
+                        val trades by viewModel.paperTrades.collectAsStateWithLifecycle()
+                        PaperTradingScreen(
+                            summary = summary,
+                            trades = trades,
+                            onClosePaperTrade = { id, price -> viewModel.closePaperTradeManually(id, price) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(SignaloraRoutes.SIGNAL_HISTORY_CENTER) {
+                        val history by viewModel.fiveMinuteSignals.collectAsStateWithLifecycle()
+                        SignalHistoryCenterScreen(
+                            historySignals = history,
+                            onSimulatePaperTrade = { viewModel.simulatePaperTradeFromSignal(it) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(SignaloraRoutes.MARKET_OVERVIEW_WIDGETS) {
+                        MarketOverviewWidgetsScreen(
+                            onOpenLiveCharts = { navigateSingle(SignaloraRoutes.LIVE_CHARTS) },
+                            onOpenDataStatus = { navigateSingle(SignaloraRoutes.DATA_STATUS) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(SignaloraRoutes.LIVE_CHARTS) {
+                        LiveChartsWidgetsScreen(
+                            initialSymbol = "NSE:NIFTY",
+                            onOpenDataStatus = { navigateSingle(SignaloraRoutes.DATA_STATUS) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(SignaloraRoutes.MULTI_SCANNER) {
+                        val sigs by viewModel.fiveMinuteSignals.collectAsStateWithLifecycle()
+                        MultiScannerCenterScreen(
+                            signals = sigs,
+                            onRunFiveMinuteScanNow = { viewModel.runFiveMinuteSignalScanNow() },
+                            onSimulatePaperTrade = { viewModel.simulatePaperTradeFromSignal(it) },
+                            onOpenDataStatus = { navigateSingle(SignaloraRoutes.DATA_STATUS) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(SignaloraRoutes.INDEX_FNO_HUB) {
+                        val sigs by viewModel.fiveMinuteSignals.collectAsStateWithLifecycle()
+                        val tf by viewModel.fiveMinuteTimeframe.collectAsStateWithLifecycle()
+                        IndexAndStockFnoHubScreen(
+                            isIndexMode = true,
+                            signals = sigs,
+                            onSelectTimeframe = { viewModel.setFiveMinuteTimeframe(it) },
+                            selectedTimeframe = tf,
+                            onRunFiveMinuteScanNow = { viewModel.runFiveMinuteSignalScanNow() },
+                            onSimulatePaperTrade = { viewModel.simulatePaperTradeFromSignal(it) },
+                            onOpenOptionChain = { sym ->
+                                viewModel.loadDerivatives(sym)
+                                navigateSingle(SignaloraRoutes.DERIVATIVES)
+                            },
+                            onOpenDataStatus = { navigateSingle(SignaloraRoutes.DATA_STATUS) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(SignaloraRoutes.STOCK_FNO_HUB) {
+                        val sigs by viewModel.fiveMinuteSignals.collectAsStateWithLifecycle()
+                        val tf by viewModel.fiveMinuteTimeframe.collectAsStateWithLifecycle()
+                        IndexAndStockFnoHubScreen(
+                            isIndexMode = false,
+                            signals = sigs,
+                            onSelectTimeframe = { viewModel.setFiveMinuteTimeframe(it) },
+                            selectedTimeframe = tf,
+                            onRunFiveMinuteScanNow = { viewModel.runFiveMinuteSignalScanNow() },
+                            onSimulatePaperTrade = { viewModel.simulatePaperTradeFromSignal(it) },
+                            onOpenOptionChain = { sym ->
+                                viewModel.loadDerivatives(sym)
+                                navigateSingle(SignaloraRoutes.DERIVATIVES)
+                            },
+                            onOpenDataStatus = { navigateSingle(SignaloraRoutes.DATA_STATUS) },
                             onBack = { navController.popBackStack() }
                         )
                     }

@@ -145,6 +145,8 @@ object LiveDataValidationEngine {
             staleQuotes == 0 &&
             staleChains == 0
 
+        val isFreeMode = provider == IndependentMarketProvider.FREE_MODE
+        val isTrueDataFuture = provider == IndependentMarketProvider.TRUEDATA_FUTURE
         val status = when {
             !isNetworkOnline -> FeedConnectionStatus.OFFLINE
             !endpointConfigured -> FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED
@@ -169,15 +171,17 @@ object LiveDataValidationEngine {
             else -> FeedConnectionStatus.OFFLINE
         }
 
-        val providerName = if (!endpointConfigured) {
-            "${provider.displayName} — Connection Not Configured"
-        } else {
-            provider.displayName
+        val providerName = when {
+            isFreeMode -> provider.displayName
+            !endpointConfigured -> "${provider.displayName} — Connection Not Configured"
+            else -> provider.displayName
         }
 
+        val hasImportedOptionChain = optionChains.values.any { it.strikes.isNotEmpty() }
         val ocStatus = when {
             !isNetworkOnline -> "OFFLINE (No Internet Connection)"
-            !endpointConfigured -> "CONNECTION NOT CONFIGURED (Owner Setup Required)"
+            isFreeMode -> if (hasImportedOptionChain) "FREE MODE — USER OPTION CHAIN CSV LOADED" else "FREE MODE — IMPORT OPTION CHAIN CSV"
+            !endpointConfigured -> if (isTrueDataFuture) "TRUEDATA ADAPTER STANDBY (Subscription Required)" else "CONNECTION NOT CONFIGURED (Owner Setup Required)"
             status == FeedConnectionStatus.TOKEN_EXPIRED -> "TOKEN EXPIRED (Refresh in Owner Control Centre)"
             status == FeedConnectionStatus.AUTHENTICATION_FAILED -> "AUTH FAILED / DATA API SUBSCRIPTION REQUIRED"
             activeContracts > 0 && staleChains == 0 -> "LIVE DHAN OPTION CHAIN ($activeContracts contracts)"
@@ -188,10 +192,10 @@ object LiveDataValidationEngine {
 
         val hasReceivedMarketData = validQuotes > 0 || activeContracts > 0 || futuresReady > 0 || webSocketMetrics.ticksReceivedCount > 0L
         val exchangeTsIst = latestExchangeTsSec?.let { IndianMarketClock.formatIstShort(it * 1000L) }
-            ?: "No verified exchange timestamp"
+            ?: if (isFreeMode) "Free Mode (No live exchange stream)" else "No verified exchange timestamp"
         val dataTsIst = latestExchangeTsSec?.let { IndianMarketClock.formatIstShort(it * 1000L) }
-            ?: if (hasReceivedMarketData) telemetry.lastUpdatedIst else "No market data received yet"
-        val marketDataIst = if (hasReceivedMarketData) telemetry.lastUpdatedIst else "No market data received yet"
+            ?: if (hasReceivedMarketData) telemetry.lastUpdatedIst else if (isFreeMode) "Free Mode Ready" else "No market data received yet"
+        val marketDataIst = if (hasReceivedMarketData) telemetry.lastUpdatedIst else if (isFreeMode) "Free Mode (Manual/CSV/Widgets)" else "No market data received yet"
 
         val lastDiagIst = diagnosticsState?.lastCheckedIst
             ?.takeIf { it.isNotBlank() && it != "Not checked yet" }
@@ -199,7 +203,8 @@ object LiveDataValidationEngine {
 
         val providerHealthStatus = when {
             !isNetworkOnline -> "OFFLINE (No Internet)"
-            !endpointConfigured -> "CONNECTION NOT CONFIGURED"
+            isFreeMode -> "FREE MODE ACTIVE (No Broker Key Required)"
+            !endpointConfigured -> if (isTrueDataFuture) "TRUEDATA ADAPTER STANDBY" else "CONNECTION NOT CONFIGURED"
             hasTokenExpired -> "TOKEN EXPIRED"
             hasAuthFailure -> "AUTH FAILED / DATA API REQUIRED"
             hasVerifiedLiveUpdate -> "DHAN WSS LIVE (${maxOf(telemetry.lastLatencyMs, webSocketMetrics.lastLatencyMs)} ms)"
@@ -210,7 +215,8 @@ object LiveDataValidationEngine {
         }
 
         val providerAuthStatus = when {
-            !endpointConfigured -> "Credentials / Secure Backend Required"
+            isFreeMode -> "Not Required (Free Mode)"
+            !endpointConfigured -> if (isTrueDataFuture) "TrueData Credentials & API Plan Required" else "Credentials / Secure Backend Required"
             hasTokenExpired -> "TOKEN EXPIRED"
             hasAuthFailure -> "AUTH FAILED"
             diagnosticsState != null && diagnosticsState.authStatus != "Not authenticated" -> diagnosticsState.authStatus
@@ -218,7 +224,8 @@ object LiveDataValidationEngine {
         }
 
         val subscriptionPermissionsLabel = when {
-            !endpointConfigured -> "Dhan Data API Credentials / Secure Backend Required"
+            isFreeMode -> "Free Mode: TradingView Widgets + Manual/CSV/Historical"
+            !endpointConfigured -> if (isTrueDataFuture) "TrueData Market Data API Plan Required" else "Dhan Data API Credentials / Secure Backend Required"
             hasTokenExpired -> "TOKEN EXPIRED — Refresh Access Token"
             hasAuthFailure -> "Verify Active Dhan Data API Subscription"
             diagnosticsState != null && diagnosticsState.subscriptionPermissionStatus != "Dhan Data API subscription not verified" ->
@@ -229,6 +236,7 @@ object LiveDataValidationEngine {
         }
 
         val tokenExpiryStatus = when {
+            isFreeMode -> "Not Required (Free Mode)"
             !endpointConfigured -> "Not configured"
             hasTokenExpired -> "EXPIRED"
             diagnosticsState != null && diagnosticsState.tokenExpirationStatus != "Unknown (Run Test Connection)" ->
@@ -236,25 +244,26 @@ object LiveDataValidationEngine {
             else -> telemetry.tokenValidityStatus
         }
 
-        val dataFreshnessLabel = when (status) {
-            FeedConnectionStatus.LIVE -> if (webSocketMetrics.ticksReceivedCount > 0L) {
+        val dataFreshnessLabel = when {
+            isFreeMode -> "FREE MODE — WIDGETS / MANUAL / CSV"
+            status == FeedConnectionStatus.LIVE -> if (webSocketMetrics.ticksReceivedCount > 0L) {
                 "REAL-TIME VERIFIED (DHAN LIVE ~1s)"
             } else {
                 "REAL-TIME VERIFIED (DHAN SNAPSHOT)"
             }
-            FeedConnectionStatus.CONNECTING -> "CONNECTING TO DHANHQ..."
-            FeedConnectionStatus.RECONNECTING -> "RECONNECTING TO DHANHQ..."
-            FeedConnectionStatus.STALE_OPTION_CHAIN -> "STALE (>${LIVE_STALENESS_THRESHOLD_SEC}s) — SIGNALS BLOCKED"
-            FeedConnectionStatus.DELAYED -> "DELAYED — LIVE SIGNALS BLOCKED"
-            FeedConnectionStatus.MARKET_CLOSED -> "MARKET CLOSED (${marketStatus.label})"
-            FeedConnectionStatus.TOKEN_EXPIRED -> "TOKEN EXPIRED — SIGNALS BLOCKED"
-            FeedConnectionStatus.AUTHENTICATION_FAILED -> "AUTH FAILED — DATA API REQUIRED"
-            FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED -> "CONNECTION NOT CONFIGURED"
-            FeedConnectionStatus.OFFLINE,
-            FeedConnectionStatus.FEED_DISCONNECTED -> "OFFLINE — NO LIVE DATA"
+            status == FeedConnectionStatus.CONNECTING -> "CONNECTING TO REAL-TIME FEED..."
+            status == FeedConnectionStatus.RECONNECTING -> "RECONNECTING TO REAL-TIME FEED..."
+            status == FeedConnectionStatus.STALE_OPTION_CHAIN -> "STALE (>${LIVE_STALENESS_THRESHOLD_SEC}s) — SIGNALS BLOCKED"
+            status == FeedConnectionStatus.DELAYED -> "DELAYED — LIVE SIGNALS BLOCKED"
+            status == FeedConnectionStatus.MARKET_CLOSED -> "MARKET CLOSED (${marketStatus.label})"
+            status == FeedConnectionStatus.TOKEN_EXPIRED -> "TOKEN EXPIRED — SIGNALS BLOCKED"
+            status == FeedConnectionStatus.AUTHENTICATION_FAILED -> "AUTH FAILED — DATA API REQUIRED"
+            status == FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED -> "CONNECTION NOT CONFIGURED"
+            else -> "OFFLINE — NO LIVE DATA"
         }
 
         val lastTickIst = when {
+            isFreeMode -> "Free Mode (TradingView Widgets + Manual/CSV)"
             webSocketMetrics.ticksReceivedCount > 0L -> webSocketMetrics.lastTickIst
             hasVerifiedRealTimeSnapshot -> exchangeTsIst
             else -> "No live updates received yet"
@@ -292,7 +301,7 @@ object LiveDataValidationEngine {
             dataFreshnessLabel = dataFreshnessLabel,
             subscriptionPermissionsLabel = subscriptionPermissionsLabel,
             exchangeTimestampIst = exchangeTsIst,
-            isAuthorizedRealTimeProvider = true,
+            isAuthorizedRealTimeProvider = !isFreeMode,
             isPrimaryFeedConfigured = endpointConfigured,
             tokenExpirationStatus = tokenExpiryStatus,
             restHealthStatus = telemetry.restApiHealth,

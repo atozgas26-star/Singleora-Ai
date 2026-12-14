@@ -78,11 +78,12 @@ class LiveMarketActivationTest {
         assertTrue(ready.hasValidWebSocketEndpoint)
         assertTrue(ready.hasCredentials)
 
-        // Legacy or unknown IDs normalize exclusively to DhanHQ API V2 (never non-Dhan or delayed fallback)
+        // Legacy or unknown IDs normalize cleanly to FREE_MODE default (zero mandatory API keys)
         assertEquals(IndependentMarketProvider.DEFAULT_PRIMARY, IndependentMarketProvider.fromId("UNKNOWN_OLD_ID"))
-        assertEquals(IndependentMarketProvider.DHAN_HQ_LIVE, IndependentMarketProvider.DEFAULT_PRIMARY)
+        assertEquals(IndependentMarketProvider.FREE_MODE, IndependentMarketProvider.DEFAULT_PRIMARY)
         assertEquals(IndependentMarketProvider.DHAN_SECURE_BACKEND, IndependentMarketProvider.fromId("DHAN_SECURE_BACKEND"))
-        assertEquals(2, IndependentMarketProvider.primaryRealTimeProviders.size)
+        assertEquals(IndependentMarketProvider.TRUEDATA_FUTURE, IndependentMarketProvider.fromId("TRUEDATA_FUTURE"))
+        assertEquals(3, IndependentMarketProvider.primaryRealTimeProviders.size)
     }
 
     @Test

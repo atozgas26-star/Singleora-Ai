@@ -201,7 +201,7 @@ service cloud.firestore {
 
     function isValidSystemConfig(data) {
       return data.configType is string && data.configType.size() >= 1 && data.configType.size() <= 40 &&
-        data.providerMode in ['DHAN', 'DHAN_HQ_LIVE', 'DHAN_SECURE_BACKEND'] &&
+        data.providerMode in ['FREE_MODE', 'TRUEDATA_FUTURE', 'DHAN', 'DHAN_HQ_LIVE', 'DHAN_SECURE_BACKEND'] &&
         data.providerBaseUrl is string && data.providerBaseUrl.size() <= 300 &&
         data.refreshIntervalSec is int && data.refreshIntervalSec >= 5 && data.refreshIntervalSec <= 3600 &&
         data.minConfidenceThreshold is int && data.minConfidenceThreshold >= 40 && data.minConfidenceThreshold <= 95 &&
@@ -372,6 +372,100 @@ service cloud.firestore {
           );
         allow delete: if false;
       }
+
+      // Simulated Paper Trading Records (100% virtual, zero broker execution)
+      match /paper_trades/{tradeId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(tradeId) &&
+          incoming().userId == userId &&
+          incoming().isSimulated == true &&
+          incoming().symbol is string && incoming().symbol.size() >= 1 && incoming().symbol.size() <= 40 &&
+          incoming().quantity is int && incoming().quantity >= 1 && incoming().quantity <= 1000000 &&
+          incoming().entryPrice is number && incoming().entryPrice > 0 &&
+          incoming().createdAt is timestamp && incoming().updatedAt is timestamp;
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(tradeId) &&
+          incoming().userId == existing().userId &&
+          incoming().isSimulated == true &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt is timestamp;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(tradeId);
+      }
+
+      // 5-Minute Generated Signals & Permanent Signal History
+      match /generated_signals/{signalId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(signalId) &&
+          incoming().userId == userId &&
+          incoming().symbol is string && incoming().symbol.size() >= 1 && incoming().symbol.size() <= 40 &&
+          incoming().action in ['STRONG_BUY', 'BUY', 'WAIT', 'SELL', 'STRONG_SELL'] &&
+          incoming().dataQualityStatus in ['REAL_TIME_VERIFIED', 'DELAYED', 'MANUAL_INPUT', 'HISTORICAL', 'STALE', 'UNAVAILABLE', 'INVALID'] &&
+          incoming().createdAt is timestamp;
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(signalId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt;
+        allow delete: if isSuperAdmin();
+      }
+
+      match /signal_history/{historyId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(historyId) &&
+          incoming().userId == userId &&
+          incoming().deduplicationKey is string && incoming().deduplicationKey.size() >= 1 && incoming().deduplicationKey.size() <= 160 &&
+          incoming().createdAt is timestamp;
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(historyId) &&
+          incoming().userId == existing().userId &&
+          incoming().deduplicationKey == existing().deduplicationKey &&
+          incoming().createdAt == existing().createdAt;
+        allow delete: if isSuperAdmin();
+      }
+
+      // User Notifications with Quiet-Hours & Dedup Audit
+      match /notifications/{notifId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(notifId) &&
+          incoming().userId == userId &&
+          incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 160 &&
+          incoming().body is string && incoming().body.size() >= 1 && incoming().body.size() <= 500 &&
+          incoming().createdAt is timestamp;
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(notifId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(notifId);
+      }
+
+      // Free-First User Imported Market Snapshots, Historical Candles, Option Chain & Technical Analysis
+      match /market_snapshots/{snapshotId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow create, update: if isOwner(userId) && isValidId(userId) && isValidId(snapshotId) &&
+          incoming().userId == userId &&
+          incoming().symbol is string && incoming().symbol.size() >= 1 && incoming().symbol.size() <= 40 &&
+          incoming().status in ['REAL_TIME_VERIFIED', 'DELAYED', 'MANUAL_INPUT', 'HISTORICAL', 'STALE', 'UNAVAILABLE', 'INVALID'];
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(snapshotId);
+      }
+
+      match /historical_candles/{datasetId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow create, update: if isOwner(userId) && isValidId(userId) && isValidId(datasetId) &&
+          incoming().userId == userId &&
+          incoming().symbol is string && incoming().symbol.size() >= 1 && incoming().symbol.size() <= 40;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(datasetId);
+      }
+
+      match /option_chain_snapshots/{chainId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow create, update: if isOwner(userId) && isValidId(userId) && isValidId(chainId) &&
+          incoming().userId == userId &&
+          incoming().underlyingSymbol is string && incoming().underlyingSymbol.size() >= 1 && incoming().underlyingSymbol.size() <= 40;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(chainId);
+      }
+
+      match /technical_analysis/{analysisId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow create, update: if isOwner(userId) && isValidId(userId) && isValidId(analysisId) &&
+          incoming().userId == userId &&
+          incoming().symbol is string && incoming().symbol.size() >= 1 && incoming().symbol.size() <= 40;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(analysisId);
+      }
     }
 
     // Admin-published curated signals
@@ -448,6 +542,33 @@ service cloud.firestore {
         incoming().keys().hasAll(['actorUid', 'symbol', 'errorCode', 'severity', 'source', 'message', 'timestampIst', 'createdAt']) &&
         incoming().keys().hasOnly(['actorUid', 'symbol', 'errorCode', 'severity', 'source', 'message', 'timestampIst', 'createdAt']) &&
         isValidErrorLog(incoming());
+      allow update, delete: if false;
+    }
+
+    // Market Source Registry (non-secret metadata; Owner/SuperAdmin managed)
+    match /market_sources/{sourceId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidId(sourceId) && isSuperAdmin() &&
+        incoming().providerId in ['FREE_MODE', 'TRUEDATA_FUTURE', 'DHAN', 'DHAN_HQ_LIVE', 'DHAN_SECURE_BACKEND'] &&
+        !('accessToken' in incoming()) && !('apiSecret' in incoming());
+      allow delete: if isSuperAdmin();
+    }
+
+    // Provider Settings (non-secret mode & rule thresholds; Owner/SuperAdmin only, ZERO raw credentials allowed)
+    match /provider_settings/{settingId} {
+      allow get, list: if isSignedIn() && isSuperAdmin();
+      allow create, update: if isSignedIn() && isValidId(settingId) && isSuperAdmin() &&
+        !('accessToken' in incoming()) && !('apiKey' in incoming()) && !('apiSecret' in incoming());
+      allow delete: if false;
+    }
+
+    // Immutable System Logs (Owner/SuperAdmin readable, authenticated append-only)
+    match /system_logs/{logId} {
+      allow get, list: if isSuperAdmin();
+      allow create: if isSignedIn() && isValidId(logId) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().message is string && incoming().message.size() >= 1 && incoming().message.size() <= 1000 &&
+        incoming().createdAt is timestamp;
       allow update, delete: if false;
     }
   }

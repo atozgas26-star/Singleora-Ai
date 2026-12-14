@@ -141,7 +141,16 @@ fun HomeDashboardScreen(
     onNavigatePortfolio: () -> Unit = {},
     onNavigateConnectionDashboard: () -> Unit = {},
     onNavigateCapitalGuardian: () -> Unit = {},
-    onOpenTradeReview: (NextBestTradeOpportunity) -> Unit = {}
+    onOpenTradeReview: (NextBestTradeOpportunity) -> Unit = {},
+    onNavigateMarketOverview: () -> Unit = {},
+    onNavigateLiveCharts: () -> Unit = {},
+    onNavigateMultiScanner: () -> Unit = {},
+    onNavigateIndexFno: () -> Unit = {},
+    onNavigateStockFno: () -> Unit = {},
+    onNavigatePaperTrading: () -> Unit = {},
+    onNavigateSignalHistoryCenter: () -> Unit = {},
+    onNavigateDataStatus: () -> Unit = {},
+    onNavigateOwnerControl: () -> Unit = {}
 ) {
     val istClock by viewModel.istClockText.collectAsStateWithLifecycle()
     val marketStatus by viewModel.marketStatus.collectAsStateWithLifecycle()
@@ -155,6 +164,10 @@ fun HomeDashboardScreen(
     val nextBestTradeOpportunity by viewModel.nextBestTradeOpportunity.collectAsStateWithLifecycle()
     val bestOpportunitySignal by viewModel.bestOpportunitySignal.collectAsStateWithLifecycle()
     val autoExits by viewModel.autoExitAlerts.collectAsStateWithLifecycle()
+    val operatingMode by viewModel.operatingMode.collectAsStateWithLifecycle()
+    val dataQualityStatus by viewModel.dataQualityStatus.collectAsStateWithLifecycle()
+    val fiveMinuteSignals by viewModel.fiveMinuteSignals.collectAsStateWithLifecycle()
+    val lastFiveMinAnalysisIst by viewModel.lastFiveMinuteAnalysisIst.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
 
     LaunchedEffect(scrollToTopTrigger) {
@@ -235,6 +248,128 @@ fun HomeDashboardScreen(
                         feedState = feedState,
                         onOpenFeedHealth = onNavigateConnectionDashboard
                     )
+                }
+            }
+
+            // 2B. Free-First 5-Minute Engine Overview & 12-Module Terminal Navigation Hub
+            item(key = "master_12_module_hub") {
+                val buyCount = fiveMinuteSignals.count {
+                    it.action == com.example.domain.analysis.FiveMinuteSignalAction.BUY ||
+                        it.action == com.example.domain.analysis.FiveMinuteSignalAction.STRONG_BUY
+                }
+                val sellCount = fiveMinuteSignals.count {
+                    it.action == com.example.domain.analysis.FiveMinuteSignalAction.SELL ||
+                        it.action == com.example.domain.analysis.FiveMinuteSignalAction.STRONG_SELL
+                }
+                val waitCount = fiveMinuteSignals.count {
+                    it.action == com.example.domain.analysis.FiveMinuteSignalAction.WAIT
+                }
+                val extColors = LocalSignaloraColors.current
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, RoyalIndigo.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .padding(14.dp)
+                        .testTag("master_terminal_hub_card"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${operatingMode.label} • SIGNALS ONLY",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = ElectricBlue
+                            )
+                            Text(
+                                text = "Data: ${dataQualityStatus.label} • Last 5m Scan: $lastFiveMinAnalysisIst",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.runFiveMinuteSignalScanNow() },
+                            modifier = Modifier.testTag("run_5m_scan_dashboard_btn"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("Run 5m Scan", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(extColors.buyContainer)
+                                .padding(8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("BUY: $buyCount", color = extColors.buy, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(extColors.sellContainer)
+                                .padding(8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("SELL: $sellCount", color = extColors.sell, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(extColors.warningContainer)
+                                .padding(8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("WAIT: $waitCount", color = extColors.warning, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    val modules = listOf(
+                        "Market Overview" to onNavigateMarketOverview,
+                        "Live Charts" to onNavigateLiveCharts,
+                        "AI Scanner (9)" to onNavigateMultiScanner,
+                        "Index F&O" to onNavigateIndexFno,
+                        "Stock F&O" to onNavigateStockFno,
+                        "Option Chain" to onNavigateOptions,
+                        "Paper Trading" to onNavigatePaperTrading,
+                        "Signal History" to onNavigateSignalHistoryCenter,
+                        "Data & CSV" to onNavigateDataStatus,
+                        "Owner Control" to onNavigateOwnerControl
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(modules, key = { it.first }) { (title, action) ->
+                                Surface(
+                                    onClick = action,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = RoyalIndigo.copy(alpha = if (extColors.isDark) 0.24f else 0.12f),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.4f)),
+                                    modifier = Modifier.testTag("hub_btn_${title.lowercase(Locale.US).replace(" ", "_")}")
+                                ) {
+                                    Text(
+                                        text = title,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                                    )
+                                }
+                        }
+                    }
                 }
             }
 

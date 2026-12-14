@@ -129,10 +129,13 @@ class OwnerDataConfiguration(context: Context) {
 
         val providerId = IndependentMarketProvider.fromId(
             prefs.getString(K_PROVIDER, null)
-                ?: if (effectiveBackendRest.isNotBlank() || effectiveBackendWs.isNotBlank()) {
-                    IndependentMarketProvider.DHAN_SECURE_BACKEND.id
-                } else {
-                    IndependentMarketProvider.DHAN_HQ_LIVE.id
+                ?: when {
+                    effectiveBackendRest.isNotBlank() || effectiveBackendWs.isNotBlank() ->
+                        IndependentMarketProvider.DHAN_SECURE_BACKEND.id
+                    decryptedClientId.isNotBlank() && decryptedToken.isNotBlank() ->
+                        IndependentMarketProvider.DHAN_HQ_LIVE.id
+                    else ->
+                        IndependentMarketProvider.FREE_MODE.id
                 }
         ).id
 

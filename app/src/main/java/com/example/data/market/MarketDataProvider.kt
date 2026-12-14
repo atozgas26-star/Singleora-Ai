@@ -157,6 +157,7 @@ class HybridIndianMarketDataProvider(
     val instrumentMasterRepository: InstrumentMasterRepository = InstrumentMasterRepository(httpClient),
     val dhanMarketDataService: DhanMarketDataService = DhanMarketDataService(httpClient, instrumentMasterRepository),
     val optionChainRepository: OptionChainRepository = OptionChainRepository(dhanMarketDataService, instrumentMasterRepository),
+    val trueDataFutureAdapter: TrueDataFutureAdapter = TrueDataFutureAdapter(),
     internal val webSocketClient: IndependentMarketWebSocketClient = IndependentMarketWebSocketClient(
         instrumentMasterRepository = instrumentMasterRepository
     )
@@ -424,6 +425,10 @@ class HybridIndianMarketDataProvider(
 
     override fun isConnectionConfigured(): Boolean {
         val cfg = configRef.get()
+        if (cfg.provider == IndependentMarketProvider.FREE_MODE) return false
+        if (cfg.provider == IndependentMarketProvider.TRUEDATA_FUTURE) {
+            return trueDataFutureAdapter.verifyEligibility(cfg).canActivateLiveMode
+        }
         val restUrl = resolveRestBaseUrl(cfg)
         val wsUrl = resolveWebSocketUrl(cfg)
         val isBackend = !DhanMarketDataService.isOfficialDhanRestHost(restUrl) && restUrl.startsWith("https://", ignoreCase = true)
@@ -504,6 +509,47 @@ class HybridIndianMarketDataProvider(
             }
 
             val cfg = configRef.get()
+            if (cfg.provider == IndependentMarketProvider.FREE_MODE) {
+                providerReachableRef.set(true)
+                restApiHealthRef.set("FREE MODE READY")
+                tokenValidityRef.set("No API key required (Free Mode)")
+                subscriptionPermissionsRef.set("Free Mode: TradingView Widgets + Manual/CSV/Historical Analysis")
+                lastErrorRef.set(null)
+                return@withContext ProviderConnectionTestResult(
+                    ok = true,
+                    code = "FREE_MODE_READY",
+                    message = "FREE MODE ACTIVE: Official TradingView visualization widgets, Manual Market Snapshot, OHLCV CSV, Option Chain CSV, and 5-Min Historical Backtester are ready with zero broker API keys required.",
+                    latencyMs = 1L,
+                    authenticated = true,
+                    webSocketConfigured = false,
+                    instrumentCount = instrumentMasterRepository.getCachedRecords().size,
+                    subscriptionPermissions = "Free Mode (Visualization + Manual/CSV/Historical)",
+                    tokenValidityStatus = "Not Required in Free Mode",
+                    hasActiveDataApiSubscription = false
+                )
+            }
+
+            if (cfg.provider == IndependentMarketProvider.TRUEDATA_FUTURE) {
+                val verification = trueDataFutureAdapter.verifyEligibility(cfg)
+                providerReachableRef.set(null)
+                restApiHealthRef.set("TRUEDATA ADAPTER STANDBY")
+                tokenValidityRef.set(if (verification.credentialsPresent) "Credentials Stored (Unverified)" else "Not configured")
+                subscriptionPermissionsRef.set("TrueData API subscription not verified")
+                lastErrorRef.set(verification.statusMessage)
+                return@withContext ProviderConnectionTestResult(
+                    ok = verification.canActivateLiveMode,
+                    code = if (verification.canActivateLiveMode) "TRUEDATA_VERIFIED" else "TRUEDATA_SUBSCRIPTION_REQUIRED",
+                    message = verification.statusMessage,
+                    latencyMs = 1L,
+                    authenticated = verification.canActivateLiveMode,
+                    webSocketConfigured = cfg.webSocketUrl.startsWith("wss://", ignoreCase = true),
+                    instrumentCount = instrumentMasterRepository.getCachedRecords().size,
+                    subscriptionPermissions = if (verification.subscriptionActive) "Active TrueData API" else "TrueData Market Data API Required",
+                    tokenValidityStatus = if (verification.credentialsPresent) "Awaiting Verification" else "Not Configured",
+                    hasActiveDataApiSubscription = verification.subscriptionActive
+                )
+            }
+
             val effectiveRest = resolveRestBaseUrl(cfg)
             val effectiveWs = resolveWebSocketUrl(cfg)
             val clientId = resolveClientId(cfg)
@@ -598,6 +644,26 @@ class HybridIndianMarketDataProvider(
             }
 
             val cfg = configRef.get()
+            if (cfg.provider == IndependentMarketProvider.FREE_MODE) {
+                val imported = FreeModeMarketDataImporter.getValidatedQuote(instrument.symbol)
+                if (imported?.payload != null && imported.canGenerateActionableSignal) {
+                    lastUpdatedIstRef.set(nowIst)
+                    lastErrorRef.set(null)
+                    return@withContext imported.payload
+                }
+                return@withContext unavailableQuote(
+                    instrument,
+                    nowIst,
+                    "FREE MODE: No manual snapshot or OHLCV CSV imported for ${instrument.symbol}. View TradingView live charts or import CSV/Manual data in Data Status."
+                ).copy(sourceLabel = "Free Mode (Awaiting Manual/CSV Import)")
+            }
+
+            if (cfg.provider == IndependentMarketProvider.TRUEDATA_FUTURE) {
+                val td = trueDataFutureAdapter.fetchValidatedQuote(instrument, timeframe, cfg)
+                return@withContext unavailableQuote(instrument, nowIst, td.validationReason)
+                    .copy(sourceLabel = "TrueData Future Adapter (Unverified)")
+            }
+
             if (!isConnectionConfigured()) {
                 return@withContext unavailableQuote(
                     instrument,
@@ -680,6 +746,36 @@ class HybridIndianMarketDataProvider(
             val cachedExpiries = instrumentMasterRepository.getAvailableExpiries(symbol)
             val verifiedLot = instrumentMasterRepository.getVerifiedLotSize(symbol)
 
+            val cfg = configRef.get()
+            if (cfg.provider == IndependentMarketProvider.FREE_MODE) {
+                val importedChain = FreeModeMarketDataImporter.getValidatedOptionChain(symbol)
+                if (importedChain?.payload != null && importedChain.canGenerateActionableSignal) {
+                    lastUpdatedIstRef.set(nowIst)
+                    lastErrorRef.set(null)
+                    return@withContext importedChain.payload
+                }
+                return@withContext unavailableOptionChain(
+                    symbol = symbol,
+                    expiryDate = expiryDate ?: cachedExpiries.firstOrNull() ?: "Upload Option Chain CSV",
+                    nowIst = nowIst,
+                    reason = "FREE MODE: Upload a validated Option Chain CSV in Data Status or Option Chain screen for $symbol analysis (never fabricated).",
+                    lotSize = verifiedLot,
+                    expiries = cachedExpiries
+                )
+            }
+
+            if (cfg.provider == IndependentMarketProvider.TRUEDATA_FUTURE) {
+                val td = trueDataFutureAdapter.fetchValidatedOptionChain(symbol, expiryDate, cfg)
+                return@withContext unavailableOptionChain(
+                    symbol = symbol,
+                    expiryDate = expiryDate ?: cachedExpiries.firstOrNull() ?: "UNAVAILABLE",
+                    nowIst = nowIst,
+                    reason = td.validationReason,
+                    lotSize = verifiedLot,
+                    expiries = cachedExpiries
+                )
+            }
+
             if (!isConnectionConfigured()) {
                 return@withContext unavailableOptionChain(
                     symbol = symbol,
@@ -702,7 +798,6 @@ class HybridIndianMarketDataProvider(
                 )
             }
 
-            val cfg = configRef.get()
             val effectiveRest = resolveRestBaseUrl(cfg)
             val clientId = resolveClientId(cfg)
             val accessToken = resolveAccessToken(cfg)
@@ -757,6 +852,41 @@ class HybridIndianMarketDataProvider(
             val nearestFut = instrumentMasterRepository.resolveNearestFutures(symbol)
             val expiryLabel = nearestFut?.expiryDate ?: "UNAVAILABLE"
 
+            val cfg = configRef.get()
+            if (cfg.provider == IndependentMarketProvider.FREE_MODE) {
+                return@withContext FuturesContract(
+                    symbol = symbol,
+                    expiryIst = expiryLabel,
+                    contractPrice = null,
+                    spotPrice = FreeModeMarketDataImporter.getValidatedQuote(symbol)?.payload?.lastPrice,
+                    basis = null,
+                    openInterest = null,
+                    volume = null,
+                    buildup = BuildupType.NEUTRAL,
+                    freshness = DataFreshness.UNAVAILABLE,
+                    timestampIst = nowIst,
+                    statusMessage = "FREE MODE: Futures live chain requires an authorized Real-Time provider (TrueData or DhanHQ). Use TradingView widgets or CSV import in Free Mode.",
+                    contractLotSize = nearestFut?.lotSize
+                )
+            }
+            if (cfg.provider == IndependentMarketProvider.TRUEDATA_FUTURE) {
+                val tdCheck = trueDataFutureAdapter.verifyEligibility(cfg)
+                return@withContext FuturesContract(
+                    symbol = symbol,
+                    expiryIst = expiryLabel,
+                    contractPrice = null,
+                    spotPrice = null,
+                    basis = null,
+                    openInterest = null,
+                    volume = null,
+                    buildup = BuildupType.NEUTRAL,
+                    freshness = DataFreshness.UNAVAILABLE,
+                    timestampIst = nowIst,
+                    statusMessage = tdCheck.statusMessage,
+                    contractLotSize = nearestFut?.lotSize
+                )
+            }
+
             if (!isConnectionConfigured()) {
                 return@withContext FuturesContract(
                     symbol = symbol,
@@ -790,7 +920,6 @@ class HybridIndianMarketDataProvider(
                 )
             }
 
-            val cfg = configRef.get()
             val effectiveRest = resolveRestBaseUrl(cfg)
             val clientId = resolveClientId(cfg)
             val accessToken = resolveAccessToken(cfg)
@@ -930,7 +1059,12 @@ class HybridIndianMarketDataProvider(
         val latestReceiptMs = listOfNotNull(ws.lastTickEpochMs, lastSuccessfulReceiptMsRef.get()).maxOrNull()
         val ageSec = latestReceiptMs?.let { ((System.currentTimeMillis() - it) / 1000L).coerceAtLeast(0L) }
 
+        val isFreeMode = cfg.provider == IndependentMarketProvider.FREE_MODE
+        val isTrueDataFuture = cfg.provider == IndependentMarketProvider.TRUEDATA_FUTURE
+
         val transportLabel = when {
+            isFreeMode -> "FREE MODE — TradingView Widgets + Manual/CSV/Historical"
+            isTrueDataFuture && !configured -> "TRUEDATA FUTURE ADAPTER — Awaiting Verified Credentials & Subscription"
             !configured -> "CONNECTION NOT CONFIGURED"
             ws.state == WebSocketFeedState.LIVE_CONNECTED ->
                 "DhanHQ WSS LIVE (${DhanWebSocketManager.DELIVERY_CADENCE_NOTE}, ${ws.ticksReceivedCount} updates)"
@@ -942,6 +1076,8 @@ class HybridIndianMarketDataProvider(
         }
 
         val connectionStatus = when {
+            isFreeMode -> "FREE MODE ACTIVE"
+            isTrueDataFuture && !configured -> "FUTURE REAL-TIME STANDBY"
             !configured -> "CONNECTION NOT CONFIGURED"
             ws.state == WebSocketFeedState.LIVE_CONNECTED -> "LIVE CONNECTED"
             ws.state == WebSocketFeedState.AUTH_FAILED -> "TOKEN EXPIRED / AUTH FAILED"

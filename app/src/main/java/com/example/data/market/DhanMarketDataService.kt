@@ -36,7 +36,11 @@ object OrderExecutionGuard {
         "/killswitch",
         "/positions/convert",
         "/sliceorder",
-        "/tradebook"
+        "/tradebook",
+        "/placeorder",
+        "/modifyorder",
+        "/cancelorder",
+        "/execute"
     )
 
     fun assertReadOnlyMarketDataPath(urlOrPath: String) {

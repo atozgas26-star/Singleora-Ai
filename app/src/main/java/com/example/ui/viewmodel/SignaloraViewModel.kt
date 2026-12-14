@@ -622,7 +622,7 @@ class SignaloraViewModel(
             marketStatus = IndianMarketClock.getMarketStatus(),
             issues = emptyList(),
             validatedAtIst = IndianMarketClock.formatIstShort(System.currentTimeMillis()),
-            summary = "CONNECTION NOT CONFIGURED: Configure DhanHQ Data API credentials or secure Dhan backend."
+            summary = "FREE MODE ACTIVE: Official TradingView widgets ready. Import Manual Snapshot / OHLCV CSV or configure verified Real-Time provider."
         )
     )
     val dataValidationReport: StateFlow<MarketDataValidationReport> = _dataValidationReport.asStateFlow()
@@ -630,15 +630,15 @@ class SignaloraViewModel(
     private val _feedHealthReport = MutableStateFlow(
         FeedHealthReport(
             overallStatus = FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED,
-            restApiHealth = "Not checked",
-            webSocketHealth = "OFFLINE",
-            dataApiSubscriptionStatus = "Dhan Data API subscription not verified",
-            tokenExpirationStatus = "Not verified",
-            instrumentMasterStatus = "Core IDs loaded • Run Refresh Instruments",
+            restApiHealth = "FREE MODE READY",
+            webSocketHealth = "OFFLINE (Free Mode)",
+            dataApiSubscriptionStatus = "Free Mode active (No API subscription required)",
+            tokenExpirationStatus = "Not required in Free Mode",
+            instrumentMasterStatus = "Core NSE/BSE IDs loaded",
             feedLatencyMs = 0L,
             lastUpdateAgeSec = null,
-            lastSuccessfulUpdateIst = "No market data received yet",
-            deliveryNote = "DhanHQ event-based feed (~1s updates, not tick-by-tick)",
+            lastSuccessfulUpdateIst = "Free Mode Ready",
+            deliveryNote = "Free Mode: Official TradingView widgets + Manual/CSV/Historical (Upgradeable to TrueData or DhanHQ)",
             reconnectionHistory = emptyList(),
             errorLogs = emptyList(),
             isHealthyForLiveTradingResearch = false
@@ -655,16 +655,16 @@ class SignaloraViewModel(
             generationTimeIst = IndianMarketClock.formatIstShort(System.currentTimeMillis()),
             signalExpiryIst = IndianMarketClock.formatIstShort(System.currentTimeMillis()),
             dataFreshness = com.example.domain.model.DataFreshness.UNAVAILABLE,
-            technicalConfirmationSummary = "Awaiting verified DhanHQ data",
-            optionsConfirmationSummary = "Awaiting verified DhanHQ option chain",
-            volumeConfirmationSummary = "Awaiting verified DhanHQ volume",
+            technicalConfirmationSummary = "Import validated Manual/CSV candles or verify Real-Time feed",
+            optionsConfirmationSummary = "Import validated Option Chain CSV or verify Real-Time feed",
+            volumeConfirmationSummary = "Awaiting validated OHLCV volume data",
             marketStructureSummary = "No directional alignment yet",
-            orderFlowProxySummary = "No verified order-book proxy",
+            orderFlowProxySummary = "Not available in Free Mode",
             confidenceScore = 0,
             factorBreakdown = emptyList(),
-            invalidationConditions = listOf("Configure DhanHQ Data API credentials or secure Dhan backend."),
-            volatilityRiskNote = "Capital preservation active — no trade recommended",
-            statusReason = "CONNECTION NOT CONFIGURED: Awaiting verified DhanHQ Data API connection."
+            invalidationConditions = listOf("Import validated OHLCV CSV / Manual Snapshot in Data & CSV or configure verified TrueData/DhanHQ feed."),
+            volatilityRiskNote = "Capital preservation active — WAIT / NO TRADE",
+            statusReason = "FREE MODE READY: Import validated Manual Snapshot or OHLCV CSV to generate 5-minute deterministic signals."
         )
     )
     val bestOpportunitySignal: StateFlow<BestOpportunitySignal> = _bestOpportunitySignal.asStateFlow()
@@ -787,20 +787,39 @@ class SignaloraViewModel(
 
         val rawRest = prefs.providerRestBaseUrl.ifBlank { vault?.restBaseUrl.orEmpty() }.ifBlank { buildRestUrl }
         val rawWs = prefs.providerWebSocketUrl.ifBlank { vault?.webSocketUrl.orEmpty() }.ifBlank { buildWsUrl }
-        val isCustomBackendRest = rawRest.startsWith("https://", ignoreCase = true) && !rawRest.contains("api.dhan.co", ignoreCase = true)
-        val isCustomBackendWs = rawWs.startsWith("wss://", ignoreCase = true) && !rawWs.contains("api-feed.dhan.co", ignoreCase = true)
+        val selectedProviderEnum = IndependentMarketProvider.fromId(prefs.selectedMarketProvider)
+        val isTrueDataHost = rawRest.contains("truedata.in", ignoreCase = true) || rawWs.contains("truedata.in", ignoreCase = true)
+        val isCustomBackendRest = rawRest.startsWith("https://", ignoreCase = true) &&
+            !rawRest.contains("api.dhan.co", ignoreCase = true) &&
+            !isTrueDataHost
+        val isCustomBackendWs = rawWs.startsWith("wss://", ignoreCase = true) &&
+            !rawWs.contains("api-feed.dhan.co", ignoreCase = true) &&
+            !isTrueDataHost
 
-        val effectiveBackendRest = vault?.backendRestUrl?.ifBlank { null }
-            ?: if (isCustomBackendRest) rawRest else buildBackendRest
-        val effectiveBackendWs = vault?.backendWsUrl?.ifBlank { null }
-            ?: if (isCustomBackendWs) rawWs else buildBackendWs
-
-        val providerId = if (effectiveBackendRest.isNotBlank() || effectiveBackendWs.isNotBlank() ||
-            prefs.selectedMarketProvider.equals(IndependentMarketProvider.DHAN_SECURE_BACKEND.id, ignoreCase = true)
+        val effectiveBackendRest = if (selectedProviderEnum == IndependentMarketProvider.FREE_MODE ||
+            selectedProviderEnum == IndependentMarketProvider.TRUEDATA_FUTURE
         ) {
-            IndependentMarketProvider.DHAN_SECURE_BACKEND.id
+            ""
         } else {
-            effectiveProviderMode(prefs)
+            vault?.backendRestUrl?.ifBlank { null }
+                ?: if (isCustomBackendRest) rawRest else buildBackendRest
+        }
+        val effectiveBackendWs = if (selectedProviderEnum == IndependentMarketProvider.FREE_MODE ||
+            selectedProviderEnum == IndependentMarketProvider.TRUEDATA_FUTURE
+        ) {
+            ""
+        } else {
+            vault?.backendWsUrl?.ifBlank { null }
+                ?: if (isCustomBackendWs) rawWs else buildBackendWs
+        }
+
+        val providerId = when {
+            selectedProviderEnum == IndependentMarketProvider.FREE_MODE -> IndependentMarketProvider.FREE_MODE.id
+            selectedProviderEnum == IndependentMarketProvider.TRUEDATA_FUTURE -> IndependentMarketProvider.TRUEDATA_FUTURE.id
+            effectiveBackendRest.isNotBlank() || effectiveBackendWs.isNotBlank() ||
+                selectedProviderEnum == IndependentMarketProvider.DHAN_SECURE_BACKEND ->
+                IndependentMarketProvider.DHAN_SECURE_BACKEND.id
+            else -> selectedProviderEnum.id
         }
 
         val resolvedClientId = vault?.clientId?.ifBlank { null }
@@ -808,10 +827,21 @@ class SignaloraViewModel(
         val resolvedToken = vault?.accessToken?.ifBlank { null }
             ?: prefs.providerAccessToken.ifBlank { buildAccessToken }
 
+        val defaultRest = if (providerId == IndependentMarketProvider.TRUEDATA_FUTURE.id) {
+            IndependentMarketProvider.TRUEDATA_FUTURE.defaultRestBaseUrl
+        } else {
+            IndependentMarketProvider.DHAN_HQ_LIVE.defaultRestBaseUrl
+        }
+        val defaultWs = if (providerId == IndependentMarketProvider.TRUEDATA_FUTURE.id) {
+            IndependentMarketProvider.TRUEDATA_FUTURE.defaultWebSocketUrl
+        } else {
+            IndependentMarketProvider.DHAN_HQ_LIVE.defaultWebSocketUrl
+        }
+
         return IndependentProviderConfig(
             providerId = providerId,
-            restBaseUrl = if (isCustomBackendRest) IndependentMarketProvider.DHAN_HQ_LIVE.defaultRestBaseUrl else rawRest.ifBlank { IndependentMarketProvider.DHAN_HQ_LIVE.defaultRestBaseUrl },
-            webSocketUrl = if (isCustomBackendWs) IndependentMarketProvider.DHAN_HQ_LIVE.defaultWebSocketUrl else rawWs.ifBlank { IndependentMarketProvider.DHAN_HQ_LIVE.defaultWebSocketUrl },
+            restBaseUrl = if (isCustomBackendRest) defaultRest else rawRest.ifBlank { defaultRest },
+            webSocketUrl = if (isCustomBackendWs) defaultWs else rawWs.ifBlank { defaultWs },
             apiKey = "",
             accessToken = resolvedToken,
             clientId = resolvedClientId,
@@ -834,6 +864,46 @@ class SignaloraViewModel(
     } else {
         null
     }
+
+    // =========================================================================
+    // MASTER PLATFORM UPGRADE: FREE-FIRST, 5-MINUTE ENGINE, PAPER TRADING, CSV
+    // =========================================================================
+
+    private val _operatingMode = MutableStateFlow(com.example.domain.model.SignaloraOperatingMode.FREE_MODE)
+    val operatingMode: StateFlow<com.example.domain.model.SignaloraOperatingMode> = _operatingMode.asStateFlow()
+
+    private val _dataQualityStatus = MutableStateFlow(com.example.domain.model.DataQualityStatus.UNAVAILABLE)
+    val dataQualityStatus: StateFlow<com.example.domain.model.DataQualityStatus> = _dataQualityStatus.asStateFlow()
+
+    private val _dataQualityReason = MutableStateFlow(
+        "FREE MODE ACTIVE: Official TradingView widgets ready for live visualization. Import Manual Snapshot or OHLCV CSV to run 5-minute deterministic signals (zero broker API keys required)."
+    )
+    val dataQualityReason: StateFlow<String> = _dataQualityReason.asStateFlow()
+
+    private val _fiveMinuteSignals = MutableStateFlow<List<com.example.domain.analysis.FiveMinuteSignal>>(emptyList())
+    val fiveMinuteSignals: StateFlow<List<com.example.domain.analysis.FiveMinuteSignal>> = _fiveMinuteSignals.asStateFlow()
+
+    private val _fiveMinuteTimeframe = MutableStateFlow(Timeframe.M5)
+    val fiveMinuteTimeframe: StateFlow<Timeframe> = _fiveMinuteTimeframe.asStateFlow()
+
+    private val _lastFiveMinuteAnalysisIst = MutableStateFlow("Not run yet")
+    val lastFiveMinuteAnalysisIst: StateFlow<String> = _lastFiveMinuteAnalysisIst.asStateFlow()
+
+    private val _importedDatasetsCount = MutableStateFlow(0)
+    val importedDatasetsCount: StateFlow<Int> = _importedDatasetsCount.asStateFlow()
+
+    private val _lastFiveMinuteBacktest = MutableStateFlow<com.example.domain.analysis.FiveMinuteBacktestReport?>(null)
+    val lastFiveMinuteBacktest: StateFlow<com.example.domain.analysis.FiveMinuteBacktestReport?> = _lastFiveMinuteBacktest.asStateFlow()
+
+    private val _paperTrades = MutableStateFlow<List<com.example.domain.analysis.PaperTradeRecord>>(emptyList())
+    val paperTrades: StateFlow<List<com.example.domain.analysis.PaperTradeRecord>> = _paperTrades.asStateFlow()
+
+    private val _paperPortfolioSummary = MutableStateFlow(
+        com.example.domain.analysis.PaperTradingEngine.summarize(emptyList())
+    )
+    val paperPortfolioSummary: StateFlow<com.example.domain.analysis.PaperPortfolioSummary> = _paperPortfolioSummary.asStateFlow()
+
+    private val deliveredAlertKeys = LinkedHashSet<String>()
 
     init {
         authStateListener?.let { listener ->
@@ -877,13 +947,24 @@ class SignaloraViewModel(
                 .collect { (_, prefs) ->
                     val providerCfg = buildProviderConfig(prefs)
                     marketDataProvider.updateProviderConfig(providerCfg)
+                    _operatingMode.value = if (providerCfg.provider == IndependentMarketProvider.FREE_MODE || !marketDataProvider.isConnectionConfigured()) {
+                        com.example.domain.model.SignaloraOperatingMode.FREE_MODE
+                    } else {
+                        com.example.domain.model.SignaloraOperatingMode.FUTURE_REAL_TIME_MODE
+                    }
                     _providerTelemetry.value = marketDataProvider.getTelemetry()
                     _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(
                         providerSelected = providerCfg.providerId,
                         liveStreamEnabled = _isLiveServiceRunning.value,
-                        restEndpointStatus = if (providerCfg.hasValidRestEndpoint) "Configured (HTTPS)" else "Not configured",
-                        webSocketEndpointStatus = if (providerCfg.hasValidWebSocketEndpoint) "Configured (WSS)" else "Not configured",
-                        credentialsStatus = if (providerCfg.hasCredentials) "Credentials saved locally (masked)" else "API credentials not configured yet"
+                        restEndpointStatus = if (providerCfg.provider == IndependentMarketProvider.FREE_MODE) {
+                            "Free Mode (No REST key required)"
+                        } else if (providerCfg.hasValidRestEndpoint) "Configured (HTTPS)" else "Not configured",
+                        webSocketEndpointStatus = if (providerCfg.provider == IndependentMarketProvider.FREE_MODE) {
+                            "Free Mode (Widgets + CSV/Manual)"
+                        } else if (providerCfg.hasValidWebSocketEndpoint) "Configured (WSS)" else "Not configured",
+                        credentialsStatus = if (providerCfg.provider == IndependentMarketProvider.FREE_MODE) {
+                            "No broker API credentials required in Free Mode"
+                        } else if (providerCfg.hasCredentials) "Credentials saved locally (masked)" else "API credentials not configured yet"
                     )
                     rebuildFeedConnectionDashboardState(effModeOverride = providerCfg.providerId)
                 }
@@ -1895,12 +1976,18 @@ class SignaloraViewModel(
             return
         }
         viewModelScope.launch {
-            val isBackendRest = restCheck.normalizedUrl.isNotBlank() && !restCheck.normalizedUrl.contains("api.dhan.co", ignoreCase = true)
-            val isBackendWs = wsCheck.normalizedUrl.isNotBlank() && !wsCheck.normalizedUrl.contains("api-feed.dhan.co", ignoreCase = true)
-            val targetProviderId = if (isBackendRest || isBackendWs) {
-                IndependentMarketProvider.DHAN_SECURE_BACKEND.id
-            } else {
-                IndependentMarketProvider.DHAN_HQ_LIVE.id
+            val isTrueDataEndpoint = restCheck.normalizedUrl.contains("truedata.in", ignoreCase = true) ||
+                wsCheck.normalizedUrl.contains("truedata.in", ignoreCase = true)
+            val isBackendRest = restCheck.normalizedUrl.isNotBlank() &&
+                !restCheck.normalizedUrl.contains("api.dhan.co", ignoreCase = true) &&
+                !isTrueDataEndpoint
+            val isBackendWs = wsCheck.normalizedUrl.isNotBlank() &&
+                !wsCheck.normalizedUrl.contains("api-feed.dhan.co", ignoreCase = true) &&
+                !isTrueDataEndpoint
+            val targetProviderId = when {
+                isTrueDataEndpoint -> IndependentMarketProvider.TRUEDATA_FUTURE.id
+                isBackendRest || isBackendWs -> IndependentMarketProvider.DHAN_SECURE_BACKEND.id
+                else -> IndependentMarketProvider.DHAN_HQ_LIVE.id
             }
 
             // Persist secrets encrypted at rest via Android Keystore AES-256-GCM vault
@@ -3050,6 +3137,281 @@ class SignaloraViewModel(
             val res = repository.deleteUserAccountRecord(currentUserId)
             if (res.isSuccess) onComplete()
             else _feedbackMessage.value = res.exceptionOrNull()?.message
+        }
+    }
+
+    // =========================================================================
+    // MASTER PLATFORM UPGRADE: FREE-FIRST, 5-MINUTE ENGINE, PAPER TRADING, CSV
+    // =========================================================================
+
+    fun setFiveMinuteTimeframe(timeframe: Timeframe) {
+        _fiveMinuteTimeframe.value = timeframe
+    }
+
+    fun selectOperatingMode(mode: com.example.domain.model.SignaloraOperatingMode): String {
+        if (mode == com.example.domain.model.SignaloraOperatingMode.FUTURE_REAL_TIME_MODE && !marketDataProvider.isConnectionConfigured()) {
+            _operatingMode.value = com.example.domain.model.SignaloraOperatingMode.FREE_MODE
+            return "Cannot activate Future Real-Time Mode yet: Owner must configure & verify authorized TrueData or DhanHQ credentials + active Data API subscription first."
+        }
+        _operatingMode.value = mode
+        return if (mode == com.example.domain.model.SignaloraOperatingMode.FREE_MODE) {
+            "Switched to FREE MODE (TradingView widgets + Manual/CSV/Historical)."
+        } else {
+            "Switched to FUTURE REAL-TIME MODE (Authorized verified feed)."
+        }
+    }
+
+    fun importManualMarketSnapshot(input: com.example.data.market.ManualMarketSnapshotInput): String {
+        val existing = com.example.data.market.FreeModeMarketDataImporter
+            .getValidatedQuote(input.symbol)?.payload?.candles.orEmpty()
+        val result = com.example.data.market.FreeModeMarketDataImporter.importManualSnapshot(
+            input = input,
+            existingCandles = existing
+        )
+        _dataQualityStatus.value = result.record.status
+        _dataQualityReason.value = result.record.validationReason
+        _importedDatasetsCount.value = com.example.data.market.FreeModeMarketDataImporter.getAllValidatedQuotes().size
+        if (result.success && result.record.payload != null) {
+            val quote = result.record.payload
+            val existingList = _marketQuotes.value
+            val replaced = if (existingList.any { it.instrument.symbol.equals(quote.instrument.symbol, ignoreCase = true) }) {
+                existingList.map { if (it.instrument.symbol.equals(quote.instrument.symbol, ignoreCase = true)) quote else it }
+            } else {
+                listOf(quote) + existingList
+            }
+            _marketQuotes.value = replaced
+            if (_selectedSymbol.value.equals(quote.instrument.symbol, ignoreCase = true)) {
+                _detailQuote.value = quote
+            }
+            runFiveMinuteSignalScanNow()
+            rebuildFeedConnectionDashboardState()
+            viewModelScope.launch {
+                runCatching {
+                    repository.saveMarketSnapshotMetadata(
+                        userId = currentUserId,
+                        symbol = quote.instrument.symbol,
+                        status = result.record.status,
+                        source = result.record.source,
+                        ltp = quote.lastPrice ?: 0.0,
+                        barsCount = result.rowsImported
+                    )
+                }
+            }
+            return "Manual snapshot validated for ${quote.instrument.symbol} (${result.record.status.label}, ${result.rowsImported} bar(s))."
+        }
+        return "Rejected: ${result.record.validationReason}"
+    }
+
+    fun importOhlcvCsvDataset(symbol: String, csvContent: String): String {
+        val result = com.example.data.market.FreeModeMarketDataImporter.importOhlcvCsv(
+            symbol = symbol,
+            timeframe = _fiveMinuteTimeframe.value,
+            csvContent = csvContent
+        )
+        _dataQualityStatus.value = result.record.status
+        _dataQualityReason.value = result.record.validationReason
+        _importedDatasetsCount.value = com.example.data.market.FreeModeMarketDataImporter.getAllValidatedQuotes().size
+        if (result.success && result.record.payload != null) {
+            val quote = result.record.payload
+            val existingList = _marketQuotes.value
+            val replaced = if (existingList.any { it.instrument.symbol.equals(quote.instrument.symbol, ignoreCase = true) }) {
+                existingList.map { if (it.instrument.symbol.equals(quote.instrument.symbol, ignoreCase = true)) quote else it }
+            } else {
+                listOf(quote) + existingList
+            }
+            _marketQuotes.value = replaced
+            if (_selectedSymbol.value.equals(quote.instrument.symbol, ignoreCase = true)) {
+                _detailQuote.value = quote
+            }
+            runFiveMinuteSignalScanNow()
+            rebuildFeedConnectionDashboardState()
+            viewModelScope.launch {
+                runCatching {
+                    repository.saveMarketSnapshotMetadata(
+                        userId = currentUserId,
+                        symbol = quote.instrument.symbol,
+                        status = result.record.status,
+                        source = result.record.source,
+                        ltp = quote.lastPrice ?: 0.0,
+                        barsCount = result.rowsImported
+                    )
+                }
+            }
+            return "Imported ${result.rowsImported} validated OHLCV candles for ${quote.instrument.symbol} (${result.record.status.label}). 5-minute signal evaluation complete."
+        }
+        return result.record.validationReason
+    }
+
+    fun importOptionChainCsvDataset(symbol: String, spotPrice: Double?, csvContent: String): String {
+        val result = com.example.data.market.FreeModeMarketDataImporter.importOptionChainCsv(
+            underlyingSymbol = symbol,
+            spotPrice = spotPrice,
+            csvContent = csvContent
+        )
+        if (result.success && result.record.payload != null) {
+            val snap = result.record.payload
+            _dataQualityStatus.value = result.record.status
+            _dataQualityReason.value = result.record.validationReason
+            _allOptionChains.value = _allOptionChains.value + (snap.underlyingSymbol to snap)
+            if (_selectedDerivativesSymbol.value.equals(snap.underlyingSymbol, ignoreCase = true)) {
+                _optionChain.value = snap
+            }
+            runFiveMinuteSignalScanNow()
+            rebuildFeedConnectionDashboardState()
+            return "Imported Option Chain CSV for ${snap.underlyingSymbol} (${snap.strikes.size} strikes, PCR=${snap.pcr ?: "N/A"}, MaxPain=${snap.maxPainStrike ?: "N/A"})."
+        }
+        return result.record.validationReason
+    }
+
+    fun runFiveMinuteSignalScanNow() {
+        val nowMs = System.currentTimeMillis()
+        val existingHistory = _fiveMinuteSignals.value
+        val existingKeys = existingHistory.map { it.deduplicationKey }.toMutableSet()
+        val newlyEvaluated = mutableListOf<com.example.domain.analysis.FiveMinuteSignal>()
+
+        val validatedRecords = com.example.data.market.FreeModeMarketDataImporter.getAllValidatedQuotes()
+        val liveQuotes = marketQuotes.value.filter { it.lastPrice != null && it.candles.isNotEmpty() }
+
+        for (rec in validatedRecords) {
+            val q = rec.payload ?: continue
+            val completed = com.example.domain.analysis.FiveMinuteCandleBuilder
+                .buildFromCandles(q.candles).completedCandles
+            val chain = com.example.data.market.FreeModeMarketDataImporter
+                .getValidatedOptionChain(q.instrument.symbol)?.payload
+            val sig = com.example.domain.analysis.FiveMinuteSignalEngine.evaluateCompletedCandles(
+                instrument = q.instrument,
+                completedCandles = completed,
+                dataQualityStatus = rec.status,
+                dataSource = rec.source,
+                timeframe = _fiveMinuteTimeframe.value,
+                existingDeduplicationKeys = existingKeys,
+                optionChain = chain,
+                nowEpochMs = nowMs
+            )
+            newlyEvaluated += sig
+            existingKeys += sig.deduplicationKey
+            dispatchSmartSignalAlertIfEligible(sig, nowMs)
+            if (sig.action != com.example.domain.analysis.FiveMinuteSignalAction.WAIT) {
+                viewModelScope.launch {
+                    runCatching { repository.saveFiveMinuteSignalToHistory(currentUserId, sig) }
+                }
+            }
+        }
+
+        for (q in liveQuotes) {
+            if (validatedRecords.any { it.instrumentId.equals(q.instrument.symbol, ignoreCase = true) }) continue
+            val evalRec = com.example.domain.validation.DataQualityEngine.evaluateQuote(
+                quote = q,
+                source = q.sourceLabel,
+                nowEpochMs = nowMs
+            )
+            val completed = com.example.domain.analysis.FiveMinuteCandleBuilder
+                .buildFromCandles(q.candles).completedCandles
+            val sig = com.example.domain.analysis.FiveMinuteSignalEngine.evaluateCompletedCandles(
+                instrument = q.instrument,
+                completedCandles = completed,
+                dataQualityStatus = evalRec.status,
+                dataSource = evalRec.source,
+                timeframe = _fiveMinuteTimeframe.value,
+                existingDeduplicationKeys = existingKeys,
+                nowEpochMs = nowMs
+            )
+            newlyEvaluated += sig
+            existingKeys += sig.deduplicationKey
+        }
+
+        _fiveMinuteSignals.value = com.example.domain.analysis.SignalCsvExporter
+            .deduplicateHistory(newlyEvaluated + existingHistory)
+        _lastFiveMinuteAnalysisIst.value = IndianMarketClock.formatIstShort(nowMs)
+    }
+
+    private fun dispatchSmartSignalAlertIfEligible(
+        signal: com.example.domain.analysis.FiveMinuteSignal,
+        nowMs: Long
+    ) {
+        val alertsEnabled = (userProfileState.value as? UiState.Success)?.data?.notificationsEnabled ?: true
+        val decision = com.example.notifications.SignalAlertPolicyEngine.evaluateSignalAlert(
+            signal = signal,
+            prefs = com.example.notifications.NotificationPreferences(
+                enabled = alertsEnabled
+            ),
+            alreadyDeliveredKeys = deliveredAlertKeys,
+            nowEpochMs = nowMs
+        )
+        if (decision.shouldDeliver && decision.eventType != null) {
+            deliveredAlertKeys += decision.deduplicationKey
+            viewModelScope.launch {
+                runCatching {
+                    repository.saveNotificationLog(
+                        userId = currentUserId,
+                        title = decision.title,
+                        body = decision.body,
+                        eventType = decision.eventType.name
+                    )
+                }
+            }
+        }
+    }
+
+    fun runFiveMinuteHistoricalBacktest(
+        symbol: String,
+        slippagePct: Double,
+        brokeragePct: Double
+    ): String {
+        val clean = symbol.trim().uppercase(Locale.US)
+        val record = com.example.data.market.FreeModeMarketDataImporter.getValidatedQuote(clean)
+        val quote = record?.payload
+        if (quote == null || quote.candles.isEmpty()) {
+            return "No validated OHLCV candles found for $clean. Import an OHLCV CSV first in the 'OHLCV CSV' tab."
+        }
+        val report = com.example.domain.analysis.FiveMinuteBacktestEngine.runBacktest(
+            instrument = quote.instrument,
+            historicalCandles = quote.candles,
+            config = com.example.domain.analysis.BacktestConfig(
+                brokerageAndTaxesPct = brokeragePct.coerceIn(0.0, 2.0),
+                slippagePct = slippagePct.coerceIn(0.0, 2.0)
+            )
+        )
+        _lastFiveMinuteBacktest.value = report
+        return "Backtest complete for ${report.symbol}: ${report.totalTrades} simulated trades | Win Rate ${report.winRatePct}% | PF ${report.profitFactor}."
+    }
+
+    fun simulatePaperTradeFromSignal(
+        signal: com.example.domain.analysis.FiveMinuteSignal,
+        quantity: Int = 25
+    ) {
+        val trade = com.example.domain.analysis.PaperTradingEngine.createSimulatedTradeFromSignal(
+            signal = signal,
+            quantity = quantity
+        ) ?: run {
+            _feedbackMessage.value = "Cannot open simulated paper trade on WAIT signal."
+            return
+        }
+        val next = listOf(trade) + _paperTrades.value
+        _paperTrades.value = next
+        _paperPortfolioSummary.value = com.example.domain.analysis.PaperTradingEngine.summarize(next)
+        _feedbackMessage.value = "Opened SIMULATED paper trade: ${trade.direction} ${trade.symbol} Qty ${trade.quantity} @ ₹${trade.entryPrice}."
+        viewModelScope.launch {
+            runCatching { repository.savePaperTrade(currentUserId, trade) }
+        }
+    }
+
+    fun closePaperTradeManually(tradeId: String, exitPrice: Double) {
+        var updatedTrade: com.example.domain.analysis.PaperTradeRecord? = null
+        val next = _paperTrades.value.map { tr ->
+            if (tr.id == tradeId) {
+                com.example.domain.analysis.PaperTradingEngine.closeManually(tr, exitPrice).also {
+                    updatedTrade = it
+                }
+            } else tr
+        }
+        _paperTrades.value = next
+        _paperPortfolioSummary.value = com.example.domain.analysis.PaperTradingEngine.summarize(next)
+        updatedTrade?.let { tr ->
+            _feedbackMessage.value = "Closed SIMULATED paper trade ${tr.symbol} @ ₹${tr.currentOrExitPrice} (Virtual P&L ₹${tr.unrealizedOrRealizedPnlInr})."
+            viewModelScope.launch {
+                runCatching { repository.savePaperTrade(currentUserId, tr) }
+            }
         }
     }
 

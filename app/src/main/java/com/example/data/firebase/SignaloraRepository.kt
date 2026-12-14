@@ -1140,6 +1140,171 @@ class SignaloraRepository(
         }
     }
 
+    suspend fun savePaperTrade(userId: String, trade: com.example.domain.analysis.PaperTradeRecord): Result<Unit> {
+        val docId = sanitizeDocId(trade.id)
+        val path = "users/$userId/paper_trades/$docId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            val docRef = db.collection("users").document(uid).collection("paper_trades").document(docId)
+            val exists = runCatching { docRef.get().await().exists() }.getOrDefault(false)
+            val baseFields = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "signalId" to (trade.signalId ?: ""),
+                "symbol" to trade.symbol.take(40),
+                "segmentLabel" to trade.segmentLabel.take(40),
+                "direction" to trade.direction.take(20),
+                "isLong" to trade.isLong,
+                "entryPrice" to trade.entryPrice,
+                "currentOrExitPrice" to trade.currentOrExitPrice,
+                "stopLoss" to trade.stopLoss,
+                "target1" to trade.target1,
+                "target2" to trade.target2,
+                "quantity" to trade.quantity,
+                "status" to trade.status.name,
+                "openedAtIst" to trade.openedAtIst.take(60),
+                "closedAtIst" to (trade.closedAtIst ?: "").take(60),
+                "isSimulated" to true,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (exists) {
+                docRef.update(baseFields).await()
+            } else {
+                baseFields["createdAt"] = FieldValue.serverTimestamp()
+                docRef.set(baseFields).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveFiveMinuteSignalToHistory(
+        userId: String,
+        signal: com.example.domain.analysis.FiveMinuteSignal
+    ): Result<Unit> {
+        val docId = sanitizeDocId(signal.deduplicationKey)
+        val sigPath = "users/$userId/generated_signals/$docId"
+        val histPath = "users/$userId/signal_history/$docId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            val baseFields = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "signalId" to signal.id.take(80),
+                "deduplicationKey" to signal.deduplicationKey.take(160),
+                "strategyId" to signal.strategyId.take(60),
+                "symbol" to signal.instrument.symbol.take(40),
+                "segment" to signal.segmentLabel.take(40),
+                "timeframe" to signal.timeframe.label.take(16),
+                "action" to signal.action.name,
+                "lifecycle" to signal.lifecycle.name,
+                "entryPrice" to (signal.entryPrice ?: 0.0),
+                "stopLoss" to (signal.stopLoss ?: 0.0),
+                "target1" to (signal.target1 ?: 0.0),
+                "target2" to (signal.target2 ?: 0.0),
+                "target3" to (signal.target3 ?: 0.0),
+                "riskReward" to (signal.riskRewardRatio ?: 0.0),
+                "ruleConfirmationScore" to signal.ruleConfirmationScore,
+                "dataQualityStatus" to signal.dataQualityStatus.name,
+                "dataSource" to signal.dataSource.take(120),
+                "candleTimestampIst" to signal.candleTimestampIst.take(60),
+                "generatedAtIst" to signal.generatedAtIst.take(60),
+                "expiresAtIst" to signal.expiresAtIst.take(60),
+                "explanation" to signal.explanation.take(1000)
+            )
+            val sigRef = db.collection("users").document(uid).collection("generated_signals").document(docId)
+            val histRef = db.collection("users").document(uid).collection("signal_history").document(docId)
+            val sigExists = runCatching { sigRef.get().await().exists() }.getOrDefault(false)
+            if (sigExists) {
+                sigRef.update(baseFields).await()
+            } else {
+                sigRef.set(baseFields + ("createdAt" to FieldValue.serverTimestamp())).await()
+            }
+            val histExists = runCatching { histRef.get().await().exists() }.getOrDefault(false)
+            if (histExists) {
+                histRef.update(baseFields).await()
+            } else {
+                histRef.set(baseFields + ("createdAt" to FieldValue.serverTimestamp())).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "$sigPath | $histPath")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveMarketSnapshotMetadata(
+        userId: String,
+        symbol: String,
+        status: com.example.domain.model.DataQualityStatus,
+        source: String,
+        ltp: Double,
+        barsCount: Int
+    ): Result<Unit> {
+        val docId = sanitizeDocId("snap_${symbol}_${System.currentTimeMillis()}")
+        val path = "users/$userId/market_snapshots/$docId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            db.collection("users").document(uid).collection("market_snapshots").document(docId)
+                .set(
+                    mapOf(
+                        "userId" to uid,
+                        "symbol" to symbol.take(40),
+                        "status" to status.name,
+                        "source" to source.take(120),
+                        "ltp" to ltp,
+                        "barsCount" to barsCount,
+                        "capturedAtIst" to IndianMarketClock.formatIstShort(System.currentTimeMillis()),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveNotificationLog(
+        userId: String,
+        title: String,
+        body: String,
+        eventType: String
+    ): Result<Unit> {
+        val docId = sanitizeDocId("notif_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
+        val path = "users/$userId/notifications/$docId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            db.collection("users").document(uid).collection("notifications").document(docId)
+                .set(
+                    mapOf(
+                        "userId" to uid,
+                        "eventType" to eventType.take(40),
+                        "title" to title.take(160),
+                        "body" to body.take(500),
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     private fun unwrapAndThrowFirestoreFlowError(
         error: Throwable,
         op: OperationType,

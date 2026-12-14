@@ -53,9 +53,63 @@ enum class FeedConnectionStatus(val label: String) {
 }
 
 /**
- * Exclusive DhanHQ API V2 Market-Data Provider modes.
- * Groww, Upstox, Kite, TrueData, and offline/public delayed demo feeds are permanently removed.
- * Order execution APIs are strictly prohibited.
+ * Operating mode for SIGNALORA AI:
+ * FREE FIRST (default, zero mandatory broker API setup) -> FUTURE PAID REAL-TIME DATA (Owner-verified credentials only).
+ */
+enum class SignaloraOperatingMode(val label: String, val description: String) {
+    FREE_MODE(
+        label = "FREE MODE",
+        description = "Official TradingView widgets (visualization only), Manual Market Snapshot, OHLCV CSV, Option Chain CSV, and Historical 5-Minute Backtesting."
+    ),
+    FUTURE_REAL_TIME_MODE(
+        label = "FUTURE REAL-TIME MODE",
+        description = "Authorized real-time NSE/BSE provider (TrueData Future Adapter or DhanHQ API v2) active ONLY after Owner credential, subscription, and permission verification."
+    )
+}
+
+/**
+ * Centralized 7-state Data Quality & Freshness classification.
+ * Every market record tracks source, exchange, instrumentId, timestamps in Asia/Kolkata, data age, and validation status.
+ * STALE, INVALID, and UNAVAILABLE strictly block BUY/SELL signal generation and force WAIT with exact reason.
+ */
+enum class DataQualityStatus(
+    val label: String,
+    val allowsLiveTradingSignal: Boolean,
+    val allowsHistoricalOrManualAnalysis: Boolean
+) {
+    REAL_TIME_VERIFIED("REAL_TIME_VERIFIED", allowsLiveTradingSignal = true, allowsHistoricalOrManualAnalysis = true),
+    DELAYED("DELAYED", allowsLiveTradingSignal = false, allowsHistoricalOrManualAnalysis = true),
+    MANUAL_INPUT("MANUAL_INPUT", allowsLiveTradingSignal = false, allowsHistoricalOrManualAnalysis = true),
+    HISTORICAL("HISTORICAL", allowsLiveTradingSignal = false, allowsHistoricalOrManualAnalysis = true),
+    STALE("STALE", allowsLiveTradingSignal = false, allowsHistoricalOrManualAnalysis = false),
+    UNAVAILABLE("UNAVAILABLE", allowsLiveTradingSignal = false, allowsHistoricalOrManualAnalysis = false),
+    INVALID("INVALID", allowsLiveTradingSignal = false, allowsHistoricalOrManualAnalysis = false)
+}
+
+data class ValidatedMarketRecord<T>(
+    val payload: T?,
+    val source: String,
+    val exchange: String,
+    val instrumentId: String,
+    val exchangeTimestampEpochSec: Long?,
+    val receivedTimestampEpochMs: Long,
+    val timezone: String = "Asia/Kolkata",
+    val dataAgeSec: Long?,
+    val status: DataQualityStatus,
+    val validationReason: String
+) {
+    val canGenerateActionableSignal: Boolean
+        get() = payload != null && (status.allowsLiveTradingSignal || status.allowsHistoricalOrManualAnalysis)
+
+    val isLiveVerified: Boolean
+        get() = payload != null && status == DataQualityStatus.REAL_TIME_VERIFIED
+}
+
+/**
+ * Provider-independent Market Data modes.
+ * FREE_MODE is the default Phase A mode (zero mandatory API keys).
+ * TRUEDATA_FUTURE, DHAN_HQ_LIVE, and DHAN_SECURE_BACKEND are Phase B real-time adapters (Owner-verified credentials only).
+ * Groww and Upstox are permanently removed. Order execution APIs are strictly prohibited.
  */
 enum class IndependentMarketProvider(
     val id: String,
@@ -64,15 +118,38 @@ enum class IndependentMarketProvider(
     val supportsOptionChain: Boolean,
     val defaultRestBaseUrl: String = "",
     val defaultWebSocketUrl: String = "",
-    val isSecondaryFallback: Boolean = false
+    val isSecondaryFallback: Boolean = false,
+    val requiresCredentials: Boolean = true
 ) {
+    FREE_MODE(
+        id = "FREE_MODE",
+        displayName = "Free Mode (TradingView Widgets + Manual/CSV/Historical)",
+        supportsLiveWebSocket = false,
+        supportsOptionChain = true,
+        defaultRestBaseUrl = "",
+        defaultWebSocketUrl = "",
+        isSecondaryFallback = false,
+        requiresCredentials = false
+    ),
+    TRUEDATA_FUTURE(
+        id = "TRUEDATA_FUTURE",
+        displayName = "TrueData Market Data API (Future Real-Time Adapter)",
+        supportsLiveWebSocket = true,
+        supportsOptionChain = true,
+        defaultRestBaseUrl = "https://history.truedata.in",
+        defaultWebSocketUrl = "wss://push.truedata.in",
+        isSecondaryFallback = false,
+        requiresCredentials = true
+    ),
     DHAN_HQ_LIVE(
         id = "DHAN",
         displayName = "DhanHQ API v2 (NSE/BSE)",
         supportsLiveWebSocket = true,
         supportsOptionChain = true,
         defaultRestBaseUrl = "https://api.dhan.co/v2",
-        defaultWebSocketUrl = "wss://api-feed.dhan.co"
+        defaultWebSocketUrl = "wss://api-feed.dhan.co",
+        isSecondaryFallback = false,
+        requiresCredentials = true
     ),
     DHAN_SECURE_BACKEND(
         id = "DHAN_SECURE_BACKEND",
@@ -80,18 +157,22 @@ enum class IndependentMarketProvider(
         supportsLiveWebSocket = true,
         supportsOptionChain = true,
         defaultRestBaseUrl = "",
-        defaultWebSocketUrl = ""
+        defaultWebSocketUrl = "",
+        isSecondaryFallback = false,
+        requiresCredentials = true
     );
 
     companion object {
-        val DEFAULT_PRIMARY: IndependentMarketProvider = DHAN_HQ_LIVE
+        val DEFAULT_PRIMARY: IndependentMarketProvider = FREE_MODE
 
         val primaryRealTimeProviders: List<IndependentMarketProvider>
-            get() = entries
+            get() = listOf(TRUEDATA_FUTURE, DHAN_HQ_LIVE, DHAN_SECURE_BACKEND)
 
         fun fromId(raw: String?): IndependentMarketProvider {
             val cleaned = raw?.trim().orEmpty()
             return when {
+                cleaned.equals("FREE_MODE", ignoreCase = true) || cleaned.equals("FREE", ignoreCase = true) -> FREE_MODE
+                cleaned.equals("TRUEDATA_FUTURE", ignoreCase = true) || cleaned.equals("TRUEDATA", ignoreCase = true) -> TRUEDATA_FUTURE
                 cleaned.equals("DHAN_SECURE_BACKEND", ignoreCase = true) -> DHAN_SECURE_BACKEND
                 cleaned.equals("DHAN", ignoreCase = true) || cleaned.equals("DHAN_HQ_LIVE", ignoreCase = true) -> DHAN_HQ_LIVE
                 else -> DEFAULT_PRIMARY

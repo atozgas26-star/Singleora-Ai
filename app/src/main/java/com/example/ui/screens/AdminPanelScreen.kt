@@ -313,22 +313,30 @@ fun AdminPanelScreen(
                                     }
                                 }
 
-                                Text("DhanHQ API v2 Exclusive Mode", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                Text("Operating Mode & Market Data Provider (Free-First → Future Real-Time)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    IndependentMarketProvider.primaryRealTimeProviders.forEach { provider ->
+                                    IndependentMarketProvider.entries.forEach { provider ->
                                         FilterChip(
                                             selected = selectedProviderId == provider.id,
                                             enabled = rbacTier.canOperateDiagnostics,
                                             onClick = {
                                                 selectedProviderId = provider.id
-                                                if (provider == IndependentMarketProvider.DHAN_HQ_LIVE) {
+                                                if (provider.defaultRestBaseUrl.isNotBlank()) {
                                                     restBaseUrl = provider.defaultRestBaseUrl
+                                                }
+                                                if (provider.defaultWebSocketUrl.isNotBlank()) {
                                                     wsUrl = provider.defaultWebSocketUrl
                                                 }
                                                 viewModel.setSelectedMarketProvider(provider.id)
+                                                val nextMode = if (provider == IndependentMarketProvider.FREE_MODE) {
+                                                    com.example.domain.model.SignaloraOperatingMode.FREE_MODE
+                                                } else {
+                                                    com.example.domain.model.SignaloraOperatingMode.FUTURE_REAL_TIME_MODE
+                                                }
+                                                viewModel.selectOperatingMode(nextMode)
                                             },
                                             label = { Text(provider.displayName) },
                                             modifier = Modifier.testTag("provider_chip_${provider.id.lowercase()}")
@@ -336,7 +344,7 @@ fun AdminPanelScreen(
                                     }
                                 }
                                 Text(
-                                    text = "DhanHQ API V2 is the ONLY broker data integration. Note: Dhan Trading API does NOT include Market Data API — an active Dhan Data API subscription is required. WebSocket delivers event-based (~1s) updates.",
+                                    text = "FREE MODE (default) works immediately with Official TradingView Widgets, Manual Snapshots, OHLCV/Option Chain CSV, and 5-Min Backtesting. Future Real-Time Mode (TrueData API or DhanHQ API v2) activates ONLY after valid Owner credentials, active Data API subscription, and permissions are verified. Zero order execution.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

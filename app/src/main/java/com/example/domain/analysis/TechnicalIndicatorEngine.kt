@@ -394,4 +394,145 @@ object TechnicalIndicatorEngine {
             trendSummary = trend
         )
     }
+
+    /**
+     * Strict deterministic indicator computation returning `null` for any indicator whose
+     * minimum historical candle count is not satisfied. Never fabricates values.
+     * Intraday VWAP is computed ONLY when `isIntraday == true` and valid positive volume exists.
+     */
+    fun computeStrictIndicators(
+        candles: List<OhlcCandle>,
+        isIntraday: Boolean = true
+    ): StrictIndicatorSnapshot {
+        if (candles.isEmpty()) {
+            return StrictIndicatorSnapshot(candleCount = 0)
+        }
+        val closes = candles.map { it.close }
+        val last = candles.last()
+
+        val ema9 = if (closes.size >= 9) calculateEma(closes, 9) else null
+        val ema21 = if (closes.size >= 21) calculateEma(closes, 21) else null
+        val ema50 = if (closes.size >= 50) calculateEma(closes, 50) else null
+        val ema200 = if (closes.size >= 200) calculateEma(closes, 200) else null
+
+        val supertrend = if (candles.size >= 11) calculateSupertrend(candles) else null
+        val adx = if (candles.size >= 28) calculateAdx(candles, 14) else null
+        val rsi14 = if (closes.size >= 15) calculateRsi(closes, 14) else null
+        val macd = if (closes.size >= 35) calculateMacd(closes) else null
+        val stochRsi = if (closes.size >= 29) calculateStochasticRsi(closes, 14, 14) else null
+        val momentum10 = if (closes.size >= 11) last.close - closes[closes.size - 11] else null
+
+        val hasPositiveVolume = candles.any { it.volume > 0L }
+        val volumeMa20 = if (candles.size >= 20 && hasPositiveVolume) {
+            candles.takeLast(20).map { it.volume.toDouble() }.average()
+        } else null
+        val relativeVolume = if (volumeMa20 != null && volumeMa20 > 0.0) {
+            last.volume.toDouble() / volumeMa20
+        } else null
+        val volumeBreakout = relativeVolume?.let { it >= 1.6 }
+
+        val atr14 = if (candles.size >= 15) calculateAtr(candles, 14) else null
+        val bb = if (closes.size >= 20) calculateBollingerBands(closes, 20, 2.0) else null
+        val volatilityExpansion = if (candles.size >= 28 && atr14 != null) {
+            val prevAtr = calculateAtr(candles.dropLast(5), 14)
+            if (prevAtr > 0.0) (atr14 / prevAtr) >= 1.15 else null
+        } else null
+
+        val intradayVwap = if (isIntraday && hasPositiveVolume) {
+            val totalVol = candles.sumOf { it.volume.toDouble() }
+            if (totalVol > 0.0) {
+                candles.sumOf { ((it.high + it.low + it.close) / 3.0) * it.volume.toDouble() } / totalVol
+            } else null
+        } else null
+
+        val pivot = (last.high + last.low + last.close) / 3.0
+        val r1 = 2.0 * pivot - last.low
+        val s1 = 2.0 * pivot - last.high
+        val lookback = candles.dropLast(1).takeLast(min(20, max(0, candles.size - 1)))
+        val priorHigh = lookback.maxOfOrNull { it.high }
+        val priorLow = lookback.minOfOrNull { it.low }
+        val breakout = priorHigh != null && last.close > priorHigh
+        val breakdown = priorLow != null && last.close < priorLow
+        val patterns = if (candles.size >= 2) detectCandlestickPatterns(candles) else emptyList()
+
+        return StrictIndicatorSnapshot(
+            candleCount = candles.size,
+            ema9 = ema9,
+            ema21 = ema21,
+            ema50 = ema50,
+            ema200 = ema200,
+            supertrendValue = supertrend?.value,
+            supertrendBullish = supertrend?.bullish,
+            adx14 = adx?.adx,
+            rsi14 = rsi14,
+            macdLine = macd?.line,
+            macdSignal = macd?.signal,
+            macdHistogram = macd?.histogram,
+            stochRsi = stochRsi,
+            momentum10 = momentum10,
+            volumeMa20 = volumeMa20,
+            relativeVolume = relativeVolume,
+            volumeBreakout = volumeBreakout,
+            atr14 = atr14,
+            bollingerUpper = bb?.upper,
+            bollingerMiddle = bb?.middle,
+            bollingerLower = bb?.lower,
+            volatilityExpansion = volatilityExpansion,
+            intradayVwap = intradayVwap,
+            pivot = pivot,
+            support1 = s1,
+            resistance1 = r1,
+            breakoutDetected = breakout,
+            breakdownDetected = breakdown,
+            candlestickPatterns = patterns
+        )
+    }
+
+    fun calculateStochasticRsi(closes: List<Double>, rsiPeriod: Int = 14, stochPeriod: Int = 14): Double? {
+        if (closes.size < rsiPeriod + stochPeriod + 1) return null
+        val rsiSeries = mutableListOf<Double>()
+        for (end in (rsiPeriod + 1)..closes.size) {
+            rsiSeries += calculateRsi(closes.subList(0, end), rsiPeriod)
+        }
+        if (rsiSeries.size < stochPeriod) return null
+        val window = rsiSeries.takeLast(stochPeriod)
+        val minRsi = window.minOrNull() ?: return null
+        val maxRsi = window.maxOrNull() ?: return null
+        val current = window.last()
+        val span = maxRsi - minRsi
+        return if (span <= 1e-9) 50.0 else ((current - minRsi) / span) * 100.0
+    }
 }
+
+data class StrictIndicatorSnapshot(
+    val candleCount: Int,
+    val ema9: Double? = null,
+    val ema21: Double? = null,
+    val ema50: Double? = null,
+    val ema200: Double? = null,
+    val supertrendValue: Double? = null,
+    val supertrendBullish: Boolean? = null,
+    val adx14: Double? = null,
+    val rsi14: Double? = null,
+    val macdLine: Double? = null,
+    val macdSignal: Double? = null,
+    val macdHistogram: Double? = null,
+    val stochRsi: Double? = null,
+    val momentum10: Double? = null,
+    val volumeMa20: Double? = null,
+    val relativeVolume: Double? = null,
+    val volumeBreakout: Boolean? = null,
+    val atr14: Double? = null,
+    val bollingerUpper: Double? = null,
+    val bollingerMiddle: Double? = null,
+    val bollingerLower: Double? = null,
+    val volatilityExpansion: Boolean? = null,
+    val intradayVwap: Double? = null,
+    val pivot: Double? = null,
+    val support1: Double? = null,
+    val resistance1: Double? = null,
+    val breakoutDetected: Boolean = false,
+    val breakdownDetected: Boolean = false,
+    val candlestickPatterns: List<String> = emptyList()
+)
+

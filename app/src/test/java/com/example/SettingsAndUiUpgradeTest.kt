@@ -430,7 +430,15 @@ class SettingsAndUiUpgradeTest {
             SignaloraViewModel.resolveEffectiveProviderMode("DHAN_SECURE_BACKEND")
         )
         assertEquals(
-            "DHAN",
+            "FREE_MODE",
+            SignaloraViewModel.resolveEffectiveProviderMode("FREE_MODE")
+        )
+        assertEquals(
+            "TRUEDATA_FUTURE",
+            SignaloraViewModel.resolveEffectiveProviderMode("TRUEDATA_FUTURE")
+        )
+        assertEquals(
+            "FREE_MODE",
             SignaloraViewModel.resolveEffectiveProviderMode("UNKNOWN_LEGACY_MODE")
         )
         assertFalse(DataFreshness.UNAVAILABLE.label.contains("demo", ignoreCase = true))
