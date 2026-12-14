@@ -77,11 +77,7 @@ object IndianMarketCatalog {
         ) {
             return SegmentAvailabilityStatus.LIVE_LICENSED
         }
-        return when (segment) {
-            MarketSegment.EQUITY_DELIVERY,
-            MarketSegment.EQUITY_INTRADAY -> SegmentAvailabilityStatus.DELAYED_PUBLIC
-            else -> SegmentAvailabilityStatus.PENDING_LICENSED_FEED
-        }
+        return SegmentAvailabilityStatus.PENDING_LICENSED_FEED
     }
 
     fun strikeStepFor(indexSymbol: String, spotPrice: Double? = null): Int = when (indexSymbol.uppercase()) {

@@ -268,6 +268,7 @@ fun InstitutionalStatusBadge(
         FeedConnectionStatus.RECONNECTING -> InstitutionalFeedBadgeKind.INFO
         FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED -> InstitutionalFeedBadgeKind.NOT_CONFIGURED
         FeedConnectionStatus.AUTHENTICATION_FAILED,
+        FeedConnectionStatus.TOKEN_EXPIRED,
         FeedConnectionStatus.STALE_OPTION_CHAIN -> InstitutionalFeedBadgeKind.ERROR
         FeedConnectionStatus.OFFLINE,
         FeedConnectionStatus.FEED_DISCONNECTED,

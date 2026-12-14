@@ -153,6 +153,7 @@ fun HomeDashboardScreen(
     val watchlistsState by viewModel.watchlistsState.collectAsStateWithLifecycle()
     val alerts by viewModel.alerts.collectAsStateWithLifecycle()
     val nextBestTradeOpportunity by viewModel.nextBestTradeOpportunity.collectAsStateWithLifecycle()
+    val bestOpportunitySignal by viewModel.bestOpportunitySignal.collectAsStateWithLifecycle()
     val autoExits by viewModel.autoExitAlerts.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
 
@@ -282,10 +283,20 @@ fun HomeDashboardScreen(
                             )
                         }
                     }
+                    MarketBreadthSummaryStrip(quotes = quotes)
                 }
             }
 
-            // 4. Prominent AI SINGLE TRADE SIGNAL (BUY CE / BUY PE / SELL CE / SELL PE / NO TRADE)
+            // 4. Prominent SIGNALORA AI BEST OPPORTUNITY (DhanHQ Multi-Factor Research Engine)
+            item(key = "dhan_best_opportunity") {
+                SignaloraBestOpportunityCard(
+                    signal = bestOpportunitySignal,
+                    onViewFullAnalysis = {},
+                    onOpenSymbol = onOpenSymbol
+                )
+            }
+
+            // 4b. Prominent AI SINGLE TRADE SIGNAL (F&O 7-Pillar Confirmation)
             item(key = "ai_single_trade_signal") {
                 FnoSingleSignalHeroCard(
                     signal = fnoBundle.singleBestSignal,
@@ -1931,64 +1942,179 @@ private fun HomeLiveStatusStrip(
     onOpenFeedHealth: () -> Unit
 ) {
     val ext = LocalSignaloraColors.current
-    val tickOrSync = if (feedState.ticksReceivedCount > 0) {
-        "Tick ${feedState.lastReceivedTickIst}"
-    } else {
-        "Sync ${feedState.lastMarketDataIst}"
+    val isLiveVerified = feedState.connectionStatus == FeedConnectionStatus.LIVE
+    val accentColor = when (feedState.connectionStatus) {
+        FeedConnectionStatus.LIVE -> ext.buy
+        FeedConnectionStatus.CONNECTING,
+        FeedConnectionStatus.RECONNECTING -> ext.electricBlue
+        FeedConnectionStatus.DELAYED,
+        FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED,
+        FeedConnectionStatus.MARKET_CLOSED -> ext.warning
+        FeedConnectionStatus.AUTHENTICATION_FAILED,
+        FeedConnectionStatus.TOKEN_EXPIRED,
+        FeedConnectionStatus.STALE_OPTION_CHAIN,
+        FeedConnectionStatus.OFFLINE,
+        FeedConnectionStatus.FEED_DISCONNECTED -> ext.sell
     }
+    val latencyLabel = if (feedState.lastLatencyMs > 0L) "${feedState.lastLatencyMs} ms" else "-- ms"
+    val lastTickDisplay = if (feedState.ticksReceivedCount > 0L) {
+        "${feedState.lastReceivedTickIst} (${feedState.ticksReceivedCount} ticks)"
+    } else {
+        feedState.lastReceivedTickIst
+    }
+
     Surface(
         onClick = onOpenFeedHealth,
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, ext.cardBorder, RoundedCornerShape(14.dp))
+            .border(
+                width = if (isLiveVerified) 1.4.dp else 1.dp,
+                color = if (isLiveVerified) ext.buy.copy(alpha = 0.55f) else accentColor.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(16.dp)
+            )
             .testTag("home_live_status_strip")
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            accentColor.copy(alpha = 0.11f),
+                            MaterialTheme.colorScheme.surface
+                        )
+                    )
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+            // Top Row: Connection Status Badge + Latency Pill + Chevron
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    InstitutionalStatusBadge(feedStatus = feedState.connectionStatus)
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .background(accentColor, CircleShape)
+                    )
                     Text(
-                        text = "${feedState.lastLatencyMs} ms",
+                        text = feedState.connectionStatus.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = accentColor,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.testTag("home_feed_connection_status")
+                    )
+                    InstitutionalStatusBadge(feedStatus = feedState.connectionStatus)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        color = accentColor.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = latencyLabel,
+                            style = SignaloraMonoSmall,
+                            color = accentColor,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .testTag("home_feed_latency")
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Open Feed Health & Provider Controls",
+                        tint = ext.electricBlue
+                    )
+                }
+            }
+
+            // Provider Name
+            Text(
+                text = feedState.providerName,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("home_feed_provider_name")
+            )
+
+            // Structured 2x2 Live Telemetry Grid: Last Tick Time, Data Freshness, Market Session, Permissions
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "LAST TICK TIME",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = lastTickDisplay,
                         style = SignaloraMonoSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("home_feed_last_tick")
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "DATA FRESHNESS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = feedState.dataFreshnessLabel,
+                        style = SignaloraMonoSmall,
+                        color = accentColor,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("home_feed_freshness")
+                    )
+                }
+            }
+
+            HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.6f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${feedState.marketStatus.label} • ${feedState.subscriptionPermissionsLabel}",
+                    style = SignaloraMonoSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!isLiveVerified) {
+                    Text(
+                        text = if (!feedState.isPrimaryFeedConfigured) "Configure →" else "Inspect →",
+                        style = MaterialTheme.typography.labelSmall,
                         color = ext.electricBlue,
                         fontWeight = FontWeight.Bold
                     )
                 }
-                Text(
-                    text = feedState.providerName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "$tickOrSync • ${feedState.marketStatus.label}",
-                    style = SignaloraMonoSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "Open Feed Health",
-                tint = ext.electricBlue
-            )
         }
     }
 }

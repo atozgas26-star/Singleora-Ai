@@ -221,7 +221,7 @@ class AuthSecurityAndLoginTest {
         )
         override suspend fun fetchMarketEvents(): List<NewsEventItem> = emptyList()
         override fun getTelemetry() = ProviderTelemetry(
-            providerMode = "PUBLIC_DELAYED_FEED",
+            providerMode = "DHAN",
             endpointConfigured = false,
             totalRequests = 0,
             failedRequests = 0,

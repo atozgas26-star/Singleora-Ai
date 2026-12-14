@@ -201,7 +201,7 @@ service cloud.firestore {
 
     function isValidSystemConfig(data) {
       return data.configType is string && data.configType.size() >= 1 && data.configType.size() <= 40 &&
-        data.providerMode in ['PUBLIC_DELAYED_FEED', 'GROWW_API_PROXY', 'LICENSED_PROXY', 'OFFLINE_REFERENCE'] &&
+        data.providerMode in ['DHAN', 'DHAN_HQ_LIVE', 'DHAN_SECURE_BACKEND'] &&
         data.providerBaseUrl is string && data.providerBaseUrl.size() <= 300 &&
         data.refreshIntervalSec is int && data.refreshIntervalSec >= 5 && data.refreshIntervalSec <= 3600 &&
         data.minConfidenceThreshold is int && data.minConfidenceThreshold >= 40 && data.minConfidenceThreshold <= 95 &&

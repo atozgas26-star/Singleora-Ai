@@ -89,7 +89,7 @@ enum class SettingsSectionId(
     val ownerRestricted: Boolean = false
 ) {
     ACCOUNT_OWNER(1, "Account & Owner Access", "Password security, session expiry, RBAC tier & logout", "account profile owner password reset change remember me logout devices role uid rbac sign out", Icons.Default.AdminPanelSettings),
-    MARKET_DATA_PROVIDER(2, "Live Market Data Provider", "Select NSE/BSE live feed, Start/Stop & Reconnect", "market data provider live feed websocket upstox dhan kite truedata start stop", Icons.Default.Router, ownerRestricted = true),
+    MARKET_DATA_PROVIDER(2, "DhanHQ Live Data Provider", "Configure DhanHQ V2 feed, Start/Stop & Reconnect", "dhan dhanhq market data provider live feed websocket rest option chain start stop", Icons.Default.Router, ownerRestricted = true),
     API_CREDENTIALS(3, "API Credentials & WebSocket", "Authorized REST/WSS endpoints, API key & connection test", "api credentials key token rest websocket url tls", Icons.Default.Lock, ownerRestricted = true),
     AI_PREFERENCES(4, "AI Signal Preferences", "Confidence filter, horizon & CE/PE/Equity/Futures scope", "ai signal confidence horizon ce pe options", Icons.Default.AutoAwesome),
     RISK_MANAGEMENT(5, "Risk Management", "Capital baseline, daily loss cap, slippage & emergency stop", "risk capital protection stop loss emergency slippage", Icons.Default.Shield),

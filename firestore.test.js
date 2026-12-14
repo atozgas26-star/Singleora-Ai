@@ -134,8 +134,8 @@ test("Bootstrapped Super Admin (verified email) can manage admins, config, and a
   await assertFails(
     spoofedDb.collection("system_config").doc("global").set({
       configType: "GLOBAL",
-      providerMode: "PUBLIC_DELAYED_FEED",
-      providerBaseUrl: "",
+      providerMode: "DHAN",
+      providerBaseUrl: "https://api.dhan.co/v2",
       refreshIntervalSec: 30,
       minConfidenceThreshold: 65,
       minRiskReward: 1.5,
@@ -159,8 +159,8 @@ test("Bootstrapped Super Admin (verified email) can manage admins, config, and a
   await assertSucceeds(
     superAdminDb.collection("system_config").doc("global").set({
       configType: "GLOBAL",
-      providerMode: "PUBLIC_DELAYED_FEED",
-      providerBaseUrl: "",
+      providerMode: "DHAN",
+      providerBaseUrl: "https://api.dhan.co/v2",
       refreshIntervalSec: 30,
       minConfidenceThreshold: 65,
       minRiskReward: 1.5,
@@ -453,8 +453,8 @@ test("Error logs are immutable and strictly readable only by Super Admin owner, 
   await assertSucceeds(
     superAdminDb.collection("system_config").doc("global").set({
       configType: "GLOBAL",
-      providerMode: "PUBLIC_DELAYED_FEED",
-      providerBaseUrl: "",
+      providerMode: "DHAN",
+      providerBaseUrl: "https://api.dhan.co/v2",
       refreshIntervalSec: 30,
       minConfidenceThreshold: 65,
       minRiskReward: 1.5,
@@ -564,12 +564,12 @@ test("4-Role RBAC isolation: Owner mixed-case self-repair, Admin engine-only upd
     })
   );
 
-  // Owner seeds global config with GROWW_API_PROXY and assigns ADMIN + STAFF roles
+  // Owner seeds global config with DHAN and assigns ADMIN + STAFF roles
   await assertSucceeds(
     mixedCaseOwnerDb.collection("system_config").doc("global").set({
       configType: "GLOBAL",
-      providerMode: "GROWW_API_PROXY",
-      providerBaseUrl: "https://proxy.example.com",
+      providerMode: "DHAN",
+      providerBaseUrl: "https://api.dhan.co/v2",
       refreshIntervalSec: 30,
       minConfidenceThreshold: 65,
       minRiskReward: 1.5,

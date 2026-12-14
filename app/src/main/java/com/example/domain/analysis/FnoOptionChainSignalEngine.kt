@@ -453,25 +453,28 @@ object FnoOptionChainSignalEngine {
             FeedConnectionStatus.CONNECTING,
             FeedConnectionStatus.RECONNECTING,
             FeedConnectionStatus.STALE_OPTION_CHAIN,
-            FeedConnectionStatus.AUTHENTICATION_FAILED
+            FeedConnectionStatus.AUTHENTICATION_FAILED,
+            FeedConnectionStatus.TOKEN_EXPIRED
         )
 
         if (feedBlockedStatus || liveChains.isEmpty()) {
             val permissionReason = when (feedState.connectionStatus) {
                 FeedConnectionStatus.OFFLINE ->
-                    "FEED NOT CONNECTED — Device is offline. Live F&O option chain and signals will resume automatically once internet connectivity returns."
+                    "FEED NOT CONNECTED — Device is offline. Live DhanHQ F&O option chain will resume automatically once internet returns."
                 FeedConnectionStatus.CONNECTING, FeedConnectionStatus.RECONNECTING ->
-                    "FEED NOT CONNECTED — ${feedState.connectionStatus.label} to authorized NSE/BSE live stream. Waiting for fresh ticks before evaluating signals."
+                    "FEED NOT CONNECTED — ${feedState.connectionStatus.label} to DhanHQ live stream. Waiting for fresh updates before evaluating signals."
                 FeedConnectionStatus.STALE_OPTION_CHAIN ->
                     "STALE DATA BLOCK — Option chain timestamps exceeded freshness limits. Signals are automatically blocked to protect capital."
+                FeedConnectionStatus.TOKEN_EXPIRED ->
+                    "TOKEN EXPIRED — DhanHQ access token expired. Refresh token in Owner Control Centre to resume live analysis."
                 FeedConnectionStatus.AUTHENTICATION_FAILED ->
-                    "FEED NOT CONNECTED — Market data provider authentication failed. Verify API credentials in Owner Control Centre."
+                    "FEED NOT CONNECTED — DhanHQ authentication failed or Data API subscription is inactive. Verify credentials in Owner Control Centre."
                 FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED ->
-                    "FEED NOT CONNECTED — No authorized real-time NSE/BSE F&O data provider is configured. Delayed public spot quotes cannot be used for live F&O option signals."
+                    "CONNECTION NOT CONFIGURED — Configure DhanHQ Data API credentials or your secure Dhan backend relay in Owner Control Centre."
                 FeedConnectionStatus.MARKET_CLOSED ->
-                    "FEED NOT CONNECTED — Indian F&O markets are closed or live option-chain feed is inactive. Waiting for authorized live exchange quotes (09:15–15:30 IST)."
+                    "MARKET CLOSED — Indian F&O markets are closed. Live signals wait until the next NSE/BSE session (09:15–15:30 IST)."
                 else ->
-                    "FEED NOT CONNECTED — Live real-time NSE/BSE F&O option-chain feed is unavailable. Signalora AI will never fabricate live prices or simulate live F&O trades."
+                    "FEED NOT CONNECTED — Live DhanHQ NSE/BSE F&O option-chain feed is unavailable. Signalora AI never fabricates live prices."
             }
             return SingleBestFnoSignal(
                 action = FnoSignalAction.FEED_NOT_CONNECTED,
@@ -1016,12 +1019,14 @@ object FnoOptionChainSignalEngine {
                     "${feedState.connectionStatus.label} — Establishing authorized real-time NSE/BSE WebSocket stream."
                 FeedConnectionStatus.STALE_OPTION_CHAIN ->
                     "STALE DATA PROTECTION — Signals automatically blocked until fresh real-time option ticks arrive."
+                FeedConnectionStatus.TOKEN_EXPIRED ->
+                    "TOKEN EXPIRED — DhanHQ access token expired. Refresh token in Owner Control Centre."
                 FeedConnectionStatus.AUTHENTICATION_FAILED ->
-                    "AUTH FAILED — Provider authentication rejected. Re-verify API credentials in Owner Control Centre."
+                    "AUTH FAILED — DhanHQ rejected credentials or Data API subscription is inactive. Verify in Owner Control Centre."
                 FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED ->
-                    "NOT CONFIGURED — Select an authorized real-time NSE/BSE data provider and configure API credentials in Owner Control Centre."
+                    "CONNECTION NOT CONFIGURED — Configure DhanHQ Data API credentials or secure Dhan backend in Owner Control Centre."
                 else ->
-                    "FEED NOT CONNECTED — Live real-time option-chain feed is unavailable. Showing verified status without fabricated quotes."
+                    "FEED NOT CONNECTED — Live DhanHQ option-chain feed is unavailable. Showing verified status without fabricated quotes."
             }
             selectedChain == null || selectedChain.strikes.isEmpty() ->
                 "Selected instrument option chain is unavailable or delayed from feed."

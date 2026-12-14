@@ -476,7 +476,7 @@ private fun MarketDataProviderSubpage(
         ) {
             val activeProvider = SignaloraViewModel.resolveEffectiveProviderMode(prefs.selectedMarketProvider)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                IndependentMarketProvider.entries.forEach { provider ->
+                IndependentMarketProvider.primaryRealTimeProviders.forEach { provider ->
                     FilterChip(
                         selected = activeProvider == provider.id,
                         enabled = canEdit,
@@ -485,8 +485,9 @@ private fun MarketDataProviderSubpage(
                     )
                 }
             }
-            Text("Status: ${feedState.connectionStatus.label} • Service: ${if (isLiveRunning) "RUNNING" else "STOPPED"}", style = SignaloraMonoSmall)
-            Text("Last Tick IST: ${feedState.lastReceivedTickIst} • Latency: ${feedState.lastLatencyMs} ms", style = SignaloraMonoSmall)
+            Text("Status: ${feedState.connectionStatus.label} • Freshness: ${feedState.dataFreshnessLabel}", style = SignaloraMonoSmall)
+            Text("Permissions: ${feedState.subscriptionPermissionsLabel}", style = SignaloraMonoSmall)
+            Text("Last Tick IST: ${feedState.lastReceivedTickIst} • Latency: ${if (feedState.lastLatencyMs > 0L) "${feedState.lastLatencyMs} ms" else "-- ms"}", style = SignaloraMonoSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = { viewModel.startLiveFeed(isAutoStartup = false) },

@@ -147,7 +147,7 @@ class SettingsAndUiUpgradeTest {
         )
         override suspend fun fetchMarketEvents(): List<NewsEventItem> = emptyList()
         override fun getTelemetry() = ProviderTelemetry(
-            providerMode = "PUBLIC_DELAYED_FEED",
+            providerMode = "DHAN",
             endpointConfigured = false,
             totalRequests = 0,
             failedRequests = 0,
@@ -221,10 +221,10 @@ class SettingsAndUiUpgradeTest {
         )
 
         val unconfiguredState = com.example.domain.analysis.LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = "UPSTOX_LIVE",
+            providerMode = "DHAN",
             endpointConfigured = false,
             telemetry = ProviderTelemetry(
-                providerMode = "UPSTOX_LIVE",
+                providerMode = "DHAN",
                 endpointConfigured = false,
                 totalRequests = 0,
                 failedRequests = 0,
@@ -416,21 +416,21 @@ class SettingsAndUiUpgradeTest {
     }
 
     @Test
-    fun `provider resolution normalizes independent providers and removes demo labels`() {
+    fun `provider resolution normalizes all legacy IDs to DhanHQ V2 and removes demo labels`() {
         assertEquals(
-            "PUBLIC_DELAYED_FEED",
-            SignaloraViewModel.resolveEffectiveProviderMode("PUBLIC_DELAYED_FEED")
+            "DHAN",
+            SignaloraViewModel.resolveEffectiveProviderMode("DHAN")
         )
         assertEquals(
-            "UPSTOX_LIVE",
-            SignaloraViewModel.resolveEffectiveProviderMode("UPSTOX_LIVE")
-        )
-        assertEquals(
-            "DHAN_HQ_LIVE",
+            "DHAN",
             SignaloraViewModel.resolveEffectiveProviderMode("DHAN_HQ_LIVE")
         )
         assertEquals(
-            "PUBLIC_DELAYED_FEED",
+            "DHAN_SECURE_BACKEND",
+            SignaloraViewModel.resolveEffectiveProviderMode("DHAN_SECURE_BACKEND")
+        )
+        assertEquals(
+            "DHAN",
             SignaloraViewModel.resolveEffectiveProviderMode("UNKNOWN_LEGACY_MODE")
         )
         assertFalse(DataFreshness.UNAVAILABLE.label.contains("demo", ignoreCase = true))

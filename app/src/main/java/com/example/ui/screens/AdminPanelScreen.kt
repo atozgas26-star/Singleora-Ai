@@ -93,19 +93,28 @@ fun AdminPanelScreen(
     val feedHealthLogs by viewModel.feedHealthLogs.collectAsStateWithLifecycle()
     val configHistory by viewModel.configHistory.collectAsStateWithLifecycle()
     val maskedCredentials by viewModel.maskedCredentialSummary.collectAsStateWithLifecycle()
+    val dataValidationReport by viewModel.dataValidationReport.collectAsStateWithLifecycle()
+    val feedHealthReport by viewModel.feedHealthReport.collectAsStateWithLifecycle()
     val rbacTier by viewModel.rbacTier.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
 
     var tab by remember { mutableIntStateOf(0) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var showRefreshTokenDialog by remember { mutableStateOf(false) }
+    var refreshTokenInput by remember { mutableStateOf("") }
 
     var selectedProviderId by remember(prefs.selectedMarketProvider) {
         mutableStateOf(SignaloraViewModel.resolveEffectiveProviderMode(prefs.selectedMarketProvider))
     }
-    var restBaseUrl by remember(prefs.providerRestBaseUrl) { mutableStateOf(prefs.providerRestBaseUrl) }
-    var wsUrl by remember(prefs.providerWebSocketUrl) { mutableStateOf(prefs.providerWebSocketUrl) }
-    var apiKey by remember(prefs.providerApiKey) { mutableStateOf(prefs.providerApiKey) }
-    var accessToken by remember(prefs.providerAccessToken) { mutableStateOf(prefs.providerAccessToken) }
+    var restBaseUrl by remember(prefs.providerRestBaseUrl) {
+        mutableStateOf(prefs.providerRestBaseUrl.ifBlank { IndependentMarketProvider.DHAN_HQ_LIVE.defaultRestBaseUrl })
+    }
+    var wsUrl by remember(prefs.providerWebSocketUrl) {
+        mutableStateOf(prefs.providerWebSocketUrl.ifBlank { IndependentMarketProvider.DHAN_HQ_LIVE.defaultWebSocketUrl })
+    }
+    var apiKey by remember { mutableStateOf("") }
+    // Never pre-populate raw access token into UI state after saving!
+    var accessToken by remember { mutableStateOf("") }
     var clientId by remember(prefs.providerClientId) { mutableStateOf(prefs.providerClientId) }
 
     var minConf by remember(systemConfig) { mutableStateOf(systemConfig.minConfidenceThreshold.toString()) }
@@ -137,9 +146,9 @@ fun AdminPanelScreen(
     val wsValidation = remember(wsUrl) {
         SettingsSecurityValidators.validateProviderWebSocketUrl(wsUrl, allowBlank = true)
     }
-    val isLiveProviderConfigured = IndependentMarketProvider.isAuthorizedLiveProvider(selectedProviderId) &&
-        ((restBaseUrl.isNotBlank() && restValidation.isValid) || (wsUrl.isNotBlank() && wsValidation.isValid)) &&
-        (apiKey.isNotBlank() || accessToken.isNotBlank())
+    val isLiveProviderConfigured = feedState.isPrimaryFeedConfigured ||
+        (selectedProviderId == IndependentMarketProvider.DHAN_SECURE_BACKEND.id && restValidation.isValid && restBaseUrl.isNotBlank() && !restBaseUrl.contains("api.dhan.co", true)) ||
+        (clientId.isNotBlank() && accessToken.isNotBlank())
 
     fun resetLocalEditsToSaved() {
         selectedProviderId = SignaloraViewModel.resolveEffectiveProviderMode(prefs.selectedMarketProvider)
@@ -304,48 +313,79 @@ fun AdminPanelScreen(
                                     }
                                 }
 
-                                Text("Select Authorized NSE/BSE Data Provider", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                Text("DhanHQ API v2 Exclusive Mode", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    IndependentMarketProvider.entries.forEach { provider ->
+                                    IndependentMarketProvider.primaryRealTimeProviders.forEach { provider ->
                                         FilterChip(
                                             selected = selectedProviderId == provider.id,
                                             enabled = rbacTier.canOperateDiagnostics,
                                             onClick = {
                                                 selectedProviderId = provider.id
+                                                if (provider == IndependentMarketProvider.DHAN_HQ_LIVE) {
+                                                    restBaseUrl = provider.defaultRestBaseUrl
+                                                    wsUrl = provider.defaultWebSocketUrl
+                                                }
                                                 viewModel.setSelectedMarketProvider(provider.id)
                                             },
-                                            label = { Text(provider.displayName.substringBefore(" (")) },
+                                            label = { Text(provider.displayName) },
                                             modifier = Modifier.testTag("provider_chip_${provider.id.lowercase()}")
                                         )
                                     }
                                 }
+                                Text(
+                                    text = "DhanHQ API V2 is the ONLY broker data integration. Note: Dhan Trading API does NOT include Market Data API — an active Dhan Data API subscription is required. WebSocket delivers event-based (~1s) updates.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
 
                                 if (diag.isRunningCheck) {
                                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                                 }
 
                                 HorizontalDivider(color = ext.cardBorder)
-                                Text("Service State: ${if (isLiveRunning) "RUNNING" else "STOPPED"} • Device Network: ${if (isNetworkOnline) "ONLINE" else "OFFLINE"}", style = SignaloraMonoSmall)
-                                Text("Data Provider: ${feedState.providerName}", style = SignaloraMonoSmall)
-                                Text("WebSocket Stream: ${feedState.websocketStatus}", style = SignaloraMonoSmall)
+                                Text("Dhan API Connection: ${feedState.connectionStatus.label} • Network: ${if (isNetworkOnline) "ONLINE" else "OFFLINE"}", style = SignaloraMonoSmall)
+                                Text("Data API Subscription: ${feedHealthReport.dataApiSubscriptionStatus}", style = SignaloraMonoSmall)
+                                Text("Token Expiration: ${feedHealthReport.tokenExpirationStatus}", style = SignaloraMonoSmall)
+                                Text("REST API Health: ${feedHealthReport.restApiHealth}", style = SignaloraMonoSmall)
+                                Text("WebSocket Health: ${feedHealthReport.webSocketHealth}", style = SignaloraMonoSmall)
+                                Text("Instrument Master: ${feedHealthReport.instrumentMasterStatus}", style = SignaloraMonoSmall)
+                                Text("Data Validation: ${dataValidationReport.summary}", style = MaterialTheme.typography.bodySmall, color = if (dataValidationReport.isValidForActionableSignals) ext.buy else ext.warning)
                                 Text("Last Diagnostic (${diag.lastCheckedIst}): ${diag.lastDiagnosticMessage}", style = MaterialTheme.typography.bodySmall, color = ext.electricBlue)
 
+                                // Required 5 Owner Control Centre Diagnostic & Operations Buttons
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     Button(
                                         onClick = { viewModel.testProviderConnection() },
                                         enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
                                         colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
                                         modifier = Modifier.weight(1f).testTag("owner_test_connection_btn")
-                                    ) { Text("Test Connection") }
+                                    ) { Text("TEST CONNECTION") }
+                                    OutlinedButton(
+                                        onClick = { showRefreshTokenDialog = true },
+                                        enabled = rbacTier.canManageAdminsAndSystemConfig,
+                                        modifier = Modifier.weight(1f).testTag("owner_refresh_token_btn")
+                                    ) { Text("REFRESH TOKEN") }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.reconnectMarketFeed() },
+                                        enabled = rbacTier.canOperateDiagnostics,
+                                        modifier = Modifier.weight(1f).testTag("owner_reconnect_feed_btn")
+                                    ) { Text("RECONNECT FEED") }
                                     OutlinedButton(
                                         onClick = { viewModel.syncExchangeInstrumentMaster() },
                                         enabled = !diag.isRunningCheck && rbacTier.canOperateDiagnostics,
                                         modifier = Modifier.weight(1f).testTag("owner_sync_master_btn")
-                                    ) { Text("Sync Master") }
+                                    ) { Text("REFRESH INSTRUMENTS") }
                                 }
+                                OutlinedButton(
+                                    onClick = { viewModel.runFullDataValidation() },
+                                    enabled = rbacTier.canOperateDiagnostics,
+                                    modifier = Modifier.fillMaxWidth().testTag("owner_run_validation_btn")
+                                ) { Text("RUN DATA VALIDATION") }
                             }
                         }
                     }
@@ -371,8 +411,8 @@ fun AdminPanelScreen(
                                 )
                             }
                         ) {
-                            Text("Credentials Status: $maskedCredentials", style = SignaloraMonoSmall)
-                            Text("Auth Status: ${diag.authStatus}", style = SignaloraMonoSmall)
+                            Text("Vault Status (AES-256-GCM): $maskedCredentials", style = SignaloraMonoSmall)
+                            Text("Auth Status: ${diag.authStatus} • Token: ${diag.tokenExpirationStatus}", style = SignaloraMonoSmall)
                             OutlinedTextField(
                                 value = restBaseUrl,
                                 onValueChange = { restBaseUrl = it },
@@ -381,11 +421,11 @@ fun AdminPanelScreen(
                                 supportingText = {
                                     val err = restValidation.errorMessage
                                     Text(
-                                        text = err ?: "Example: https://api.provider.in (REST snapshot base URL)",
+                                        text = err ?: "Official: https://api.dhan.co/v2 OR your Secure Dhan Backend HTTPS URL",
                                         color = if (err != null) ext.sell else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 },
-                                label = { Text("Authorized REST API Base URL (https://)") },
+                                label = { Text("DhanHQ / Secure Backend REST URL (https://)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("owner_rest_url_input")
                             )
@@ -397,39 +437,30 @@ fun AdminPanelScreen(
                                 supportingText = {
                                     val err = wsValidation.errorMessage
                                     Text(
-                                        text = err ?: "Example: wss://stream.provider.in/ws (Real-time tick feed)",
+                                        text = err ?: "Official: wss://api-feed.dhan.co OR your Secure Dhan Backend WSS URL",
                                         color = if (err != null) ext.sell else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 },
-                                label = { Text("Authorized WebSocket Stream URL (wss://)") },
+                                label = { Text("DhanHQ / Secure Backend WebSocket URL (wss://)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("owner_ws_url_input")
                             )
                             OutlinedTextField(
-                                value = apiKey,
-                                onValueChange = { apiKey = it },
+                                value = clientId,
+                                onValueChange = { clientId = it },
                                 enabled = canManageConfig,
-                                visualTransformation = PasswordVisualTransformation(),
-                                label = { Text("Provider API Key (Masked)") },
+                                label = { Text("Dhan Client ID (Encrypted at Rest)") },
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("owner_api_key_input")
+                                modifier = Modifier.fillMaxWidth().testTag("owner_client_id_input")
                             )
                             OutlinedTextField(
                                 value = accessToken,
                                 onValueChange = { accessToken = it },
                                 enabled = canManageConfig,
                                 visualTransformation = PasswordVisualTransformation(),
-                                label = { Text("Provider Access Token / Bearer Token (Masked)") },
+                                label = { Text("Dhan Access Token (Hidden After Save — Leave Blank to Keep)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("owner_access_token_input")
-                            )
-                            OutlinedTextField(
-                                value = clientId,
-                                onValueChange = { clientId = it },
-                                enabled = canManageConfig,
-                                label = { Text("Client ID (Optional)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("owner_client_id_input")
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 Button(
@@ -437,29 +468,31 @@ fun AdminPanelScreen(
                                         viewModel.saveProviderCredentialsAsOwner(
                                             restBaseUrl = restBaseUrl,
                                             webSocketUrl = wsUrl,
-                                            apiKey = apiKey,
+                                            apiKey = "",
                                             accessToken = accessToken,
                                             clientId = clientId
                                         )
+                                        // Clear raw token from UI memory immediately after save
+                                        accessToken = ""
                                     },
                                     enabled = canManageConfig && restValidation.isValid && wsValidation.isValid,
                                     colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
                                     modifier = Modifier.weight(1f).testTag("save_and_test_provider_button")
                                 ) {
-                                    Text("Save & Test Connection")
+                                    Text("Encrypt, Save & Test")
                                 }
                                 OutlinedButton(
                                     onClick = {
                                         viewModel.clearProviderCredentialsAsOwner()
-                                        restBaseUrl = ""
-                                        wsUrl = ""
+                                        restBaseUrl = IndependentMarketProvider.DHAN_HQ_LIVE.defaultRestBaseUrl
+                                        wsUrl = IndependentMarketProvider.DHAN_HQ_LIVE.defaultWebSocketUrl
                                         apiKey = ""
                                         accessToken = ""
                                         clientId = ""
                                     },
                                     enabled = canManageConfig
                                 ) {
-                                    Text("Clear", color = ext.sell)
+                                    Text("Clear Vault", color = ext.sell)
                                 }
                             }
                         }
@@ -689,8 +722,8 @@ fun AdminPanelScreen(
                                 onClick = {
                                     viewModel.saveSystemConfigAsSuperAdmin(
                                         systemConfig.copy(
-                                            providerMode = IndependentMarketProvider.PUBLIC_DELAYED_FEED.id,
-                                            providerBaseUrl = "",
+                                            providerMode = IndependentMarketProvider.DHAN_HQ_LIVE.id,
+                                            providerBaseUrl = IndependentMarketProvider.DHAN_HQ_LIVE.defaultRestBaseUrl,
                                             refreshIntervalSec = (refreshSec.toLongOrNull() ?: 30L).coerceIn(5L, 3600L),
                                             minConfidenceThreshold = (minConf.toLongOrNull() ?: 65L).coerceIn(40L, 95L),
                                             minRiskReward = (minRr.toDoubleOrNull() ?: 1.5).coerceIn(1.0, 10.0),
@@ -778,7 +811,7 @@ fun AdminPanelScreen(
             icon = { Icon(Icons.Default.Lock, contentDescription = null, tint = ext.sell) },
             title = { Text("Reset Owner Control Centre to Safe Defaults?") },
             text = {
-                Text("This resets the market provider to Public Delayed NSE/BSE Spot Feed, clears saved API credentials and endpoints, stops the live WebSocket stream, and enables Private Owner Testing Mode.")
+                Text("This clears saved market provider API credentials and custom endpoints, stops the live WebSocket stream, resets to the default authorized NSE/BSE provider awaiting credentials, and enables Private Owner Testing Mode.")
             },
             confirmButton = {
                 Button(
@@ -791,6 +824,51 @@ fun AdminPanelScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showResetConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showRefreshTokenDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showRefreshTokenDialog = false
+                refreshTokenInput = ""
+            },
+            icon = { Icon(Icons.Default.Refresh, contentDescription = null, tint = ext.electricBlue) },
+            title = { Text("Refresh DhanHQ Access Token") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Paste your new DhanHQ API V2 Access Token. It is encrypted via Android Keystore AES-256-GCM and never displayed again after saving.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = refreshTokenInput,
+                        onValueChange = { refreshTokenInput = it },
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("New DhanHQ Access Token") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("refresh_token_dialog_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val token = refreshTokenInput
+                        refreshTokenInput = ""
+                        showRefreshTokenDialog = false
+                        viewModel.refreshDhanTokenAsOwner(token)
+                    },
+                    enabled = refreshTokenInput.trim().length >= 10,
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite)
+                ) { Text("Save & Reconnect") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showRefreshTokenDialog = false
+                    refreshTokenInput = ""
+                }) { Text("Cancel") }
             }
         )
     }

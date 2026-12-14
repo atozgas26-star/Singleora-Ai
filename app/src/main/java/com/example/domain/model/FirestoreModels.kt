@@ -329,7 +329,7 @@ data class AdminRoleDoc(
 data class SystemConfigDoc(
     @DocumentId val id: String = "",
     val configType: String = "GLOBAL",
-    val providerMode: String = "PUBLIC_DELAYED_FEED",
+    val providerMode: String = "DHAN",
     val providerBaseUrl: String = "",
     val refreshIntervalSec: Long = 30L,
     val minConfidenceThreshold: Long = 65L,

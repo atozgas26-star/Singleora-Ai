@@ -158,7 +158,16 @@ data class MarketQuote(
     val freshness: DataFreshness,
     val sourceLabel: String,
     val candles: List<OhlcCandle> = emptyList(),
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val averageTradedPrice: Double? = null,
+    val buyQuantity: Long? = null,
+    val sellQuantity: Long? = null,
+    val openInterest: Long? = null,
+    val bestBidPrice: Double? = null,
+    val bestBidQty: Long? = null,
+    val bestAskPrice: Double? = null,
+    val bestAskQty: Long? = null,
+    val localReceiptEpochMs: Long? = null
 )
 
 data class TechnicalIndicators(
@@ -394,7 +403,14 @@ data class ProviderTelemetry(
     val duplicateTicksBlockedCount: Long = 0L,
     val staleTicksBlockedCount: Long = 0L,
     val missingTickAlertsCount: Long = 0L,
-    val lastTickIst: String = "No live ticks received yet"
+    val lastTickIst: String = "No live updates received yet",
+    val subscriptionPermissionsStatus: String = "Dhan Data API not verified",
+    val lastExchangeTimestampEpochSec: Long? = null,
+    val tokenValidityStatus: String = "Not verified",
+    val restApiHealth: String = "Not checked",
+    val webSocketHealth: String = "OFFLINE",
+    val lastUpdateAgeSec: Long? = null,
+    val reconnectionHistory: List<String> = emptyList()
 )
 
 enum class AutomaticScanStatus(val label: String) {

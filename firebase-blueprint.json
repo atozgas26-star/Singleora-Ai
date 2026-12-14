@@ -171,7 +171,7 @@
       "type": "object",
       "properties": {
         "configType": { "type": "string" },
-        "providerMode": { "type": "string", "enum": ["PUBLIC_DELAYED_FEED", "GROWW_API_PROXY", "LICENSED_PROXY", "OFFLINE_REFERENCE"] },
+        "providerMode": { "type": "string", "enum": ["DHAN", "DHAN_HQ_LIVE", "DHAN_SECURE_BACKEND"] },
         "providerBaseUrl": { "type": "string" },
         "refreshIntervalSec": { "type": "integer" },
         "minConfidenceThreshold": { "type": "integer" },

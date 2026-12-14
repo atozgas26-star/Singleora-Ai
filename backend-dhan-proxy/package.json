@@ -1,0 +1,16 @@
+{
+  "name": "signalora-dhan-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Read-only DhanHQ API V2 HTTPS/WSS market-data relay for SIGNALORA AI. Keeps Dhan credentials server-side and strictly blocks all order execution endpoints.",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

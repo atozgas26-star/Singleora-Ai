@@ -6,22 +6,32 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.firebase.AppCheckDiagnosticReport
+import com.example.data.firebase.RecordedSignalPerformanceSummary
+import com.example.data.firebase.SignalHistoryRepository
 import com.example.data.firebase.SignaloraAiRepository
 import com.example.data.firebase.SignaloraRepository
 import com.example.data.firebase.StudioAspectRatio
 import com.example.data.firebase.StudioImageResolution
 import com.example.data.firebase.verifyAndRefreshAppCheckToken
 import com.example.data.local.LocalAppPreferences
+import com.example.data.local.OwnerDataConfiguration
 import com.example.data.local.PreferencesRepository
 import com.example.data.market.HybridIndianMarketDataProvider
 import com.example.data.market.IndependentProviderConfig
 import com.example.data.market.IndianMarketCatalog
+import com.example.data.market.InstrumentMasterRepository
+import com.example.data.market.InstrumentMasterSyncReport
 import com.example.data.market.LiveMarketTick
 import com.example.data.market.MarketDataProvider
 import com.example.data.market.WebSocketFeedMetrics
 import com.example.domain.analysis.AutomaticExitUpdate
 import com.example.domain.analysis.AutomaticSignalEngine
 import com.example.domain.analysis.BacktestAndValidationEngine
+import com.example.domain.analysis.BestOpportunitySignal
+import com.example.domain.analysis.BestSignalAction
+import com.example.domain.analysis.BestSignalSelector
+import com.example.domain.analysis.FeedHealthMonitor
+import com.example.domain.analysis.FeedHealthReport
 import com.example.domain.analysis.FnoDashboardBundle
 import com.example.domain.analysis.FnoOptionChainSignalEngine
 import com.example.domain.analysis.FnoSignalAction
@@ -37,6 +47,8 @@ import com.example.domain.analysis.SignalGeneratorEngine
 import com.example.domain.analysis.StrictEvidenceScoringEngine
 import com.example.domain.analysis.TechnicalIndicatorEngine
 import com.example.domain.analysis.ThreeSegmentGlobalSignalEngine
+import com.example.domain.validation.MarketDataValidationReport
+import com.example.domain.validation.MarketDataValidator
 import com.example.domain.model.AdminRoleDoc
 import com.example.domain.model.AlertItemDoc
 import com.example.domain.model.AuditLogDoc
@@ -161,7 +173,8 @@ class SignaloraViewModel(
     private val authEmailVerifiedOverride: Boolean? = null,
     private val isNetworkOnlineProvider: () -> Boolean = { true },
     private val networkOnlineFlow: StateFlow<Boolean>? = null,
-    private val authGateway: SignaloraAuthGateway = FirebaseAuthGateway()
+    private val authGateway: SignaloraAuthGateway = FirebaseAuthGateway(),
+    private val ownerDataConfig: OwnerDataConfiguration? = null
 ) : ViewModel() {
 
     companion object {
@@ -601,6 +614,68 @@ class SignaloraViewModel(
 
     val webSocketMetrics: StateFlow<WebSocketFeedMetrics> = marketDataProvider.webSocketMetrics
 
+    private val fallbackInstrumentMasterRepo = InstrumentMasterRepository()
+
+    private val _dataValidationReport = MutableStateFlow(
+        MarketDataValidationReport(
+            isValidForActionableSignals = false,
+            marketStatus = IndianMarketClock.getMarketStatus(),
+            issues = emptyList(),
+            validatedAtIst = IndianMarketClock.formatIstShort(System.currentTimeMillis()),
+            summary = "CONNECTION NOT CONFIGURED: Configure DhanHQ Data API credentials or secure Dhan backend."
+        )
+    )
+    val dataValidationReport: StateFlow<MarketDataValidationReport> = _dataValidationReport.asStateFlow()
+
+    private val _feedHealthReport = MutableStateFlow(
+        FeedHealthReport(
+            overallStatus = FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED,
+            restApiHealth = "Not checked",
+            webSocketHealth = "OFFLINE",
+            dataApiSubscriptionStatus = "Dhan Data API subscription not verified",
+            tokenExpirationStatus = "Not verified",
+            instrumentMasterStatus = "Core IDs loaded • Run Refresh Instruments",
+            feedLatencyMs = 0L,
+            lastUpdateAgeSec = null,
+            lastSuccessfulUpdateIst = "No market data received yet",
+            deliveryNote = "DhanHQ event-based feed (~1s updates, not tick-by-tick)",
+            reconnectionHistory = emptyList(),
+            errorLogs = emptyList(),
+            isHealthyForLiveTradingResearch = false
+        )
+    )
+    val feedHealthReport: StateFlow<FeedHealthReport> = _feedHealthReport.asStateFlow()
+
+    private val _bestOpportunitySignal = MutableStateFlow(
+        BestOpportunitySignal(
+            action = BestSignalAction.NO_TRADE,
+            instrumentName = "SIGNALORA AI Research Gate",
+            instrumentSymbol = "NO_TRADE",
+            instrumentType = "NONE",
+            generationTimeIst = IndianMarketClock.formatIstShort(System.currentTimeMillis()),
+            signalExpiryIst = IndianMarketClock.formatIstShort(System.currentTimeMillis()),
+            dataFreshness = com.example.domain.model.DataFreshness.UNAVAILABLE,
+            technicalConfirmationSummary = "Awaiting verified DhanHQ data",
+            optionsConfirmationSummary = "Awaiting verified DhanHQ option chain",
+            volumeConfirmationSummary = "Awaiting verified DhanHQ volume",
+            marketStructureSummary = "No directional alignment yet",
+            orderFlowProxySummary = "No verified order-book proxy",
+            confidenceScore = 0,
+            factorBreakdown = emptyList(),
+            invalidationConditions = listOf("Configure DhanHQ Data API credentials or secure Dhan backend."),
+            volatilityRiskNote = "Capital preservation active — no trade recommended",
+            statusReason = "CONNECTION NOT CONFIGURED: Awaiting verified DhanHQ Data API connection."
+        )
+    )
+    val bestOpportunitySignal: StateFlow<BestOpportunitySignal> = _bestOpportunitySignal.asStateFlow()
+
+    val recordedPerformanceSummary: StateFlow<RecordedSignalPerformanceSummary> = signalHistoryState
+        .map { state ->
+            val docs = (state as? UiState.Success)?.data.orEmpty()
+            SignalHistoryRepository.computePerformanceSummary(docs)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), RecordedSignalPerformanceSummary())
+
     val configHistory: StateFlow<List<ConfigHistoryEntry>> = combine(
         localPreferences,
         auditLogsList
@@ -626,15 +701,14 @@ class SignaloraViewModel(
     ) { prefs, diag, tel ->
         val restValid = SettingsSecurityValidators.validateProviderRestUrl(prefs.providerRestBaseUrl, allowBlank = false).isValid
         val wsValid = SettingsSecurityValidators.validateProviderWebSocketUrl(prefs.providerWebSocketUrl, allowBlank = false).isValid
-        val rawBuildKey = com.example.BuildConfig.MARKET_DATA_API_KEY.trim()
-        val hasBuildKey = rawBuildKey.isNotEmpty() && rawBuildKey != "MARKET_DATA_API_KEY_DEFAULT_VALUE"
-        val hasApiKey = prefs.providerApiKey.isNotBlank() || hasBuildKey
-        val hasToken = prefs.providerAccessToken.isNotBlank() || diag.authStatus.contains("Authenticated", ignoreCase = true)
+        val providerCfg = buildProviderConfig(prefs)
+        val hasApiKey = providerCfg.apiKey.isNotBlank()
+        val hasToken = providerCfg.accessToken.isNotBlank() || diag.authStatus.contains("Authenticated", ignoreCase = true)
         val masked = SettingsSecurityValidators.formatMaskedProviderCredentialStatus(
             hasApiKey = hasApiKey,
             hasAccessToken = hasToken,
-            hasValidRestUrl = restValid || tel.endpointConfigured,
-            hasValidWsUrl = wsValid
+            hasValidRestUrl = restValid || providerCfg.hasValidRestEndpoint || tel.endpointConfigured,
+            hasValidWsUrl = wsValid || providerCfg.hasValidWebSocketEndpoint
         )
         if (prefs.maskSensitiveValuesInUi) masked else "$masked (Secrets Protected)"
     }.stateIn(
@@ -697,14 +771,52 @@ class SignaloraViewModel(
         resolveEffectiveProviderMode(prefs.selectedMarketProvider)
 
     private fun buildProviderConfig(prefs: LocalAppPreferences): IndependentProviderConfig {
-        val providerId = effectiveProviderMode(prefs)
+        val vault = ownerDataConfig?.load()
+        val buildRestUrl = runCatching { com.example.BuildConfig.MARKET_DATA_REST_URL }.getOrDefault("").trim()
+            .takeUnless { it.isBlank() || it == "MARKET_DATA_REST_URL_DEFAULT_VALUE" }.orEmpty()
+        val buildWsUrl = runCatching { com.example.BuildConfig.MARKET_DATA_WS_URL }.getOrDefault("").trim()
+            .takeUnless { it.isBlank() || it == "MARKET_DATA_WS_URL_DEFAULT_VALUE" }.orEmpty()
+        val buildBackendRest = runCatching { com.example.BuildConfig.MARKET_DATA_BACKEND_REST_URL }.getOrDefault("").trim()
+            .takeUnless { it.isBlank() || it == "MARKET_DATA_BACKEND_REST_URL_DEFAULT_VALUE" }.orEmpty()
+        val buildBackendWs = runCatching { com.example.BuildConfig.MARKET_DATA_BACKEND_WS_URL }.getOrDefault("").trim()
+            .takeUnless { it.isBlank() || it == "MARKET_DATA_BACKEND_WS_URL_DEFAULT_VALUE" }.orEmpty()
+        val buildAccessToken = runCatching { com.example.BuildConfig.MARKET_DATA_ACCESS_TOKEN }.getOrDefault("").trim()
+            .takeUnless { it.isBlank() || it == "MARKET_DATA_ACCESS_TOKEN_DEFAULT_VALUE" }.orEmpty()
+        val buildClientId = runCatching { com.example.BuildConfig.MARKET_DATA_CLIENT_ID }.getOrDefault("").trim()
+            .takeUnless { it.isBlank() || it == "MARKET_DATA_CLIENT_ID_DEFAULT_VALUE" }.orEmpty()
+
+        val rawRest = prefs.providerRestBaseUrl.ifBlank { vault?.restBaseUrl.orEmpty() }.ifBlank { buildRestUrl }
+        val rawWs = prefs.providerWebSocketUrl.ifBlank { vault?.webSocketUrl.orEmpty() }.ifBlank { buildWsUrl }
+        val isCustomBackendRest = rawRest.startsWith("https://", ignoreCase = true) && !rawRest.contains("api.dhan.co", ignoreCase = true)
+        val isCustomBackendWs = rawWs.startsWith("wss://", ignoreCase = true) && !rawWs.contains("api-feed.dhan.co", ignoreCase = true)
+
+        val effectiveBackendRest = vault?.backendRestUrl?.ifBlank { null }
+            ?: if (isCustomBackendRest) rawRest else buildBackendRest
+        val effectiveBackendWs = vault?.backendWsUrl?.ifBlank { null }
+            ?: if (isCustomBackendWs) rawWs else buildBackendWs
+
+        val providerId = if (effectiveBackendRest.isNotBlank() || effectiveBackendWs.isNotBlank() ||
+            prefs.selectedMarketProvider.equals(IndependentMarketProvider.DHAN_SECURE_BACKEND.id, ignoreCase = true)
+        ) {
+            IndependentMarketProvider.DHAN_SECURE_BACKEND.id
+        } else {
+            effectiveProviderMode(prefs)
+        }
+
+        val resolvedClientId = vault?.clientId?.ifBlank { null }
+            ?: prefs.providerClientId.ifBlank { buildClientId }
+        val resolvedToken = vault?.accessToken?.ifBlank { null }
+            ?: prefs.providerAccessToken.ifBlank { buildAccessToken }
+
         return IndependentProviderConfig(
             providerId = providerId,
-            restBaseUrl = prefs.providerRestBaseUrl,
-            webSocketUrl = prefs.providerWebSocketUrl,
-            apiKey = prefs.providerApiKey,
-            accessToken = prefs.providerAccessToken,
-            clientId = prefs.providerClientId
+            restBaseUrl = if (isCustomBackendRest) IndependentMarketProvider.DHAN_HQ_LIVE.defaultRestBaseUrl else rawRest.ifBlank { IndependentMarketProvider.DHAN_HQ_LIVE.defaultRestBaseUrl },
+            webSocketUrl = if (isCustomBackendWs) IndependentMarketProvider.DHAN_HQ_LIVE.defaultWebSocketUrl else rawWs.ifBlank { IndependentMarketProvider.DHAN_HQ_LIVE.defaultWebSocketUrl },
+            apiKey = "",
+            accessToken = resolvedToken,
+            clientId = resolvedClientId,
+            backendRestUrl = effectiveBackendRest,
+            backendWsUrl = effectiveBackendWs
         )
     }
 
@@ -1286,6 +1398,43 @@ class SignaloraViewModel(
             )
         }
 
+        // 6. Strict DhanHQ MarketDataValidator + FeedHealthMonitor + BestSignalSelector (Single Best Opportunity)
+        val hybridProvider = marketDataProvider as? HybridIndianMarketDataProvider
+        val masterRepo = hybridProvider?.instrumentMasterRepository ?: fallbackInstrumentMasterRepo
+        val validationReport = MarketDataValidator.runFullValidation(
+            isNetworkOnline = _isNetworkOnline.value,
+            isConnectionConfigured = latestProviderCfg.isReadyForLiveStreaming || latestTelemetry.endpointConfigured,
+            profileVerification = marketDataProvider.getLastProfileVerification(),
+            telemetry = latestTelemetry,
+            webSocketMetrics = marketDataProvider.webSocketMetrics.value,
+            quotes = quotes,
+            optionChains = chainsMap,
+            instrumentMasterRepository = masterRepo,
+            nowEpochMillis = now
+        )
+        _dataValidationReport.value = validationReport
+        _feedHealthReport.value = FeedHealthMonitor.buildReport(
+            isNetworkOnline = _isNetworkOnline.value,
+            isConnectionConfigured = latestProviderCfg.isReadyForLiveStreaming || latestTelemetry.endpointConfigured,
+            profileVerification = marketDataProvider.getLastProfileVerification(),
+            telemetry = latestTelemetry,
+            webSocketMetrics = marketDataProvider.webSocketMetrics.value,
+            instrumentSyncReport = masterRepo.getLastSyncReport(),
+            quotes = quotes,
+            nowEpochMillis = now
+        )
+        _bestOpportunitySignal.value = withContext(Dispatchers.Default) {
+            BestSignalSelector.selectBestOpportunity(
+                validationReport = validationReport,
+                quotes = quotes,
+                optionChains = chainsMap,
+                futuresMap = futuresMap,
+                optionChainRepository = hybridProvider?.optionChainRepository,
+                timeframe = _selectedTimeframe.value,
+                nowEpochMillis = now
+            )
+        }
+
         if (exitUpdates.isNotEmpty()) {
             _autoExitAlerts.value = (exitUpdates + _autoExitAlerts.value).distinctBy { "${it.recordId}_${it.newStatus.name}" }.take(25)
         }
@@ -1732,7 +1881,7 @@ class SignaloraViewModel(
         clientId: String
     ) {
         if (!rbacTier.value.canManageAdminsAndSystemConfig) {
-            _feedbackMessage.value = "Restricted: Verified Owner access required to configure provider credentials."
+            _feedbackMessage.value = "Restricted: Verified Owner access required to configure DhanHQ credentials."
             return
         }
         val restCheck = SettingsSecurityValidators.validateProviderRestUrl(restBaseUrl, allowBlank = true)
@@ -1746,31 +1895,142 @@ class SignaloraViewModel(
             return
         }
         viewModelScope.launch {
+            val isBackendRest = restCheck.normalizedUrl.isNotBlank() && !restCheck.normalizedUrl.contains("api.dhan.co", ignoreCase = true)
+            val isBackendWs = wsCheck.normalizedUrl.isNotBlank() && !wsCheck.normalizedUrl.contains("api-feed.dhan.co", ignoreCase = true)
+            val targetProviderId = if (isBackendRest || isBackendWs) {
+                IndependentMarketProvider.DHAN_SECURE_BACKEND.id
+            } else {
+                IndependentMarketProvider.DHAN_HQ_LIVE.id
+            }
+
+            // Persist secrets encrypted at rest via Android Keystore AES-256-GCM vault
+            ownerDataConfig?.saveOwnerConfiguration(
+                providerId = targetProviderId,
+                restBaseUrl = if (isBackendRest) IndependentMarketProvider.DHAN_HQ_LIVE.defaultRestBaseUrl else restCheck.normalizedUrl,
+                webSocketUrl = if (isBackendWs) IndependentMarketProvider.DHAN_HQ_LIVE.defaultWebSocketUrl else wsCheck.normalizedUrl,
+                backendRestUrl = if (isBackendRest) restCheck.normalizedUrl else "",
+                backendWsUrl = if (isBackendWs) wsCheck.normalizedUrl else "",
+                clientId = clientId.trim().ifBlank { null },
+                accessToken = accessToken.trim().ifBlank { null }
+            )
+
+            // Store non-secret endpoint metadata in preferences (do NOT duplicate raw token when vault is active)
+            prefsRepository.setSelectedMarketProvider(targetProviderId)
             prefsRepository.saveProviderCredentials(
                 restBaseUrl = restCheck.normalizedUrl,
                 webSocketUrl = wsCheck.normalizedUrl,
-                apiKey = apiKey.trim(),
-                accessToken = accessToken.trim(),
-                clientId = clientId.trim()
+                apiKey = "",
+                accessToken = if (ownerDataConfig != null) "" else accessToken.trim(),
+                clientId = if (ownerDataConfig != null) "" else clientId.trim()
             )
             val nextPrefs = localPreferences.value.copy(
+                selectedMarketProvider = targetProviderId,
                 providerRestBaseUrl = restCheck.normalizedUrl,
                 providerWebSocketUrl = wsCheck.normalizedUrl,
-                providerApiKey = apiKey.trim(),
-                providerAccessToken = accessToken.trim(),
-                providerClientId = clientId.trim()
+                providerApiKey = "",
+                providerAccessToken = if (ownerDataConfig != null) "" else accessToken.trim(),
+                providerClientId = if (ownerDataConfig != null) "" else clientId.trim()
             )
             val cfg = buildProviderConfig(nextPrefs)
             marketDataProvider.updateProviderConfig(cfg)
             recordConfigHistory(
-                "API Credentials",
-                "Saved ${cfg.provider.displayName} endpoints (REST=${if (cfg.hasValidRestEndpoint) "HTTPS" else "Blank"}, WS=${if (cfg.hasValidWebSocketEndpoint) "WSS" else "Blank"})"
+                "DhanHQ Configuration",
+                "Saved ${cfg.provider.displayName} (Encrypted at rest • REST=${if (cfg.hasValidRestEndpoint) "HTTPS" else "Default"}, WS=${if (cfg.hasValidWebSocketEndpoint) "WSS" else "Default"})"
             )
-            _feedbackMessage.value = "Authorized provider credentials saved securely on device."
+            _feedbackMessage.value = "DhanHQ configuration encrypted & saved. Raw token hidden after save."
             testProviderConnection()
             if (_isLiveServiceRunning.value && cfg.isReadyForLiveStreaming) {
                 marketDataProvider.startLiveStream(buildSubscribedSymbols())
             }
+        }
+    }
+
+    fun refreshDhanTokenAsOwner(newAccessToken: String) {
+        if (!rbacTier.value.canManageAdminsAndSystemConfig) {
+            _feedbackMessage.value = "Restricted: Verified Owner access required to refresh DhanHQ token."
+            return
+        }
+        val cleaned = newAccessToken.trim()
+        if (cleaned.length < 10) {
+            _feedbackMessage.value = "Enter a valid DhanHQ Access Token (minimum 10 characters)."
+            return
+        }
+        viewModelScope.launch {
+            ownerDataConfig?.updateAccessTokenOnly(cleaned)
+            if (ownerDataConfig == null) {
+                val p = localPreferences.value
+                prefsRepository.saveProviderCredentials(
+                    restBaseUrl = p.providerRestBaseUrl,
+                    webSocketUrl = p.providerWebSocketUrl,
+                    apiKey = "",
+                    accessToken = cleaned,
+                    clientId = p.providerClientId
+                )
+            }
+            val cfg = buildProviderConfig(localPreferences.value)
+            marketDataProvider.updateProviderConfig(cfg)
+            recordConfigHistory("DhanHQ Token", "Owner rotated encrypted DhanHQ Access Token")
+            _feedbackMessage.value = "DhanHQ Access Token refreshed & encrypted. Verifying connection..."
+            testProviderConnection()
+            if (_isLiveServiceRunning.value && cfg.isReadyForLiveStreaming) {
+                marketDataProvider.reconnectFeed()
+            }
+        }
+    }
+
+    fun runFullDataValidation() {
+        if (!rbacTier.value.canOperateDiagnostics) {
+            _feedbackMessage.value = "Restricted: Admin or Owner access required to run data validation."
+            return
+        }
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val prefs = localPreferences.value
+            val cfg = buildProviderConfig(prefs)
+            val tel = marketDataProvider.getTelemetry()
+            val hybrid = marketDataProvider as? HybridIndianMarketDataProvider
+            val masterRepo = hybrid?.instrumentMasterRepository ?: fallbackInstrumentMasterRepo
+            val report = MarketDataValidator.runFullValidation(
+                isNetworkOnline = isNetworkOnlineProvider(),
+                isConnectionConfigured = cfg.isReadyForLiveStreaming || tel.endpointConfigured,
+                profileVerification = marketDataProvider.getLastProfileVerification(),
+                telemetry = tel,
+                webSocketMetrics = marketDataProvider.webSocketMetrics.value,
+                quotes = _marketQuotes.value,
+                optionChains = _allOptionChains.value,
+                instrumentMasterRepository = masterRepo,
+                nowEpochMillis = now
+            )
+            _dataValidationReport.value = report
+            _feedHealthReport.value = FeedHealthMonitor.buildReport(
+                isNetworkOnline = isNetworkOnlineProvider(),
+                isConnectionConfigured = cfg.isReadyForLiveStreaming || tel.endpointConfigured,
+                profileVerification = marketDataProvider.getLastProfileVerification(),
+                telemetry = tel,
+                webSocketMetrics = marketDataProvider.webSocketMetrics.value,
+                instrumentSyncReport = masterRepo.getLastSyncReport(),
+                quotes = _marketQuotes.value,
+                nowEpochMillis = now
+            )
+            _bestOpportunitySignal.value = BestSignalSelector.selectBestOpportunity(
+                validationReport = report,
+                quotes = _marketQuotes.value,
+                optionChains = _allOptionChains.value,
+                futuresMap = _allFuturesContracts.value,
+                optionChainRepository = hybrid?.optionChainRepository,
+                timeframe = _selectedTimeframe.value,
+                nowEpochMillis = now
+            )
+            _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(
+                lastDiagnosticMessage = report.summary,
+                lastCheckedIst = report.validatedAtIst
+            )
+            appendFeedHealthLog(
+                status = _feedConnectionState.value.connectionStatus,
+                providerName = "DhanHQ Data Validator",
+                message = report.summary
+            )
+            _feedbackMessage.value = report.summary
         }
     }
 
@@ -1781,11 +2041,12 @@ class SignaloraViewModel(
         }
         viewModelScope.launch {
             marketDataProvider.stopLiveStream()
+            ownerDataConfig?.clearSecrets()
             prefsRepository.clearProviderCredentials()
-            prefsRepository.setSelectedMarketProvider(IndependentMarketProvider.PUBLIC_DELAYED_FEED.id)
-            recordConfigHistory("API Credentials", "Cleared provider API credentials & reset to Public Delayed Spot Feed")
-            rebuildFeedConnectionDashboardState(effModeOverride = IndependentMarketProvider.PUBLIC_DELAYED_FEED.id)
-            _feedbackMessage.value = "Provider credentials cleared. Switched to Public Delayed Spot Feed."
+            prefsRepository.setSelectedMarketProvider(IndependentMarketProvider.DEFAULT_PRIMARY.id)
+            recordConfigHistory("DhanHQ Configuration", "Cleared encrypted DhanHQ credentials & stopped stream")
+            rebuildFeedConnectionDashboardState(effModeOverride = IndependentMarketProvider.DEFAULT_PRIMARY.id)
+            _feedbackMessage.value = "DhanHQ credentials cleared. Configure Dhan Data API credentials or secure backend to resume."
         }
     }
 
@@ -1799,7 +2060,7 @@ class SignaloraViewModel(
         _providerTelemetry.value = telemetry
         _feedConnectionState.value = LiveDataValidationEngine.buildConnectionDashboardState(
             providerMode = effMode,
-            endpointConfigured = providerCfg.hasValidRestEndpoint || providerCfg.hasValidWebSocketEndpoint || telemetry.endpointConfigured,
+            endpointConfigured = providerCfg.isReadyForLiveStreaming || telemetry.endpointConfigured,
             telemetry = telemetry,
             quotes = _marketQuotes.value,
             optionChains = _allOptionChains.value,
@@ -1828,17 +2089,29 @@ class SignaloraViewModel(
             _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(isRunningCheck = true)
             val result = marketDataProvider.testProviderConnection(isNetworkOnline = online)
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
+            ownerDataConfig?.updateVerificationMetadata(
+                tokenExpiryIst = result.tokenValidityStatus,
+                dataApiSubscriptionStatus = result.subscriptionPermissions
+            )
             _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(
                 providerSelected = providerCfg.providerId,
                 liveStreamEnabled = _isLiveServiceRunning.value,
-                credentialsStatus = if (providerCfg.hasCredentials) "Credentials configured (masked)" else "Credentials missing",
+                credentialsStatus = if (providerCfg.usesSecureBackend) {
+                    "Secure Server-Side Dhan Backend Configured"
+                } else if (providerCfg.hasCredentials) {
+                    "Owner Dhan Credentials Encrypted & Hidden"
+                } else {
+                    "CONNECTION NOT CONFIGURED"
+                },
                 authStatus = when {
-                    result.authenticated -> "Authenticated (${result.latencyMs}ms)"
-                    result.code == "DELAYED_CONNECTED" -> "Public Delayed (No Auth Required)"
+                    result.ok -> "Authenticated + Data API Active (${result.latencyMs}ms)"
+                    result.authenticated -> "Authenticated — Data API Inactive"
                     else -> result.code
                 },
-                restEndpointStatus = if (providerCfg.hasValidRestEndpoint) "HTTPS Configured" else "Not configured",
-                webSocketEndpointStatus = if (providerCfg.hasValidWebSocketEndpoint) "WSS Configured" else "Not configured",
+                subscriptionPermissionStatus = result.subscriptionPermissions,
+                tokenExpirationStatus = result.tokenValidityStatus,
+                restEndpointStatus = if (providerCfg.hasValidRestEndpoint) providerCfg.effectiveRestBaseUrl else "Not configured",
+                webSocketEndpointStatus = if (providerCfg.hasValidWebSocketEndpoint || result.webSocketConfigured) providerCfg.effectiveWebSocketUrl else "Not configured",
                 instrumentMasterCount = maxOf(_instrumentMasterCount.value, result.instrumentCount),
                 lastDiagnosticMessage = result.message,
                 lastCheckedIst = nowIst,
@@ -1895,9 +2168,9 @@ class SignaloraViewModel(
 
     private fun mapDiagnosticCodeToStatus(code: String): FeedConnectionStatus = when (code.uppercase(Locale.US)) {
         "LIVE_AUTHENTICATED", "WS_READY", "CONNECTED" -> FeedConnectionStatus.LIVE
-        "DELAYED_CONNECTED" -> FeedConnectionStatus.DELAYED
-        "AUTHENTICATION_FAILED", "AUTH_MISSING" -> FeedConnectionStatus.AUTHENTICATION_FAILED
-        "NOT_CONFIGURED" -> FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED
+        "TOKEN_EXPIRED" -> FeedConnectionStatus.TOKEN_EXPIRED
+        "AUTHENTICATION_FAILED", "INVALID_TOKEN", "DATA_API_SUBSCRIPTION_REQUIRED", "AUTH_MISSING" -> FeedConnectionStatus.AUTHENTICATION_FAILED
+        "CONNECTION_NOT_CONFIGURED", "NOT_CONFIGURED" -> FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED
         "OFFLINE" -> FeedConnectionStatus.OFFLINE
         else -> FeedConnectionStatus.OFFLINE
     }
@@ -2392,13 +2665,13 @@ class SignaloraViewModel(
             return
         }
         val defaults = SystemConfigDoc(
-            providerMode = IndependentMarketProvider.PUBLIC_DELAYED_FEED.id,
+            providerMode = IndependentMarketProvider.DEFAULT_PRIMARY.id,
             providerBaseUrl = "",
             privateOwnerTestingMode = true
         )
         viewModelScope.launch {
             marketDataProvider.stopLiveStream()
-            prefsRepository.setSelectedMarketProvider(IndependentMarketProvider.PUBLIC_DELAYED_FEED.id)
+            prefsRepository.setSelectedMarketProvider(IndependentMarketProvider.DEFAULT_PRIMARY.id)
             prefsRepository.clearProviderCredentials()
             recordConfigHistory("Owner Control Centre", "System config reset to safe defaults (Private Mode ON)")
         }
@@ -2522,9 +2795,9 @@ class SignaloraViewModel(
             _feedbackMessage.value = "Validation failed: Daily Risk Cap must be >= Signal Risk % within valid safety bounds."
             return
         }
-        // Keep Firestore system_config schema-compatible with existing security rules while storing independent provider settings locally
+        val activeProviderId = IndependentMarketProvider.fromId(localPreferences.value.selectedMarketProvider).id
         val sanitized = config.copy(
-            providerMode = IndependentMarketProvider.PUBLIC_DELAYED_FEED.id,
+            providerMode = activeProviderId,
             providerBaseUrl = urlCheck.normalizedUrl
         )
         viewModelScope.launch {

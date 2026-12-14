@@ -321,7 +321,7 @@ class SignaloraDomainTests {
             maxRiskPerTradePct = 1.5,
             legalComplianceVerified = true,
             sebiApprovalActive = true,
-            providerMode = "UPSTOX_LIVE",
+            providerMode = "DHAN",
             nowEpochMillis = openTime
         )
         assertEquals(AutomaticScanStatus.SIGNAL_READY, readyOutcome.status)
@@ -484,88 +484,93 @@ class SignaloraDomainTests {
     }
 
     @Test
-    fun `market data parser reads Yahoo chart JSON and option chain JSON without inventing missing values`() {
+    fun `market data parser reads DhanHQ quote, candles, and option chain JSON without inventing missing values`() {
         val nifty = IndianMarketCatalog.findBySymbol("NIFTY50")!!
         val provider = HybridIndianMarketDataProvider()
 
-        val validJson = """
+        val validDhanQuote = """
             {
-              "chart": {
-                "result": [
-                  {
-                    "meta": {
-                      "regularMarketPrice": 24350.50,
-                      "chartPreviousClose": 24200.00,
-                      "regularMarketOpen": 24250.00,
-                      "regularMarketDayHigh": 24390.00,
-                      "regularMarketDayLow": 24210.00,
-                      "regularMarketVolume": 15000000,
-                      "regularMarketTime": 1778580000
-                    },
-                    "timestamp": [1778576400, 1778577300, 1778578200],
-                    "indicators": {
-                      "quote": [
-                        {
-                          "open": [24250.0, 24280.0, 24310.0],
-                          "high": [24290.0, 24320.0, 24390.0],
-                          "low": [24210.0, 24270.0, 24305.0],
-                          "close": [24280.0, 24310.0, 24350.5],
-                          "volume": [4000000, 5000000, 6000000]
-                        }
-                      ]
+              "status": "success",
+              "data": {
+                "IDX_I": {
+                  "13": {
+                    "last_price": 24350.50,
+                    "volume": 15000000,
+                    "last_trade_time": 1778580000,
+                    "ohlc": {
+                      "open": 24250.00,
+                      "high": 24390.00,
+                      "low": 24210.00,
+                      "close": 24200.00
                     }
                   }
-                ]
+                }
               }
             }
         """.trimIndent()
 
-        val parsed = provider.parseYahooChartResponse(nifty, validJson, "12 May 2026, 15:30 IST")
-        assertNotNull(parsed.lastPrice)
-        assertEquals(24350.50, parsed.lastPrice!!, 0.01)
-        assertEquals(DataFreshness.DELAYED, parsed.freshness)
-        assertEquals(3, parsed.candles.size)
+        val parsed = com.example.data.market.DhanMarketDataService
+            .parseDhanQuoteResponse(nifty, "IDX_I", "13", validDhanQuote, "12 May 2026, 15:30 IST")
+        assertNotNull(parsed)
+        assertEquals(24350.50, parsed!!.lastPrice!!, 0.01)
+        assertEquals(DataFreshness.REAL_TIME, parsed.freshness)
         assertTrue(parsed.exchangeTimestampIst.endsWith("IST"))
 
-        val emptyJson = """{"chart":{"result":[]}}"""
-        val emptyParsed = provider.parseYahooChartResponse(nifty, emptyJson, "12 May 2026, 15:30 IST")
-        assertNull(emptyParsed.lastPrice)
-        assertEquals(DataFreshness.UNAVAILABLE, emptyParsed.freshness)
+        val candlesJson = """
+            {
+              "open": [24250.0, 24280.0, 24310.0],
+              "high": [24290.0, 24320.0, 24390.0],
+              "low": [24210.0, 24270.0, 24305.0],
+              "close": [24280.0, 24310.0, 24350.5],
+              "volume": [4000000, 5000000, 6000000],
+              "timestamp": [1778576400, 1778577300, 1778578200]
+            }
+        """.trimIndent()
+        val parsedCandles = com.example.data.market.DhanMarketDataService.parseDhanCandlesResponse(candlesJson)
+        assertEquals(3, parsedCandles.size)
+
+        val emptyDhanQuote = com.example.data.market.DhanMarketDataService
+            .parseDhanQuoteResponse(nifty, "IDX_I", "13", """{"data":{}}""", "12 May 2026, 15:30 IST")
+        assertNull(emptyDhanQuote)
 
         val optionJson = """
             {
-              "spotPrice": 24350.5,
-              "expiryIst": "14 May 2026, 15:30 IST",
-              "pcr": 1.18,
-              "maxPain": 24300.0,
-              "indiaVix": 13.8,
-              "buildupSummary": "LONG_BUILDUP",
-              "timestampIst": "12 May 2026, 14:25 IST",
-              "strikes": [
-                {
-                  "strikePrice": 24350.0,
-                  "callLtp": 148.0,
-                  "callOi": 120000,
-                  "callChangeOi": 18000,
-                  "callVolume": 95000,
-                  "callIv": 13.5,
-                  "callBid": 147.5,
-                  "callAsk": 148.5,
-                  "putLtp": 112.0,
-                  "putOi": 145000,
-                  "putChangeOi": 24000,
-                  "putVolume": 110000,
-                  "putIv": 14.1,
-                  "putBid": 111.5,
-                  "putAsk": 112.5
+              "data": {
+                "last_price": 24350.5,
+                "oc": {
+                  "24350.000000": {
+                    "ce": {
+                      "last_price": 148.0,
+                      "oi": 120000,
+                      "previous_oi": 102000,
+                      "volume": 95000,
+                      "implied_volatility": 13.5,
+                      "top_bid_price": 147.5,
+                      "top_ask_price": 148.5
+                    },
+                    "pe": {
+                      "last_price": 112.0,
+                      "oi": 145000,
+                      "previous_oi": 121000,
+                      "volume": 110000,
+                      "implied_volatility": 14.1,
+                      "top_bid_price": 111.5,
+                      "top_ask_price": 112.5
+                    }
+                  }
                 }
-              ]
+              }
             }
         """.trimIndent()
-        val parsedOc = provider.parseOptionChainJson("NIFTY50", null, optionJson, "12 May 2026, 14:25 IST")
+        val parsedOc = com.example.data.market.DhanMarketDataService.parseDhanOptionChainResponse(
+            symbol = "NIFTY50",
+            expiryDate = "2026-05-14",
+            fallbackSpot = null,
+            jsonBody = optionJson,
+            nowIst = "12 May 2026, 14:25 IST"
+        )
         assertEquals(DataFreshness.REAL_TIME, parsedOc.freshness)
-        assertEquals(1.18, parsedOc.pcr!!, 0.01)
-        assertEquals(13.8, parsedOc.indiaVix!!, 0.01)
+        assertEquals(1.21, parsedOc.pcr!!, 0.02)
         assertEquals(1, parsedOc.strikes.size)
         assertEquals(148.0, parsedOc.strikes.first().callLtp!!, 0.01)
     }

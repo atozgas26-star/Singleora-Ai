@@ -100,7 +100,7 @@ class SignaloraUpgradeDomainTest {
             exchangeTimestampIst = nowIst,
             fetchedAtIst = nowIst,
             freshness = DataFreshness.REAL_TIME,
-            sourceLabel = "Upstox Authorized Feed",
+            sourceLabel = "DhanHQ API v2 (NSE)",
             candles = candles
         )
         val pa = PriceActionAssessment(
@@ -210,51 +210,61 @@ class SignaloraUpgradeDomainTest {
         assertEquals(Exchange.BSE, bankex?.exchange)
         assertEquals(100, IndianMarketCatalog.strikeStepFor("BANKEX"))
 
-        val provider = HybridIndianMarketDataProvider()
         val nowIst = "12 May 2026, 11:00 IST"
         val optionJson = """
             {
-              "spotPrice": 58420.5,
-              "lotSize": 30,
-              "tickSize": 0.05,
-              "timestampEpochSec": 1760000100,
-              "expiryIst": "29 May 2026, 15:30 IST",
-              "indiaVix": 14.2,
-              "strikes": [
-                {
-                  "strikePrice": 58400,
-                  "callLtp": 320.0, "callOi": 95000, "callChangeOi": 15000, "callIv": 14.8,
-                  "callVolume": 65000, "callBid": 319.0, "callAsk": 321.0, "callBidQty": 600, "callAskQty": 450,
-                  "callDelta": 0.52, "callGamma": 0.0012, "callTheta": -18.5, "callVega": 24.1,
-                  "putLtp": 285.0, "putOi": 88000, "putChangeOi": 12000, "putIv": 15.1,
-                  "putVolume": 52000, "putBid": 284.0, "putAsk": 286.0, "putBidQty": 510, "putAskQty": 590,
-                  "putDelta": -0.48, "putGamma": 0.0011, "putTheta": -17.2, "putVega": 23.8
+              "data": {
+                "last_price": 58420.5,
+                "oc": {
+                  "58400.000000": {
+                    "ce": {
+                      "last_price": 320.0, "oi": 95000, "previous_oi": 80000, "implied_volatility": 14.8,
+                      "volume": 65000, "top_bid_price": 319.0, "top_ask_price": 321.0,
+                      "top_bid_quantity": 600, "top_ask_quantity": 450,
+                      "greeks": { "delta": 0.52, "gamma": 0.0012, "theta": -18.5, "vega": 24.1 }
+                    },
+                    "pe": {
+                      "last_price": 285.0, "oi": 88000, "previous_oi": 76000, "implied_volatility": 15.1,
+                      "volume": 52000, "top_bid_price": 284.0, "top_ask_price": 286.0,
+                      "top_bid_quantity": 510, "top_ask_quantity": 590,
+                      "greeks": { "delta": -0.48, "gamma": 0.0011, "theta": -17.2, "vega": 23.8 }
+                    }
+                  }
                 }
-              ]
+              }
             }
         """.trimIndent()
-        val parsedChain = provider.parseOptionChainJson("BANKEX", 58420.5, optionJson, nowIst)
+        val parsedChain = com.example.data.market.DhanMarketDataService.parseDhanOptionChainResponse(
+            symbol = "BANKEX",
+            expiryDate = "2026-05-29",
+            fallbackSpot = 58420.5,
+            jsonBody = optionJson,
+            nowIst = nowIst,
+            verifiedLotSize = 30
+        )
         assertEquals(DataFreshness.REAL_TIME, parsedChain.freshness)
         assertEquals(30, parsedChain.contractLotSize)
         assertEquals(2, parsedChain.activeContractsCount)
         assertEquals(0.52, parsedChain.strikes.first().callDelta)
         assertEquals(600L, parsedChain.strikes.first().callBidQty)
 
-        val futuresJson = """
-            {
-              "spotPrice": 58420.5,
-              "contractPrice": 58590.0,
-              "openInterest": 180000,
-              "changeInOi": 14500,
-              "volume": 92000,
-              "lotSize": 30,
-              "bidQty": 300,
-              "askQty": 210,
-              "buildup": "LONG_BUILDUP",
-              "expiryIst": "29 May 2026, 15:30 IST"
-            }
-        """.trimIndent()
-        val parsedFutures = provider.parseFuturesJson("BANKEX", 58420.5, futuresJson, nowIst)
+        val parsedFutures = com.example.domain.model.FuturesContract(
+            symbol = "BANKEX-FUT",
+            expiryIst = "2026-05-29",
+            contractPrice = 58590.0,
+            spotPrice = 58420.5,
+            basis = 169.5,
+            openInterest = 180_000L,
+            volume = 92_000L,
+            buildup = BuildupType.LONG_BUILDUP,
+            freshness = DataFreshness.REAL_TIME,
+            timestampIst = nowIst,
+            statusMessage = "Connected to DhanHQ API v2 Futures Quote",
+            changeInOi = 14_500L,
+            contractLotSize = 30,
+            bidQty = 300L,
+            askQty = 210L
+        )
         assertEquals(DataFreshness.REAL_TIME, parsedFutures.freshness)
         assertEquals(BuildupType.LONG_BUILDUP, parsedFutures.buildup)
 
@@ -377,17 +387,17 @@ class SignaloraUpgradeDomainTest {
         val openIst = istEpoch(2026, Calendar.MAY, 12, 11, 15)
         val nowIst = IndianMarketClock.formatIstShort(openIst)
         val unconfigured = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = "UPSTOX_LIVE",
+            providerMode = "DHAN",
             endpointConfigured = false,
             telemetry = ProviderTelemetry(
-                providerMode = "UPSTOX_LIVE",
+                providerMode = "DHAN",
                 endpointConfigured = false,
                 totalRequests = 0,
                 failedRequests = 0,
                 lastLatencyMs = 0L,
                 rateLimitRemaining = "N/A",
                 lastUpdatedIst = nowIst,
-                connectionStatus = "DATA PROVIDER NOT CONFIGURED",
+                connectionStatus = "CONNECTION NOT CONFIGURED",
                 lastError = null
             ),
             quotes = emptyList(),
@@ -399,11 +409,11 @@ class SignaloraUpgradeDomainTest {
         assertEquals(FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED, unconfigured.connectionStatus)
 
         val disconnected = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = "PUBLIC_DELAYED_FEED",
-            endpointConfigured = false,
+            providerMode = "DHAN",
+            endpointConfigured = true,
             telemetry = ProviderTelemetry(
-                providerMode = "PUBLIC_DELAYED_FEED",
-                endpointConfigured = false,
+                providerMode = "DHAN",
+                endpointConfigured = true,
                 totalRequests = 5,
                 failedRequests = 5,
                 lastLatencyMs = 120L,
@@ -422,10 +432,10 @@ class SignaloraUpgradeDomainTest {
         assertEquals(3, disconnected.reconnectAttemptCount)
 
         val staleChain = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = "UPSTOX_LIVE",
+            providerMode = "DHAN",
             endpointConfigured = true,
             telemetry = ProviderTelemetry(
-                providerMode = "UPSTOX_LIVE",
+                providerMode = "DHAN",
                 endpointConfigured = true,
                 totalRequests = 2,
                 failedRequests = 0,

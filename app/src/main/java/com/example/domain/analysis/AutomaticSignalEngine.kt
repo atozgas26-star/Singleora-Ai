@@ -169,7 +169,7 @@ object AutomaticSignalEngine {
         noTradeOnStaleData: Boolean = true,
         legalComplianceVerified: Boolean = false,
         sebiApprovalActive: Boolean = false,
-        providerMode: String = "PUBLIC_DELAYED_FEED",
+        providerMode: String = "DHAN",
         nowEpochMillis: Long = System.currentTimeMillis(),
         maxDailyRiskPct: Double = 1.0,
         usedDailyRiskPct: Double = 0.0,

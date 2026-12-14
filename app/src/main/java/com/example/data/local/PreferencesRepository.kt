@@ -40,7 +40,7 @@ data class LocalAppPreferences(
     val alertNoTradeUpdates: Boolean = true,
     val capitalProtectionConfig: CapitalProtectionConfig = CapitalProtectionConfig(),
     val manualReviewedTrades: List<ManualReviewedTradeRecord> = emptyList(),
-    val selectedMarketProvider: String = IndependentMarketProvider.PUBLIC_DELAYED_FEED.id,
+    val selectedMarketProvider: String = IndependentMarketProvider.DEFAULT_PRIMARY.id,
     val liveFeedAutoStartEnabled: Boolean = true,
     val providerRestBaseUrl: String = "",
     val providerWebSocketUrl: String = "",
@@ -158,8 +158,14 @@ class PreferencesRepository(private val context: Context) {
             ?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.toSet()
             ?.takeIf { it.isNotEmpty() } ?: setOf("EQUITY", "INDEX_OPTIONS", "FUTURES")
 
-        // Automatically migrates any retired or unknown provider ID to PUBLIC_DELAYED_FEED
-        val normalizedProvider = IndependentMarketProvider.fromId(prefs[Keys.SELECTED_MARKET_PROVIDER]).id
+        // Default to authorized real-time NSE/BSE provider (never Public Delayed as primary).
+        // If legacy devices had no provider or retired IDs stored, migrate cleanly to DEFAULT_PRIMARY.
+        val rawStoredProvider = prefs[Keys.SELECTED_MARKET_PROVIDER]
+        val normalizedProvider = if (rawStoredProvider.isNullOrBlank()) {
+            IndependentMarketProvider.DEFAULT_PRIMARY.id
+        } else {
+            IndependentMarketProvider.fromId(rawStoredProvider).id
+        }
 
         LocalAppPreferences(
             themeMode = theme,

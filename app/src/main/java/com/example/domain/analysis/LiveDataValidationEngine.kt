@@ -1,5 +1,6 @@
 package com.example.domain.analysis
 
+import com.example.data.market.DhanWebSocketManager
 import com.example.data.market.InstrumentMasterBreakdown
 import com.example.data.market.WebSocketFeedMetrics
 import com.example.data.market.WebSocketFeedState
@@ -15,15 +16,20 @@ import com.example.domain.model.MarketStatus
 import com.example.domain.model.OptionChainSnapshot
 import com.example.domain.model.ProviderTelemetry
 import com.example.domain.time.IndianMarketClock
+import com.example.domain.validation.MarketDataValidator
 
 /**
- * Validates exchange timestamps, stale quotes/option chains, internet connectivity,
- * WebSocket stream health, provider authentication errors, and IST market sessions.
- * Never fabricates LIVE CONNECTED status when the stream is disconnected, delayed, or unconfigured.
+ * Validates DhanHQ API V2 exchange timestamps, stale quotes/option chains, internet connectivity,
+ * WebSocket stream health, token expiration, Data API subscription status, and IST market sessions.
+ *
+ * Non-negotiable rules:
+ * - Never claims LIVE CONNECTED unless authenticated with fresh verified Dhan exchange data.
+ * - Never falls back to delayed/demo public feeds.
+ * - Clearly surfaces CONNECTION NOT CONFIGURED, TOKEN EXPIRED, AUTH FAILED, STALE DATA, MARKET CLOSED, or OFFLINE.
  */
 object LiveDataValidationEngine {
 
-    const val LIVE_STALENESS_THRESHOLD_SEC = 180L
+    const val LIVE_STALENESS_THRESHOLD_SEC = MarketDataValidator.LIVE_STALENESS_THRESHOLD_SEC
 
     fun isOptionChainStale(
         chain: OptionChainSnapshot?,
@@ -79,24 +85,17 @@ object LiveDataValidationEngine {
         diagnosticsState: LiveProviderDiagnosticsState? = null
     ): FeedConnectionDashboardState {
         val provider = IndependentMarketProvider.fromId(providerMode)
-        val isAuthorizedProvider = provider.supportsLiveWebSocket
         val marketStatus = IndianMarketClock.getMarketStatus(MarketSegment.EQUITY_INTRADAY, nowEpochMillis)
         val isExchangeClosed = marketStatus == MarketStatus.MARKET_CLOSED || marketStatus == MarketStatus.HOLIDAY
-        val validQuotes = quotes.count { it.freshness != DataFreshness.UNAVAILABLE && it.lastPrice != null }
-        val realTimeQuotes = quotes.count { it.freshness == DataFreshness.REAL_TIME && it.lastPrice != null }
-        val unavailableQuotes = quotes.count { it.freshness == DataFreshness.UNAVAILABLE || it.lastPrice == null }
+        val validQuotes = quotes.count { it.freshness == DataFreshness.REAL_TIME && it.lastPrice != null }
+        val unavailableQuotes = quotes.count { it.freshness != DataFreshness.REAL_TIME || it.lastPrice == null }
 
         val errors = mutableListOf<String>()
         val rawLastError = (webSocketMetrics.lastError ?: telemetry.lastError)?.trim().orEmpty()
-        val isMinorTicker404WithValidQuotes = !isAuthorizedProvider && validQuotes > 0 &&
-            rawLastError.contains("404", ignoreCase = true)
         if (!isNetworkOnline) {
-            errors.add("Device offline — awaiting internet connectivity for automatic recovery.")
+            errors.add("Device offline — awaiting internet connectivity for automatic DhanHQ recovery.")
         }
-        if (rawLastError.isNotBlank() &&
-            !rawLastError.contains("NOT CONFIGURED", ignoreCase = true) &&
-            !isMinorTicker404WithValidQuotes
-        ) {
+        if (rawLastError.isNotBlank() && !rawLastError.contains("CONNECTION NOT CONFIGURED", ignoreCase = true)) {
             errors.add(rawLastError)
         }
 
@@ -112,55 +111,85 @@ object LiveDataValidationEngine {
         val staleQuotes = quotes.count { isQuoteStaleDuringOpenMarket(it, nowEpochMillis) }
 
         val errMsgUpper = rawLastError.uppercase()
-        val hasAuthFailure = isAuthorizedProvider && (
+        val hasTokenExpired = errMsgUpper.contains("TOKEN_EXPIRED") ||
+            errMsgUpper.contains("DH-901") ||
+            errMsgUpper.contains("HTTP 401") ||
+            telemetry.tokenValidityStatus.contains("EXPIRED", ignoreCase = true)
+
+        val hasAuthFailure = !hasTokenExpired && (
             webSocketMetrics.state == WebSocketFeedState.AUTH_FAILED ||
                 errMsgUpper.contains("AUTHENTICATION_FAILED") ||
-                errMsgUpper.contains("HTTP 401") ||
+                errMsgUpper.contains("DATA_API_SUBSCRIPTION_REQUIRED") ||
                 errMsgUpper.contains("HTTP 403")
             )
 
+        val latestQuoteTs = quotes
+            .filter { it.freshness == DataFreshness.REAL_TIME && it.lastPrice != null }
+            .mapNotNull { it.exchangeTimestampEpochSec?.takeIf { ts -> ts > 0L } }
+            .maxOrNull()
+        val latestExchangeTsSec = listOfNotNull(
+            webSocketMetrics.lastExchangeTimestampEpochSec?.takeIf { it > 0L },
+            telemetry.lastExchangeTimestampEpochSec?.takeIf { it > 0L },
+            latestQuoteTs
+        ).maxOrNull()
+
+        val hasVerifiedLiveUpdate = endpointConfigured &&
+            webSocketMetrics.state == WebSocketFeedState.LIVE_CONNECTED &&
+            webSocketMetrics.ticksReceivedCount > 0L &&
+            staleChains == 0 &&
+            staleQuotes == 0
+
+        val hasVerifiedRealTimeSnapshot = endpointConfigured &&
+            (activeContracts > 0 || validQuotes > 0) &&
+            latestExchangeTsSec != null &&
+            staleQuotes == 0 &&
+            staleChains == 0
+
         val status = when {
             !isNetworkOnline -> FeedConnectionStatus.OFFLINE
-            isAuthorizedProvider && !endpointConfigured -> FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED
+            !endpointConfigured -> FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED
+            hasTokenExpired -> FeedConnectionStatus.TOKEN_EXPIRED
             hasAuthFailure -> FeedConnectionStatus.AUTHENTICATION_FAILED
             webSocketMetrics.state == WebSocketFeedState.CONNECTING -> FeedConnectionStatus.CONNECTING
             webSocketMetrics.state == WebSocketFeedState.RECONNECTING -> FeedConnectionStatus.RECONNECTING
-            staleChains > 0 -> {
-                errors.add("$staleChains option chain snapshot(s) exceeded ${LIVE_STALENESS_THRESHOLD_SEC}s freshness window. Signals blocked.")
+            staleChains > 0 || staleQuotes > 0 -> {
+                if (staleChains > 0) {
+                    errors.add("$staleChains option chain snapshot(s) exceeded ${LIVE_STALENESS_THRESHOLD_SEC}s freshness window. Signals blocked.")
+                }
+                if (staleQuotes > 0) {
+                    errors.add("$staleQuotes Dhan quote(s) exceeded ${LIVE_STALENESS_THRESHOLD_SEC}s exchange timestamp window.")
+                }
                 FeedConnectionStatus.STALE_OPTION_CHAIN
             }
-            webSocketMetrics.state == WebSocketFeedState.LIVE_CONNECTED -> FeedConnectionStatus.LIVE
-            isAuthorizedProvider && endpointConfigured && (activeContracts > 0 || realTimeQuotes > 0) && staleQuotes == 0 -> {
-                FeedConnectionStatus.LIVE
-            }
-            isExchangeClosed && validQuotes > 0 -> FeedConnectionStatus.MARKET_CLOSED
-            validQuotes > 0 -> FeedConnectionStatus.DELAYED
+            hasVerifiedLiveUpdate -> FeedConnectionStatus.LIVE
+            hasVerifiedRealTimeSnapshot -> FeedConnectionStatus.LIVE
+            webSocketMetrics.state == WebSocketFeedState.LIVE_CONNECTED ->
+                if (isExchangeClosed) FeedConnectionStatus.MARKET_CLOSED else FeedConnectionStatus.CONNECTING
             isExchangeClosed -> FeedConnectionStatus.MARKET_CLOSED
-            telemetry.totalRequests > 0 && telemetry.failedRequests >= telemetry.totalRequests -> FeedConnectionStatus.OFFLINE
             else -> FeedConnectionStatus.OFFLINE
         }
 
-        val providerName = when {
-            isAuthorizedProvider && !endpointConfigured -> "${provider.displayName} (Not Configured)"
-            else -> provider.displayName
+        val providerName = if (!endpointConfigured) {
+            "${provider.displayName} — Connection Not Configured"
+        } else {
+            provider.displayName
         }
 
         val ocStatus = when {
             !isNetworkOnline -> "OFFLINE (No Internet Connection)"
-            status == FeedConnectionStatus.AUTHENTICATION_FAILED -> "AUTH FAILED (Verify API Credentials)"
-            isAuthorizedProvider && !endpointConfigured -> "NOT CONFIGURED (Enter REST/WebSocket URLs)"
-            activeContracts > 0 && staleChains == 0 -> "LIVE ($activeContracts active contracts)"
+            !endpointConfigured -> "CONNECTION NOT CONFIGURED (Owner Setup Required)"
+            status == FeedConnectionStatus.TOKEN_EXPIRED -> "TOKEN EXPIRED (Refresh in Owner Control Centre)"
+            status == FeedConnectionStatus.AUTHENTICATION_FAILED -> "AUTH FAILED / DATA API SUBSCRIPTION REQUIRED"
+            activeContracts > 0 && staleChains == 0 -> "LIVE DHAN OPTION CHAIN ($activeContracts contracts)"
             staleChains > 0 -> "STALE DATA (Signals Automatically Blocked)"
             isExchangeClosed -> "MARKET CLOSED (${marketStatus.label} in IST)"
-            else -> "SPOT ONLY — Configure Authorized Live Provider for Option Chain"
+            else -> "AWAITING VERIFIED DHAN OPTION CHAIN"
         }
 
-        val latestQuoteTs = quotes
-            .filter { it.freshness != DataFreshness.UNAVAILABLE && it.lastPrice != null }
-            .mapNotNull { it.exchangeTimestampEpochSec }
-            .maxOrNull()
         val hasReceivedMarketData = validQuotes > 0 || activeContracts > 0 || futuresReady > 0 || webSocketMetrics.ticksReceivedCount > 0L
-        val dataTsIst = latestQuoteTs?.let { IndianMarketClock.formatIstShort(it * 1000L) }
+        val exchangeTsIst = latestExchangeTsSec?.let { IndianMarketClock.formatIstShort(it * 1000L) }
+            ?: "No verified exchange timestamp"
+        val dataTsIst = latestExchangeTsSec?.let { IndianMarketClock.formatIstShort(it * 1000L) }
             ?: if (hasReceivedMarketData) telemetry.lastUpdatedIst else "No market data received yet"
         val marketDataIst = if (hasReceivedMarketData) telemetry.lastUpdatedIst else "No market data received yet"
 
@@ -170,25 +199,66 @@ object LiveDataValidationEngine {
 
         val providerHealthStatus = when {
             !isNetworkOnline -> "OFFLINE (No Internet)"
-            !isAuthorizedProvider -> if (validQuotes > 0) "DELAYED SPOT ACTIVE (${telemetry.lastLatencyMs} ms)" else "Public Delayed Feed Standby"
-            !endpointConfigured -> "NOT CONFIGURED (Set Provider REST / WebSocket URLs)"
-            webSocketMetrics.state == WebSocketFeedState.LIVE_CONNECTED -> "LIVE WEBSOCKET (${telemetry.lastLatencyMs} ms)"
-            telemetry.providerReachable == true -> "REACHABLE (${telemetry.lastLatencyMs} ms)"
+            !endpointConfigured -> "CONNECTION NOT CONFIGURED"
+            hasTokenExpired -> "TOKEN EXPIRED"
+            hasAuthFailure -> "AUTH FAILED / DATA API REQUIRED"
+            hasVerifiedLiveUpdate -> "DHAN WSS LIVE (${maxOf(telemetry.lastLatencyMs, webSocketMetrics.lastLatencyMs)} ms)"
+            webSocketMetrics.state == WebSocketFeedState.LIVE_CONNECTED -> "DHAN WSS OPEN (Awaiting First Update)"
+            telemetry.providerReachable == true -> "DHAN REST HEALTHY (${telemetry.lastLatencyMs} ms)"
             telemetry.providerReachable == false -> "UNREACHABLE / ERROR"
-            telemetry.totalRequests > 0 && telemetry.failedRequests < telemetry.totalRequests -> "REACHABLE (${telemetry.lastLatencyMs} ms)"
-            else -> "Configured (Run Test Connection or Start Live)"
+            else -> "Configured (Run Test Connection)"
         }
 
         val providerAuthStatus = when {
-            !isAuthorizedProvider -> "Public Delayed (No Auth Required)"
+            !endpointConfigured -> "Credentials / Secure Backend Required"
+            hasTokenExpired -> "TOKEN EXPIRED"
             hasAuthFailure -> "AUTH FAILED"
             diagnosticsState != null && diagnosticsState.authStatus != "Not authenticated" -> diagnosticsState.authStatus
-            !endpointConfigured -> "Credentials Not Configured"
             else -> "Pending Connection Test"
         }
 
-        val lastTickIst = webSocketMetrics.lastTickIst.takeIf { webSocketMetrics.ticksReceivedCount > 0L }
-            ?: if (validQuotes > 0) dataTsIst else "No live ticks received yet"
+        val subscriptionPermissionsLabel = when {
+            !endpointConfigured -> "Dhan Data API Credentials / Secure Backend Required"
+            hasTokenExpired -> "TOKEN EXPIRED — Refresh Access Token"
+            hasAuthFailure -> "Verify Active Dhan Data API Subscription"
+            diagnosticsState != null && diagnosticsState.subscriptionPermissionStatus != "Dhan Data API subscription not verified" ->
+                diagnosticsState.subscriptionPermissionStatus
+            telemetry.subscriptionPermissionsStatus != "Dhan Data API not verified" ->
+                telemetry.subscriptionPermissionsStatus
+            else -> "Pending Verification (Trading API != Data API)"
+        }
+
+        val tokenExpiryStatus = when {
+            !endpointConfigured -> "Not configured"
+            hasTokenExpired -> "EXPIRED"
+            diagnosticsState != null && diagnosticsState.tokenExpirationStatus != "Unknown (Run Test Connection)" ->
+                diagnosticsState.tokenExpirationStatus
+            else -> telemetry.tokenValidityStatus
+        }
+
+        val dataFreshnessLabel = when (status) {
+            FeedConnectionStatus.LIVE -> if (webSocketMetrics.ticksReceivedCount > 0L) {
+                "REAL-TIME VERIFIED (DHAN LIVE ~1s)"
+            } else {
+                "REAL-TIME VERIFIED (DHAN SNAPSHOT)"
+            }
+            FeedConnectionStatus.CONNECTING -> "CONNECTING TO DHANHQ..."
+            FeedConnectionStatus.RECONNECTING -> "RECONNECTING TO DHANHQ..."
+            FeedConnectionStatus.STALE_OPTION_CHAIN -> "STALE (>${LIVE_STALENESS_THRESHOLD_SEC}s) — SIGNALS BLOCKED"
+            FeedConnectionStatus.DELAYED -> "DELAYED — LIVE SIGNALS BLOCKED"
+            FeedConnectionStatus.MARKET_CLOSED -> "MARKET CLOSED (${marketStatus.label})"
+            FeedConnectionStatus.TOKEN_EXPIRED -> "TOKEN EXPIRED — SIGNALS BLOCKED"
+            FeedConnectionStatus.AUTHENTICATION_FAILED -> "AUTH FAILED — DATA API REQUIRED"
+            FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED -> "CONNECTION NOT CONFIGURED"
+            FeedConnectionStatus.OFFLINE,
+            FeedConnectionStatus.FEED_DISCONNECTED -> "OFFLINE — NO LIVE DATA"
+        }
+
+        val lastTickIst = when {
+            webSocketMetrics.ticksReceivedCount > 0L -> webSocketMetrics.lastTickIst
+            hasVerifiedRealTimeSnapshot -> exchangeTsIst
+            else -> "No live updates received yet"
+        }
 
         return FeedConnectionDashboardState(
             providerName = providerName,
@@ -218,7 +288,18 @@ object LiveDataValidationEngine {
             duplicateTicksBlockedCount = webSocketMetrics.duplicateTicksBlockedCount,
             staleTicksBlockedCount = webSocketMetrics.staleTicksBlockedCount,
             missingTickAlertsCount = webSocketMetrics.missingTickAlertsCount,
-            instrumentBreakdown = instrumentBreakdown
+            instrumentBreakdown = instrumentBreakdown,
+            dataFreshnessLabel = dataFreshnessLabel,
+            subscriptionPermissionsLabel = subscriptionPermissionsLabel,
+            exchangeTimestampIst = exchangeTsIst,
+            isAuthorizedRealTimeProvider = true,
+            isPrimaryFeedConfigured = endpointConfigured,
+            tokenExpirationStatus = tokenExpiryStatus,
+            restHealthStatus = telemetry.restApiHealth,
+            webSocketHealthStatus = telemetry.webSocketHealth,
+            lastUpdateAgeSec = telemetry.lastUpdateAgeSec,
+            reconnectionHistory = telemetry.reconnectionHistory,
+            deliveryNote = DhanWebSocketManager.DELIVERY_CADENCE_NOTE
         )
     }
 }

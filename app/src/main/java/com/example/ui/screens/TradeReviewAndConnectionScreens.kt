@@ -466,22 +466,24 @@ fun ConnectionDashboardScreen(
                     }
                     val calloutBody = when (state.connectionStatus) {
                         FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED ->
-                            "PROVIDER SETUP PENDING: Configure an authorized NSE/BSE REST (https://) & WebSocket (wss://) provider in Owner Control Centre for real-time F&O ticks, or use Public Delayed for NSE/BSE spot quotes."
+                            "CONNECTION NOT CONFIGURED: Configure your DhanHQ API v2 Client ID & Access Token (or secure Dhan HTTPS/WSS backend) in Owner Control Centre to activate live NSE/BSE feeds & Option Chain."
+                        FeedConnectionStatus.TOKEN_EXPIRED ->
+                            "TOKEN EXPIRED: Your DhanHQ access token expired or was rejected (HTTP 401 / DH-901). Use Refresh Token in Owner Control Centre."
                         FeedConnectionStatus.AUTHENTICATION_FAILED ->
-                            "AUTHENTICATION FAILED: Provider rejected API key or access token (HTTP 401/403). Update credentials in Owner Control Centre and run Test Connection."
+                            "AUTHENTICATION / DATA API REQUIRED: DhanHQ rejected credentials or your Data API subscription is inactive. Trading API alone does not include Dhan Market Data API."
                         FeedConnectionStatus.MARKET_CLOSED ->
                             "MARKET CLOSED: Indian exchanges (NSE/BSE) are closed right now. Live AI trade signals wait until the next trading session (09:15–15:30 IST)."
                         FeedConnectionStatus.OFFLINE,
                         FeedConnectionStatus.FEED_DISCONNECTED ->
-                            "OFFLINE: Network or market feed is disconnected. Automatic recovery will reconnect as soon as connectivity returns."
+                            "OFFLINE: Network or DhanHQ live market feed is disconnected. Automatic exponential backoff will reconnect when connectivity returns."
                         FeedConnectionStatus.CONNECTING ->
-                            "CONNECTING: Authenticating authorized market-data provider and establishing real-time WebSocket stream..."
+                            "CONNECTING: Authenticating DhanHQ API v2 and awaiting verified real-time exchange updates..."
                         FeedConnectionStatus.RECONNECTING ->
-                            "RECONNECTING: Recovering WebSocket connection with automatic backoff (attempt #${state.reconnectAttemptCount})."
+                            "RECONNECTING: Recovering DhanHQ WebSocket stream with automatic exponential backoff (attempt #${state.reconnectAttemptCount})."
                         FeedConnectionStatus.STALE_OPTION_CHAIN ->
-                            "STALE DATA PROTECTION ACTIVE: Incoming ticks or option-chain timestamps exceeded freshness thresholds. Signals are automatically blocked."
+                            "STALE DATA PROTECTION ACTIVE: Incoming DhanHQ updates or option-chain exchange timestamps exceeded freshness thresholds. Signals are automatically blocked."
                         FeedConnectionStatus.DELAYED ->
-                            "DELAYED FEED: Receiving delayed NSE/BSE spot quotes. Real-time F&O option chain ticks require an authorized live WebSocket provider."
+                            "DELAYED DATA BLOCKED: Delayed feeds are never labeled LIVE and cannot generate actionable trading signals."
                         FeedConnectionStatus.LIVE -> ""
                     }
                     Surface(color = calloutBg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
@@ -492,20 +494,16 @@ fun ConnectionDashboardScreen(
                                 color = calloutFg,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            if (state.connectionStatus == FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED && rbacTier.canOperateDiagnostics) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    OutlinedButton(
-                                        onClick = onOpenAdminPanel,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("Configure Provider")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { viewModel.setSelectedMarketProvider("PUBLIC_DELAYED_FEED") },
-                                        modifier = Modifier.weight(1f).testTag("feed_switch_public_delayed_button")
-                                    ) {
-                                        Text("Use Public Delayed")
-                                    }
+                            if ((state.connectionStatus == FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED ||
+                                    state.connectionStatus == FeedConnectionStatus.DELAYED) &&
+                                rbacTier.canOperateDiagnostics
+                            ) {
+                                Button(
+                                    onClick = onOpenAdminPanel,
+                                    colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
+                                    modifier = Modifier.fillMaxWidth().testTag("feed_configure_authorized_provider_button")
+                                ) {
+                                    Text("Configure Authorized Real-Time Provider")
                                 }
                             }
                         }
@@ -520,20 +518,28 @@ fun ConnectionDashboardScreen(
                     badge = { InstitutionalStatusBadge(feedStatus = state.connectionStatus) }
                 ) {
                     TelemetryRow("Actual Feed Status", state.connectionStatus.label)
-                    TelemetryRow("Data Provider", state.providerName)
+                    TelemetryRow("Data Source", state.providerName)
+                    TelemetryRow("Feed Cadence", state.deliveryNote)
+                    TelemetryRow("Data Freshness", state.dataFreshnessLabel)
+                    TelemetryRow("Dhan Data API Status", state.subscriptionPermissionsLabel)
+                    TelemetryRow("Token Expiration", state.tokenExpirationStatus)
+                    TelemetryRow("REST API Health", state.restHealthStatus)
+                    TelemetryRow("WebSocket Health", state.webSocketHealthStatus)
+                    TelemetryRow("Exchange Timestamp", state.exchangeTimestampIst)
+                    TelemetryRow("Last Update Time", state.lastReceivedTickIst)
+                    TelemetryRow("Last Update Age", state.lastUpdateAgeSec?.let { "${it}s ago" } ?: "--")
+                    TelemetryRow("Feed Latency", if (state.lastLatencyMs > 0L) "${state.lastLatencyMs} ms" else "-- ms")
                     TelemetryRow("Market Session", state.marketStatus.label)
                     TelemetryRow("Device Network", if (isOnline) "ONLINE" else "OFFLINE")
                     TelemetryRow("Live Service", if (isLiveRunning) "ACTIVE (Auto-Start Ready)" else "STOPPED BY OWNER")
-                    TelemetryRow("Last Received Tick", state.lastReceivedTickIst)
                     TelemetryRow("Last Synchronization", state.lastMarketDataIst)
-                    TelemetryRow("Feed Latency", "${state.lastLatencyMs} ms")
                 }
             }
 
             // Section 2: Authorized Endpoints & Authentication
             item {
                 InstitutionalSectionCard(
-                    title = "2. AUTHORIZED ENDPOINTS & AUTHENTICATION",
+                    title = "2. DHANHQ V2 ENDPOINTS & AUTHENTICATION",
                     badge = {
                         InstitutionalStatusBadge(
                             kind = when {
@@ -545,17 +551,24 @@ fun ConnectionDashboardScreen(
                                 restCheck.isValid && wsCheck.isValid -> "REST + WSS"
                                 restCheck.isValid -> "REST ONLY"
                                 wsCheck.isValid -> "WSS ONLY"
-                                else -> "NOT SET"
+                                else -> "DEFAULT DHAN"
                             }
                         )
                     }
                 ) {
-                    TelemetryRow("Credentials (Masked)", maskedCredentials)
-                    TelemetryRow("Provider Auth", state.providerAuthStatus)
+                    TelemetryRow("Credentials (Encrypted)", maskedCredentials)
+                    TelemetryRow("Dhan Auth Status", state.providerAuthStatus)
                     TelemetryRow("Provider Health", "${state.providerHealthStatus} • Diag: ${state.lastDiagnosticIst}")
-                    TelemetryRow("REST Endpoint", prefs.providerRestBaseUrl.ifBlank { "Not configured" })
-                    TelemetryRow("WebSocket Endpoint", prefs.providerWebSocketUrl.ifBlank { "Not configured" })
+                    TelemetryRow("REST Endpoint", prefs.providerRestBaseUrl.ifBlank { "https://api.dhan.co/v2" })
+                    TelemetryRow("WebSocket Endpoint", prefs.providerWebSocketUrl.ifBlank { "wss://api-feed.dhan.co" })
                     TelemetryRow("WebSocket Stream", state.websocketStatus)
+                    if (state.reconnectionHistory.isNotEmpty()) {
+                        HorizontalDivider(color = ext.cardBorder)
+                        Text("Recent Reconnection History:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        state.reconnectionHistory.take(4).forEach { entry ->
+                            Text("• $entry", style = SignaloraMonoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
 

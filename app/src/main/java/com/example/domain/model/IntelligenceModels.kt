@@ -46,32 +46,56 @@ enum class FeedConnectionStatus(val label: String) {
     OFFLINE("OFFLINE"),
     STALE_OPTION_CHAIN("STALE DATA"),
     FEED_DISCONNECTED("OFFLINE"),
-    DATA_PROVIDER_NOT_CONFIGURED("NOT CONFIGURED"),
+    DATA_PROVIDER_NOT_CONFIGURED("CONNECTION NOT CONFIGURED"),
     AUTHENTICATION_FAILED("AUTH FAILED"),
+    TOKEN_EXPIRED("TOKEN EXPIRED"),
     MARKET_CLOSED("MARKET CLOSED")
 }
 
 /**
- * Independent, Owner-configurable authorized NSE/BSE market data providers.
- * Endpoints and API credentials are never hardcoded or fabricated; Owner supplies valid credentials.
+ * Exclusive DhanHQ API V2 Market-Data Provider modes.
+ * Groww, Upstox, Kite, TrueData, and offline/public delayed demo feeds are permanently removed.
+ * Order execution APIs are strictly prohibited.
  */
 enum class IndependentMarketProvider(
     val id: String,
     val displayName: String,
     val supportsLiveWebSocket: Boolean,
-    val supportsOptionChain: Boolean
+    val supportsOptionChain: Boolean,
+    val defaultRestBaseUrl: String = "",
+    val defaultWebSocketUrl: String = "",
+    val isSecondaryFallback: Boolean = false
 ) {
-    UPSTOX_LIVE("UPSTOX_LIVE", "Upstox Authorized Feed (NSE/BSE)", true, true),
-    DHAN_HQ_LIVE("DHAN_HQ_LIVE", "DhanHQ Authorized Feed (NSE/BSE)", true, true),
-    KITE_CONNECT_LIVE("KITE_CONNECT_LIVE", "Kite Connect Authorized Feed", true, true),
-    TRUEDATA_LIVE("TRUEDATA_LIVE", "TrueData Authorized Market Feed", true, true),
-    CUSTOM_AUTHORIZED_LIVE("CUSTOM_AUTHORIZED_LIVE", "Custom Authorized NSE/BSE Feed", true, true),
-    PUBLIC_DELAYED_FEED("PUBLIC_DELAYED_FEED", "Public Delayed NSE/BSE Spot Feed", false, false);
+    DHAN_HQ_LIVE(
+        id = "DHAN",
+        displayName = "DhanHQ API v2 (NSE/BSE)",
+        supportsLiveWebSocket = true,
+        supportsOptionChain = true,
+        defaultRestBaseUrl = "https://api.dhan.co/v2",
+        defaultWebSocketUrl = "wss://api-feed.dhan.co"
+    ),
+    DHAN_SECURE_BACKEND(
+        id = "DHAN_SECURE_BACKEND",
+        displayName = "DhanHQ via Secure Backend",
+        supportsLiveWebSocket = true,
+        supportsOptionChain = true,
+        defaultRestBaseUrl = "",
+        defaultWebSocketUrl = ""
+    );
 
     companion object {
+        val DEFAULT_PRIMARY: IndependentMarketProvider = DHAN_HQ_LIVE
+
+        val primaryRealTimeProviders: List<IndependentMarketProvider>
+            get() = entries
+
         fun fromId(raw: String?): IndependentMarketProvider {
-            return entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) }
-                ?: PUBLIC_DELAYED_FEED
+            val cleaned = raw?.trim().orEmpty()
+            return when {
+                cleaned.equals("DHAN_SECURE_BACKEND", ignoreCase = true) -> DHAN_SECURE_BACKEND
+                cleaned.equals("DHAN", ignoreCase = true) || cleaned.equals("DHAN_HQ_LIVE", ignoreCase = true) -> DHAN_HQ_LIVE
+                else -> DEFAULT_PRIMARY
+            }
         }
 
         fun isAuthorizedLiveProvider(raw: String?): Boolean =
@@ -88,15 +112,17 @@ data class FeedHealthLogEntry(
 )
 
 data class LiveProviderDiagnosticsState(
-    val providerSelected: String = IndependentMarketProvider.PUBLIC_DELAYED_FEED.id,
+    val providerSelected: String = IndependentMarketProvider.DEFAULT_PRIMARY.id,
     val liveStreamEnabled: Boolean = false,
-    val credentialsStatus: String = "API credentials not configured yet",
+    val credentialsStatus: String = "Dhan credentials / secure backend not configured",
     val authStatus: String = "Not authenticated",
-    val restEndpointStatus: String = "Not configured",
-    val webSocketEndpointStatus: String = "Not configured",
+    val subscriptionPermissionStatus: String = "Dhan Data API subscription not verified",
+    val tokenExpirationStatus: String = "Unknown (Run Test Connection)",
+    val restEndpointStatus: String = "https://api.dhan.co/v2 (Awaiting credentials / backend)",
+    val webSocketEndpointStatus: String = "wss://api-feed.dhan.co (Event-based ~1s feed)",
     val instrumentMasterCount: Int = 0,
     val instrumentBreakdown: InstrumentMasterBreakdown = InstrumentMasterBreakdown(),
-    val lastDiagnosticMessage: String = "Awaiting Owner connection test",
+    val lastDiagnosticMessage: String = "Configure your DhanHQ secure backend or Owner Dhan Data API credentials in Owner Control Centre",
     val lastCheckedIst: String = "Not checked yet",
     val isRunningCheck: Boolean = false
 )
@@ -200,7 +226,18 @@ data class FeedConnectionDashboardState(
     val duplicateTicksBlockedCount: Long = 0L,
     val staleTicksBlockedCount: Long = 0L,
     val missingTickAlertsCount: Long = 0L,
-    val instrumentBreakdown: InstrumentMasterBreakdown = InstrumentMasterBreakdown()
+    val instrumentBreakdown: InstrumentMasterBreakdown = InstrumentMasterBreakdown(),
+    val dataFreshnessLabel: String = "UNAVAILABLE",
+    val subscriptionPermissionsLabel: String = "Dhan Data API not verified",
+    val exchangeTimestampIst: String = "No exchange timestamp",
+    val isAuthorizedRealTimeProvider: Boolean = true,
+    val isPrimaryFeedConfigured: Boolean = false,
+    val tokenExpirationStatus: String = "Not verified",
+    val restHealthStatus: String = "Not checked",
+    val webSocketHealthStatus: String = "OFFLINE",
+    val lastUpdateAgeSec: Long? = null,
+    val reconnectionHistory: List<String> = emptyList(),
+    val deliveryNote: String = "DhanHQ event-based feed (~1s updates, not tick-by-tick)"
 )
 
 data class CapitalProtectionConfig(
