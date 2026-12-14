@@ -68,7 +68,20 @@ class FirebaseAuthGateway(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isAppCheckTokenError(e)) throw e
+            val isStandardAuthCode = e is FirebaseAuthException && e.errorCode.uppercase() in setOf(
+                "ERROR_INVALID_CREDENTIAL",
+                "ERROR_WRONG_PASSWORD",
+                "ERROR_USER_NOT_FOUND",
+                "ERROR_INVALID_LOGIN_CREDENTIALS",
+                "ERROR_OPERATION_NOT_ALLOWED",
+                "ERROR_EMAIL_ALREADY_IN_USE",
+                "ERROR_WEAK_PASSWORD",
+                "ERROR_REQUIRES_RECENT_LOGIN",
+                "ERROR_TOO_MANY_REQUESTS",
+                "ERROR_USER_DISABLED",
+                "ERROR_NETWORK_REQUEST_FAILED"
+            )
+            if (isStandardAuthCode || !isAppCheckTokenError(e)) throw e
             Log.w("AuthGateway", "Firebase Auth rejected App Check token; performing one secure refresh retry.")
             val refresh = runCatching {
                 FirebaseAppCheck.getInstance().getAppCheckToken(true).await()

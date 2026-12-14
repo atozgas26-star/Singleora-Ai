@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -360,6 +361,9 @@ fun AuthScreen(
     initialNotice: String? = null,
     allowSilentGoogleAutoSignIn: Boolean = false,
     preferencesRepository: PreferencesRepository? = null,
+    initialPrefs: LocalAppPreferences? = null,
+    onAuthAttemptStarted: () -> Unit = {},
+    onAuthAttemptFinished: () -> Unit = {},
     authGateway: SignaloraAuthGateway? = null,
     nowProvider: () -> Long = { System.currentTimeMillis() }
 ) {
@@ -376,22 +380,22 @@ fun AuthScreen(
 
     val localPrefs by remember(resolvedPrefsRepo) {
         resolvedPrefsRepo.preferencesFlow
-    }.collectAsStateWithLifecycle(initialValue = LocalAppPreferences())
+    }.collectAsStateWithLifecycle(initialValue = initialPrefs ?: LocalAppPreferences())
 
     var authMode by remember { mutableStateOf(AuthTabMode.SIGN_IN) }
-    var emailInput by remember { mutableStateOf("") }
-    var hasAppliedRememberedEmail by remember { mutableStateOf(false) }
+    var emailInput by remember { mutableStateOf(initialPrefs?.rememberedEmail.orEmpty()) }
+    var hasAppliedRememberedEmail by remember { mutableStateOf(!initialPrefs?.rememberedEmail.isNullOrBlank()) }
     var passwordInput by remember { mutableStateOf("") }
     var confirmPasswordInput by remember { mutableStateOf("") }
     var displayNameInput by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var confirmPasswordVisible by remember { mutableStateOf(false) }
-    var rememberMeChecked by remember { mutableStateOf(true) }
-    var hasInitializedRememberMe by remember { mutableStateOf(false) }
+    var rememberMeChecked by remember { mutableStateOf(initialPrefs?.rememberMeEnabled ?: true) }
+    var hasInitializedRememberMe by remember { mutableStateOf(initialPrefs != null) }
 
     // Mirror persisted lockout state locally so immediate UI updates & tests work deterministically
-    var localFailedAttempts by remember { mutableIntStateOf(0) }
-    var localLockoutUntilMs by remember { mutableLongStateOf(0L) }
+    var localFailedAttempts by remember { mutableIntStateOf(initialPrefs?.failedLoginAttempts ?: 0) }
+    var localLockoutUntilMs by remember { mutableLongStateOf(initialPrefs?.lockoutUntilEpochMs ?: 0L) }
     var tickerNowMs by remember { mutableLongStateOf(nowProvider()) }
 
     var isLoading by remember { mutableStateOf(false) }
@@ -406,7 +410,7 @@ fun AuthScreen(
     var resetSentConfirmation by remember { mutableStateOf(false) }
     var isSendingReset by remember { mutableStateOf(false) }
 
-    // Sync persisted preferences once loaded
+    // Sync persisted preferences once real DataStore values emit
     LaunchedEffect(localPrefs.rememberedEmail, localPrefs.rememberMeEnabled, localPrefs.failedLoginAttempts, localPrefs.lockoutUntilEpochMs) {
         if (!hasAppliedRememberedEmail && localPrefs.rememberedEmail.isNotBlank()) {
             emailInput = localPrefs.rememberedEmail
@@ -503,6 +507,7 @@ fun AuthScreen(
         }
 
         isLoading = true
+        onAuthAttemptStarted()
         scope.launch {
             val result = if (authMode == AuthTabMode.SIGN_IN) {
                 resolvedAuthGateway.signInWithEmailAndPassword(idCheck.normalizedEmail, passwordInput)
@@ -526,8 +531,12 @@ fun AuthScreen(
                 confirmPasswordInput = ""
                 onAuthSuccess(sessionUser.email.ifBlank { idCheck.normalizedEmail }, rememberMeChecked)
             }.onFailure { err ->
+                onAuthAttemptFinished()
                 val failNow = nowProvider()
-                val updatedLockout = if (authMode == AuthTabMode.SIGN_IN) {
+                val causeCode = (err.cause as? com.google.firebase.auth.FirebaseAuthException)?.errorCode
+                val shouldCountForLockout = authMode == AuthTabMode.SIGN_IN &&
+                    AuthSecurityManager.isCredentialRejectionError(causeCode, err.message)
+                val updatedLockout = if (shouldCountForLockout) {
                     val (nextAttempts, nextUntil) = AuthSecurityManager.computeNextLockout(localFailedAttempts, failNow)
                     localFailedAttempts = nextAttempts
                     localLockoutUntilMs = nextUntil
@@ -557,7 +566,8 @@ fun AuthScreen(
                     colors = listOf(CharcoalBg, RoyalIndigo.copy(alpha = 0.28f), CharcoalBg)
                 )
             )
-            .systemBarsPadding(),
+            .systemBarsPadding()
+            .imePadding(),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -980,6 +990,7 @@ fun AuthScreen(
                             errorMessage = null
                             infoNotice = null
                             isLoading = true
+                            onAuthAttemptStarted()
                             onGoogleSignInClicked(
                                 context = context,
                                 credentialManager = credentialManager,
@@ -998,10 +1009,14 @@ fun AuthScreen(
                                 },
                                 onAuthError = { msg ->
                                     isLoading = false
+                                    onAuthAttemptFinished()
                                     errorMessage = msg
                                 },
                                 scope = scope,
-                                onAuthCancelled = { isLoading = false }
+                                onAuthCancelled = {
+                                    isLoading = false
+                                    onAuthAttemptFinished()
+                                }
                             )
                         },
                         enabled = !isLoading,

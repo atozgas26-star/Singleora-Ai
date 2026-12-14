@@ -609,6 +609,62 @@ class AuthSecurityAndLoginTest {
         assertEquals(0L, afterLogout.sessionLastActiveAtEpochMs)
     }
 
+    @Test
+    fun credentialRejectionClassifier_excludesNetworkAndConfigErrorsFromLockout() {
+        // Genuine wrong-credential / throttle errors must count toward lockout
+        assertTrue(AuthSecurityManager.isCredentialRejectionError("ERROR_INVALID_CREDENTIAL", null))
+        assertTrue(AuthSecurityManager.isCredentialRejectionError("ERROR_WRONG_PASSWORD", null))
+        assertTrue(AuthSecurityManager.isCredentialRejectionError("ERROR_USER_NOT_FOUND", null))
+        assertTrue(AuthSecurityManager.isCredentialRejectionError("ERROR_INVALID_LOGIN_CREDENTIALS", null))
+        assertTrue(AuthSecurityManager.isCredentialRejectionError("ERROR_TOO_MANY_REQUESTS", null))
+        assertTrue(
+            AuthSecurityManager.isCredentialRejectionError(
+                null,
+                "The supplied auth credential is incorrect, malformed or has expired."
+            )
+        )
+
+        // Network outages, Firebase Console disabled provider, and App Check failures must NOT lock out the user
+        assertFalse(AuthSecurityManager.isCredentialRejectionError("ERROR_NETWORK_REQUEST_FAILED", "A network error occurred"))
+        assertFalse(AuthSecurityManager.isCredentialRejectionError("ERROR_OPERATION_NOT_ALLOWED", "Password sign-in is disabled"))
+        assertFalse(AuthSecurityManager.isCredentialRejectionError(null, "App Check token is invalid"))
+        assertFalse(AuthSecurityManager.isCredentialRejectionError(null, "Unable to resolve host"))
+    }
+
+    @Test
+    fun remoteSessionRevocation_respectsClockSkewGraceWindow() {
+        val now = 1_750_000_000_000L
+        val sessionStart = now - 10_000L
+
+        // Slight server/device clock skew (+2s) must NOT bounce a fresh re-login
+        assertEquals(
+            SessionValidityStatus.VALID,
+            AuthSecurityManager.evaluateSessionValidity(
+                hasAuthenticatedInProcess = true,
+                rememberMeEnabled = true,
+                sessionStartedAtEpochMs = sessionStart,
+                sessionLastActiveAtEpochMs = now,
+                sessionRevokedAfterEpochMs = sessionStart + 2_000L,
+                sessionExpiryHours = 24L,
+                nowEpochMs = now
+            )
+        )
+
+        // Genuine revocation (> 5s after session start) must revoke the session
+        assertEquals(
+            SessionValidityStatus.REVOKED_ALL_DEVICES,
+            AuthSecurityManager.evaluateSessionValidity(
+                hasAuthenticatedInProcess = true,
+                rememberMeEnabled = true,
+                sessionStartedAtEpochMs = sessionStart,
+                sessionLastActiveAtEpochMs = now,
+                sessionRevokedAfterEpochMs = sessionStart + 10_000L,
+                sessionExpiryHours = 24L,
+                nowEpochMs = now
+            )
+        )
+    }
+
     private fun awaitLooperCondition(timeoutMs: Long = 4_000L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!predicate() && System.currentTimeMillis() < deadline) {

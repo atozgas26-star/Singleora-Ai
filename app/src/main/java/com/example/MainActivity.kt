@@ -249,6 +249,7 @@ private fun SignaloraSplashOverlay() {
 }
 
 private object SignaloraProcessSessionState {
+    var hasCompletedColdStartGate: Boolean = false
     var hasAuthenticatedInProcess: Boolean = false
     var explicitlyLoggedOut: Boolean = false
 }
@@ -281,6 +282,8 @@ fun SignaloraRootApp() {
         mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull())
     }
     var authNotice by remember { mutableStateOf<String?>(null) }
+    var isInteractiveAuthInProgress by remember { mutableStateOf(false) }
+    var coldStartGateEvaluated by remember { mutableStateOf(SignaloraProcessSessionState.hasCompletedColdStartGate) }
 
     DisposableEffect(Unit) {
         val auth = runCatching { Firebase.auth }.getOrNull()
@@ -302,46 +305,68 @@ fun SignaloraRootApp() {
         return
     }
 
-    val user = currentUser
-    val startupSessionStatus = if (user != null) {
-        AuthSecurityManager.evaluateSessionValidity(
-            hasAuthenticatedInProcess = SignaloraProcessSessionState.hasAuthenticatedInProcess,
-            rememberMeEnabled = prefsSnapshot.rememberMeEnabled,
-            sessionStartedAtEpochMs = prefsSnapshot.sessionStartedAtEpochMs,
-            sessionLastActiveAtEpochMs = prefsSnapshot.sessionLastActiveAtEpochMs,
-            sessionRevokedAfterEpochMs = 0L,
-            sessionExpiryHours = prefsSnapshot.sessionExpiryHours,
-            nowEpochMs = System.currentTimeMillis()
-        )
-    } else {
-        SessionValidityStatus.VALID
-    }
-
-    LaunchedEffect(user?.uid, startupSessionStatus) {
-        if (user != null && startupSessionStatus != SessionValidityStatus.VALID) {
-            authNotice = startupSessionStatus.noticeMessage
-            SignaloraProcessSessionState.hasAuthenticatedInProcess = false
-            SignaloraProcessSessionState.explicitlyLoggedOut = true
-            signOut(
-                credentialManager = credentialManager,
-                scope = rootScope,
-                preferencesRepository = prefsRepository,
-                preserveRememberedEmail = true
-            )
+    // Evaluate cold-start Remember Me & session expiration ONCE on process launch (never mid-login!)
+    LaunchedEffect(Unit) {
+        if (!SignaloraProcessSessionState.hasCompletedColdStartGate) {
+            val existingUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            if (existingUser != null) {
+                val status = AuthSecurityManager.evaluateSessionValidity(
+                    hasAuthenticatedInProcess = SignaloraProcessSessionState.hasAuthenticatedInProcess,
+                    rememberMeEnabled = prefsSnapshot.rememberMeEnabled,
+                    sessionStartedAtEpochMs = prefsSnapshot.sessionStartedAtEpochMs,
+                    sessionLastActiveAtEpochMs = prefsSnapshot.sessionLastActiveAtEpochMs,
+                    sessionRevokedAfterEpochMs = 0L,
+                    sessionExpiryHours = prefsSnapshot.sessionExpiryHours,
+                    nowEpochMs = System.currentTimeMillis()
+                )
+                if (status != SessionValidityStatus.VALID) {
+                    authNotice = status.noticeMessage
+                    SignaloraProcessSessionState.hasAuthenticatedInProcess = false
+                    SignaloraProcessSessionState.explicitlyLoggedOut = true
+                    signOut(
+                        credentialManager = credentialManager,
+                        scope = rootScope,
+                        preferencesRepository = prefsRepository,
+                        preserveRememberedEmail = true
+                    )
+                } else {
+                    SignaloraProcessSessionState.hasAuthenticatedInProcess = true
+                }
+            }
+            SignaloraProcessSessionState.hasCompletedColdStartGate = true
+            coldStartGateEvaluated = true
         }
     }
 
-    if (user == null || startupSessionStatus != SessionValidityStatus.VALID) {
+    if (!coldStartGateEvaluated) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CharcoalBg)
+        )
+        return
+    }
+
+    val user = currentUser
+    if (user == null || isInteractiveAuthInProgress) {
         SignaloraTheme(themeMode = AppThemeMode.DARK) {
             AuthScreen(
                 initialNotice = authNotice,
                 allowSilentGoogleAutoSignIn = prefsSnapshot.rememberMeEnabled && !SignaloraProcessSessionState.explicitlyLoggedOut,
                 preferencesRepository = prefsRepository,
+                initialPrefs = prefsSnapshot,
+                onAuthAttemptStarted = {
+                    isInteractiveAuthInProgress = true
+                },
+                onAuthAttemptFinished = {
+                    isInteractiveAuthInProgress = false
+                },
                 onAuthSuccess = { _, _ ->
                     SignaloraProcessSessionState.hasAuthenticatedInProcess = true
                     SignaloraProcessSessionState.explicitlyLoggedOut = false
                     authNotice = null
                     currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                    isInteractiveAuthInProgress = false
                 }
             )
         }
@@ -393,6 +418,7 @@ fun SignaloraRootApp() {
                 SignaloraMainShell(
                     viewModel = viewModel,
                     preferencesRepository = prefsRepository,
+                    loadedSessionPrefs = prefsSnapshot,
                     onSessionTerminated = { notice ->
                         SignaloraProcessSessionState.hasAuthenticatedInProcess = false
                         SignaloraProcessSessionState.explicitlyLoggedOut = true
@@ -463,6 +489,7 @@ fun SignaloraBottomBar(
 fun SignaloraMainShell(
     viewModel: SignaloraViewModel,
     preferencesRepository: PreferencesRepository? = null,
+    loadedSessionPrefs: LocalAppPreferences? = null,
     onSessionTerminated: (notice: String?) -> Unit = {}
 ) {
     val navController = rememberNavController()
@@ -470,7 +497,8 @@ fun SignaloraMainShell(
     val currentDestination = navBackStackEntry?.destination
     val snackbarHostState = remember { SnackbarHostState() }
     val feedback by viewModel.feedbackMessage.collectAsStateWithLifecycle()
-    val localPrefs by viewModel.localPreferences.collectAsStateWithLifecycle()
+    val vmPrefs by viewModel.localPreferences.collectAsStateWithLifecycle()
+    val sessionPrefs = loadedSessionPrefs ?: vmPrefs
     val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -517,14 +545,15 @@ fun SignaloraMainShell(
 
     // Reactive cross-device revocation check (Logout from All Devices)
     val remoteRevokedAfterMs = (profileState as? UiState.Success)?.data?.sessionRevokedAfterEpochMs ?: 0L
-    LaunchedEffect(remoteRevokedAfterMs, localPrefs.sessionStartedAtEpochMs) {
+    LaunchedEffect(remoteRevokedAfterMs, sessionPrefs.sessionStartedAtEpochMs) {
+        if (sessionPrefs.sessionStartedAtEpochMs <= 0L) return@LaunchedEffect
         val status = AuthSecurityManager.evaluateSessionValidity(
             hasAuthenticatedInProcess = true,
-            rememberMeEnabled = localPrefs.rememberMeEnabled,
-            sessionStartedAtEpochMs = localPrefs.sessionStartedAtEpochMs,
-            sessionLastActiveAtEpochMs = localPrefs.sessionLastActiveAtEpochMs,
+            rememberMeEnabled = sessionPrefs.rememberMeEnabled,
+            sessionStartedAtEpochMs = sessionPrefs.sessionStartedAtEpochMs,
+            sessionLastActiveAtEpochMs = sessionPrefs.sessionLastActiveAtEpochMs,
             sessionRevokedAfterEpochMs = remoteRevokedAfterMs,
-            sessionExpiryHours = localPrefs.sessionExpiryHours,
+            sessionExpiryHours = sessionPrefs.sessionExpiryHours,
             nowEpochMs = System.currentTimeMillis()
         )
         if (status != SessionValidityStatus.VALID) {
@@ -533,16 +562,17 @@ fun SignaloraMainShell(
     }
 
     // Periodic automatic session expiration heartbeat
-    LaunchedEffect(localPrefs.sessionStartedAtEpochMs, localPrefs.sessionExpiryHours, localPrefs.rememberMeEnabled) {
+    LaunchedEffect(sessionPrefs.sessionStartedAtEpochMs, sessionPrefs.sessionExpiryHours, sessionPrefs.rememberMeEnabled) {
         while (true) {
             delay(30_000L)
+            if (sessionPrefs.sessionStartedAtEpochMs <= 0L) continue
             val status = AuthSecurityManager.evaluateSessionValidity(
                 hasAuthenticatedInProcess = true,
-                rememberMeEnabled = localPrefs.rememberMeEnabled,
-                sessionStartedAtEpochMs = localPrefs.sessionStartedAtEpochMs,
-                sessionLastActiveAtEpochMs = localPrefs.sessionLastActiveAtEpochMs,
+                rememberMeEnabled = sessionPrefs.rememberMeEnabled,
+                sessionStartedAtEpochMs = sessionPrefs.sessionStartedAtEpochMs,
+                sessionLastActiveAtEpochMs = sessionPrefs.sessionLastActiveAtEpochMs,
                 sessionRevokedAfterEpochMs = remoteRevokedAfterMs,
-                sessionExpiryHours = localPrefs.sessionExpiryHours,
+                sessionExpiryHours = sessionPrefs.sessionExpiryHours,
                 nowEpochMs = System.currentTimeMillis()
             )
             if (status != SessionValidityStatus.VALID) {

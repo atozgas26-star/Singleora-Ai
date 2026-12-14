@@ -227,10 +227,10 @@ object AuthSecurityManager {
         sessionExpiryHours: Long = DEFAULT_SESSION_EXPIRY_HOURS,
         nowEpochMs: Long
     ): SessionValidityStatus {
-        // Cross-device revocation always wins first
+        // Cross-device revocation always wins first (with 5s clock-skew grace so fresh re-login is never bounced)
         if (sessionRevokedAfterEpochMs > 0L &&
             sessionStartedAtEpochMs > 0L &&
-            sessionRevokedAfterEpochMs > sessionStartedAtEpochMs
+            sessionRevokedAfterEpochMs > (sessionStartedAtEpochMs + 5_000L)
         ) {
             return SessionValidityStatus.REVOKED_ALL_DEVICES
         }
@@ -302,5 +302,39 @@ object AuthSecurityManager {
             else -> rawMessage?.take(220)?.ifBlank { null }
                 ?: "Authentication failed. Please check your credentials and try again."
         }
+    }
+
+    /**
+     * Returns true ONLY for credential rejection failures that should count toward brute-force lockout.
+     * Network outages, App Check attestation errors, and Firebase Console configuration errors
+     * must NOT lock the user out.
+     */
+    fun isCredentialRejectionError(errorCode: String?, message: String?): Boolean {
+        val code = errorCode?.uppercase().orEmpty()
+        if (code in setOf(
+                "ERROR_INVALID_CREDENTIAL",
+                "ERROR_WRONG_PASSWORD",
+                "ERROR_USER_NOT_FOUND",
+                "ERROR_INVALID_LOGIN_CREDENTIALS",
+                "ERROR_TOO_MANY_REQUESTS"
+            )
+        ) {
+            return true
+        }
+        val msg = message?.lowercase().orEmpty()
+        if (msg.contains("network") ||
+            msg.contains("app check") ||
+            msg.contains("recaptcha") ||
+            msg.contains("firebase console") ||
+            msg.contains("operation_not_allowed") ||
+            msg.contains("not initialized")
+        ) {
+            return false
+        }
+        return msg.contains("invalid email or password") ||
+            msg.contains("invalid_login_credentials") ||
+            msg.contains("supplied auth credential is incorrect") ||
+            msg.contains("wrong password") ||
+            msg.contains("too many failed login attempts")
     }
 }
