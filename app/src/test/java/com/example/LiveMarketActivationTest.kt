@@ -1,15 +1,18 @@
 package com.example
 
 import com.example.data.market.ExchangeInstrumentMaster
+import com.example.data.market.FreeModeMarketDataImporter
 import com.example.data.market.HybridIndianMarketDataProvider
 import com.example.data.market.IndependentProviderConfig
 import com.example.data.market.IndianMarketCatalog
 import com.example.data.market.LiveMarketTick
+import com.example.data.market.OrderExecutionGuard
 import com.example.domain.analysis.FnoOptionChainSignalEngine
 import com.example.domain.analysis.FnoSignalAction
 import com.example.domain.analysis.LiveDataValidationEngine
 import com.example.domain.model.BuildupType
 import com.example.domain.model.DataFreshness
+import com.example.domain.model.Exchange
 import com.example.domain.model.FeedConnectionStatus
 import com.example.domain.model.GreeksSource
 import com.example.domain.model.IndependentMarketProvider
@@ -19,6 +22,7 @@ import com.example.domain.model.OptionChainSnapshot
 import com.example.domain.model.OptionChainStrike
 import com.example.domain.model.OptionContractType
 import com.example.domain.model.ProviderTelemetry
+import com.example.domain.model.Timeframe
 import com.example.domain.time.IndianMarketClock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -368,7 +372,89 @@ class LiveMarketActivationTest {
             configuredEnvironmentProvider = ""
         )
         assertEquals(FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED, unconfiguredState.connectionStatus)
+        assertEquals("LIVE DATA NOT CONNECTED", unconfiguredState.connectionStatus.label)
         assertNotNull(unconfiguredState.configurationWarning)
         assertTrue(unconfiguredState.feedErrors.any { it.contains("MARKET_DATA_PROVIDER is not configured") })
+    }
+
+    @Test
+    fun `FREE_MODE end-to-end verification covers 5m signals, NIFTY BANKNIFTY NSE BSE, CE PE option chain, AI grounding, and disabled broker execution`() {
+        assertEquals("FREE_MODE", BuildConfig.MARKET_DATA_PROVIDER)
+        assertEquals("LIVE DATA NOT CONNECTED", FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED.label)
+
+        // Broker order execution permanently disabled
+        assertFalse(OrderExecutionGuard.isOrderExecutionEnabled())
+        assertTrue(OrderExecutionGuard.attemptPlaceOrderBlocked().isFailure)
+
+        // NIFTY, BANKNIFTY, NSE & BSE equity support
+        assertNotNull(IndianMarketCatalog.findBySymbol("NIFTY50"))
+        assertNotNull(IndianMarketCatalog.findBySymbol("BANKNIFTY"))
+        assertTrue(IndianMarketCatalog.instruments.any { it.exchange == Exchange.NSE && !it.isIndex })
+        assertTrue(IndianMarketCatalog.instruments.any { it.exchange == Exchange.BSE && !it.isIndex })
+
+        // 5-minute BUY/SELL/WAIT generation from verified imported OHLCV CSV (no fabricated prices)
+        val baseSec = 1778557500L
+        val csvRows = buildString {
+            appendLine("Timestamp,Open,High,Low,Close,Volume")
+            for (i in 0 until 45) {
+                val ts = baseSec + i * 300L
+                val open = 24000.0 + i * 12.0
+                val close = open + 10.0
+                val high = close + 4.0
+                val low = open - 3.0
+                val vol = 50_000L + i * 2_500L
+                appendLine("$ts,$open,$high,$low,$close,$vol")
+            }
+        }
+        val imported = FreeModeMarketDataImporter.importOhlcvCsv(
+            symbol = "NIFTY50",
+            timeframe = Timeframe.M5,
+            csvContent = csvRows,
+            sourceName = "Verified NSE 5m CSV",
+            nowEpochMs = (baseSec + 46 * 300L) * 1000L
+        )
+        assertTrue(imported.success)
+        val quote = imported.record.payload!!
+        assertEquals(45, quote.candles.size)
+
+        // CE/PE option chain CSV parsing
+        val ocCsv = """
+            Strike,CE_LTP,PE_LTP,CE_OI,PE_OI,CE_CHG_OI,PE_CHG_OI,CE_VOL,PE_VOL,CE_IV,PE_IV,Expiry
+            24500,152.5,118.0,185000,240000,22000,38000,98000,124000,13.4,14.2,2026-05-28
+        """.trimIndent()
+        val ocImport = FreeModeMarketDataImporter.importOptionChainCsv(
+            underlyingSymbol = "NIFTY50",
+            spotPrice = quote.lastPrice,
+            csvContent = ocCsv,
+            nowEpochMs = (baseSec + 46 * 300L) * 1000L
+        )
+        assertTrue(ocImport.success)
+        val chain = ocImport.record.payload!!
+        assertEquals(1, chain.strikes.size)
+        assertNotNull(chain.pcr)
+
+        val fiveMinSig = com.example.domain.analysis.FiveMinuteSignalEngine.evaluateCompletedCandles(
+            instrument = quote.instrument,
+            completedCandles = quote.candles,
+            dataQualityStatus = imported.record.status,
+            dataSource = imported.record.source,
+            timeframe = Timeframe.M5,
+            optionChain = chain,
+            nowEpochMs = (baseSec + 46 * 300L) * 1000L
+        )
+        assertEquals(Timeframe.M5, fiveMinSig.timeframe)
+        assertEquals("Verified NSE 5m CSV", fiveMinSig.dataSource)
+        assertTrue(fiveMinSig.candleTimestampIst.endsWith("IST"))
+
+        // Grounded AI Assistant context includes Free Mode 5m signal & option chain
+        val aiContext = com.example.data.firebase.SignaloraAiRepository.buildGroundedAssistantContext(
+            groundedQuotes = listOf(quote),
+            optionChains = mapOf("NIFTY50" to chain),
+            fiveMinuteSignals = listOf(fiveMinSig)
+        )
+        assertTrue(aiContext.contains("FREE MODE"))
+        assertTrue(aiContext.contains("5-MINUTE FREE MODE SIGNALS"))
+        assertTrue(aiContext.contains("NIFTY50"))
+        assertTrue(aiContext.contains("Verified NSE 5m CSV"))
     }
 }

@@ -481,11 +481,13 @@ fun ConnectionDashboardScreen(
                         )
                     }
                 ) {
+                    TelemetryRow("Feed Status", state.connectionStatus.label)
                     TelemetryRow("Data Source", state.providerName)
                     TelemetryRow("Mode Summary", state.deliveryNote)
                     TelemetryRow("Data Freshness", state.dataFreshnessLabel)
                     TelemetryRow("Market Session", state.marketStatus.label)
                     TelemetryRow("Device Network", if (isOnline) "ONLINE" else "OFFLINE")
+                    TelemetryRow("Market Timestamp", state.exchangeTimestampIst)
                     TelemetryRow("Last Synchronization", state.lastMarketDataIst)
                 }
             }
@@ -739,10 +741,10 @@ fun MoreHubScreen(
     val ext = LocalSignaloraColors.current
 
     val itemsList = buildList {
-        add(Triple("Settings Hub (12 Sections)", "Searchable settings, themes, risk, provider & security", Icons.Default.Settings to onNavigateSettings))
-        add(Triple("Live Feed Connection Dashboard", "Status: ${feedState.connectionStatus.label} • ${feedState.activeContractsCount} contracts", Icons.Default.Router to onNavigateConnectionDashboard))
+        add(Triple("Settings Hub (10 Sections)", "Searchable settings, themes, risk, signals & security", Icons.Default.Settings to onNavigateSettings))
+        add(Triple("Feed & Data Status Dashboard", "Status: ${feedState.connectionStatus.label} • ${feedState.activeContractsCount} contracts", Icons.Default.Router to onNavigateConnectionDashboard))
         add(Triple("Capital Protection Guardian", cpStatus.safeguardSummary, Icons.Default.Security to onNavigateCapitalGuardian))
-        add(Triple("Watchlists (NSE / BSE)", "Custom symbol lists & live/delayed quotes", Icons.Default.Bookmark to onNavigateWatchlist))
+        add(Triple("Watchlists (NSE / BSE)", "Custom symbol lists & verified quotes", Icons.Default.Bookmark to onNavigateWatchlist))
         add(Triple("Paper Portfolio Tracker", "Paper-tracked holdings, P&L & performance", Icons.Default.AccountBalanceWallet to onNavigatePortfolio))
         add(Triple("Stock Scanner (NSE / BSE)", "Filter by NIFTY, F&O, breakout & momentum", Icons.Default.Radar to onNavigateScanner))
         add(Triple("Option Chain & Futures Intelligence", "6 Indices + Stock Options, Greeks & Basis", Icons.Default.CandlestickChart to onNavigateDerivatives))

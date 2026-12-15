@@ -117,7 +117,7 @@ fun OptionChainTerminalView(
         item(key = "underlying_switcher") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "LIVE F&O OPTION CHAIN • NSE & BSE",
+                    text = "F&O OPTION CHAIN (CE / PE) • NSE & BSE",
                     style = MaterialTheme.typography.labelMedium,
                     color = ext.electricBlue,
                     fontWeight = FontWeight.ExtraBold
@@ -237,10 +237,10 @@ fun OptionChainTerminalView(
                     }
 
                     // Expiry Selector Chips
-                    if (!oc?.availableExpiries.isNullOrEmpty()) {
+                    oc?.takeIf { it.availableExpiries.isNotEmpty() }?.let { chain ->
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(oc!!.availableExpiries) { exp ->
-                                val active = (selectedExpiry ?: oc.expiryDateIst) == exp
+                            items(chain.availableExpiries) { exp ->
+                                val active = (selectedExpiry ?: chain.expiryDateIst) == exp
                                 FilterChip(
                                     selected = active,
                                     onClick = { onSelectExpiry(exp) },
@@ -334,7 +334,7 @@ fun OptionChainTerminalView(
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Icon(Icons.Default.CloudOff, contentDescription = null, tint = ext.warning, modifier = Modifier.size(18.dp))
                                     Text(
-                                        text = "FEED NOT CONNECTED — LIVE OPTION CHAIN UNAVAILABLE",
+                                        text = "LIVE DATA NOT CONNECTED — OPTION CHAIN UNAVAILABLE",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = ext.warning
@@ -342,7 +342,7 @@ fun OptionChainTerminalView(
                                 }
                                 Text(
                                     text = oc?.statusMessage
-                                        ?: "Configure an authorized NSE/BSE live market-data provider in Owner Control Centre. Signalora AI never fabricates live option-chain strikes or prices.",
+                                        ?: "LIVE DATA NOT CONNECTED. In FREE MODE, import a validated CE/PE Option Chain CSV in Data & CSV. Signalora AI never fabricates option-chain strikes or prices.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -352,7 +352,7 @@ fun OptionChainTerminalView(
                                 ) {
                                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Retry Live Feed")
+                                    Text("Refresh Status")
                                 }
                             }
                         }
@@ -740,7 +740,7 @@ fun AiOptionAnalyticsView(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("LIVE MARKET TREND CHART • $selectedSymbol", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold)
+                        Text("MARKET TREND CHART (5m) • $selectedSymbol", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold)
                         OutlinedButton(onClick = { onOpenFullChart(selectedSymbol) }) {
                             Text("Full Chart")
                         }

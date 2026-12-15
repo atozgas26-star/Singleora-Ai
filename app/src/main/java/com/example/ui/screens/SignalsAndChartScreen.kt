@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -252,9 +253,9 @@ fun SignalsAndChartScreen(
 
                     // Snapshot Signal & Explain Action
                     item {
-                        if (signalNotice != null) {
+                        signalNotice?.let { notice ->
                             Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                Text(signalNotice!!, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                                Text(notice, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
                             }
                             Spacer(Modifier.height(8.dp))
                         }
@@ -287,7 +288,10 @@ fun SignalsAndChartScreen(
                         item {
                             Text("AUTOMATIC EXIT & TARGET ALERTS (SIGNALS ONLY)", style = MaterialTheme.typography.labelMedium, color = ext.warning)
                         }
-                        items(autoExits.take(5), key = { "${it.recordId}_${it.newStatus.name}" }) { exit ->
+                        itemsIndexed(
+                            items = autoExits.take(5),
+                            key = { idx, exit -> "${exit.recordId}_${exit.newStatus.name}_${exit.timestampIst}_$idx" }
+                        ) { _, exit ->
                             AutoExitAlertCard(exit)
                         }
                     }
@@ -298,7 +302,7 @@ fun SignalsAndChartScreen(
                             Text(lastAutoScanIst, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    if (autoScanOutcome.noTradeReason != null) {
+                    autoScanOutcome.noTradeReason?.let { reason ->
                         item {
                             Surface(
                                 color = if (autoScanOutcome.isAutoPausedByProtection) ext.sellContainer else ext.warningContainer,
@@ -312,7 +316,7 @@ fun SignalsAndChartScreen(
                                         fontWeight = FontWeight.Bold,
                                         color = if (autoScanOutcome.isAutoPausedByProtection) ext.sell else ext.warning
                                     )
-                                    Text(autoScanOutcome.noTradeReason!!, style = MaterialTheme.typography.bodySmall)
+                                    Text(reason, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }

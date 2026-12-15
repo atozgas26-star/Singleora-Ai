@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.CapitalProtectionConfig
 import com.example.domain.model.IndependentMarketProvider
 import com.example.domain.model.ManualReviewedTradeRecord
+import com.example.domain.model.Timeframe
 import com.example.domain.security.AuthSecurityManager
 import com.example.domain.security.LockoutState
 import com.example.domain.validation.ConfigHistoryEntry
@@ -60,7 +61,9 @@ data class LocalAppPreferences(
     val sessionLastActiveAtEpochMs: Long = 0L,
     val sessionExpiryHours: Long = AuthSecurityManager.DEFAULT_SESSION_EXPIRY_HOURS,
     val failedLoginAttempts: Int = 0,
-    val lockoutUntilEpochMs: Long = 0L
+    val lockoutUntilEpochMs: Long = 0L,
+    // Persisted automatic market analysis timeframe (defaults to 5 minutes)
+    val selectedTimeframe: Timeframe = Timeframe.M5
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -121,6 +124,7 @@ class PreferencesRepository(private val context: Context) {
         val AUTH_SESSION_EXPIRY_HOURS = longPreferencesKey("auth_session_expiry_hours")
         val AUTH_FAILED_ATTEMPTS = intPreferencesKey("auth_failed_login_attempts")
         val AUTH_LOCKOUT_UNTIL_MS = longPreferencesKey("auth_lockout_until_epoch_ms")
+        val SELECTED_TIMEFRAME = stringPreferencesKey("selected_analysis_timeframe")
     }
 
     val preferencesFlow: Flow<LocalAppPreferences> = context.signaloraDataStore.data.map { prefs ->
@@ -195,8 +199,15 @@ class PreferencesRepository(private val context: Context) {
             sessionExpiryHours = (prefs[Keys.AUTH_SESSION_EXPIRY_HOURS] ?: AuthSecurityManager.DEFAULT_SESSION_EXPIRY_HOURS)
                 .coerceIn(1L, 168L),
             failedLoginAttempts = (prefs[Keys.AUTH_FAILED_ATTEMPTS] ?: 0).coerceAtLeast(0),
-            lockoutUntilEpochMs = (prefs[Keys.AUTH_LOCKOUT_UNTIL_MS] ?: 0L).coerceAtLeast(0L)
+            lockoutUntilEpochMs = (prefs[Keys.AUTH_LOCKOUT_UNTIL_MS] ?: 0L).coerceAtLeast(0L),
+            selectedTimeframe = prefs[Keys.SELECTED_TIMEFRAME]
+                ?.let { raw -> enumValues<Timeframe>().firstOrNull { it.name == raw } }
+                ?: Timeframe.M5
         )
+    }
+
+    suspend fun setSelectedTimeframe(timeframe: Timeframe) {
+        context.signaloraDataStore.edit { it[Keys.SELECTED_TIMEFRAME] = timeframe.name }
     }
 
     suspend fun setThemeMode(mode: AppThemeMode) {
@@ -413,6 +424,7 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.ENABLED_SEGMENTS] = defaults.enabledSegments.joinToString(",")
             it[Keys.REQUIRE_SENSITIVE_CONFIRM] = true
             it[Keys.MASK_SENSITIVE_VALUES] = true
+            it[Keys.SELECTED_TIMEFRAME] = Timeframe.M5.name
         }
     }
 

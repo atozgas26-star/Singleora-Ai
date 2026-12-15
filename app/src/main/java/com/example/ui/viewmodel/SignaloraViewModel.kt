@@ -22,6 +22,8 @@ import com.example.data.market.InstrumentMasterRepository
 import com.example.data.market.InstrumentMasterSyncReport
 import com.example.data.market.MarketDataProvider
 import com.example.domain.analysis.AutomaticExitUpdate
+import com.example.domain.analysis.AutomaticMarketAnalysisEngine
+import com.example.domain.analysis.AutomaticMarketAnalysisReport
 import com.example.domain.analysis.AutomaticSignalEngine
 import com.example.domain.analysis.BacktestAndValidationEngine
 import com.example.domain.analysis.BestOpportunitySignal
@@ -121,6 +123,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -545,7 +548,7 @@ class SignaloraViewModel(
     private val _selectedSymbol = MutableStateFlow("NIFTY50")
     val selectedSymbol: StateFlow<String> = _selectedSymbol.asStateFlow()
 
-    private val _selectedTimeframe = MutableStateFlow(Timeframe.DAILY)
+    private val _selectedTimeframe = MutableStateFlow(Timeframe.M5)
     val selectedTimeframe: StateFlow<Timeframe> = _selectedTimeframe.asStateFlow()
 
     private val _detailQuote = MutableStateFlow<MarketQuote?>(null)
@@ -793,6 +796,23 @@ class SignaloraViewModel(
     private val _lastFiveMinuteAnalysisIst = MutableStateFlow("Not run yet")
     val lastFiveMinuteAnalysisIst: StateFlow<String> = _lastFiveMinuteAnalysisIst.asStateFlow()
 
+    private val _autoAnalysisCountdownSec = MutableStateFlow(
+        AutomaticMarketAnalysisEngine.DEFAULT_AUTO_REFRESH_INTERVAL_SEC
+    )
+    val autoAnalysisCountdownSec: StateFlow<Long> = _autoAnalysisCountdownSec.asStateFlow()
+
+    private val _automaticAnalysisReport = MutableStateFlow(
+        AutomaticMarketAnalysisEngine.buildReport(
+            operatingModeLabel = com.example.domain.model.SignaloraOperatingMode.FREE_MODE.label,
+            activeTimeframe = Timeframe.M5,
+            signals = emptyList(),
+            validatedQuoteRecords = emptyList(),
+            validatedOptionChains = emptyMap(),
+            isLiveFeedConnected = false
+        )
+    )
+    val automaticAnalysisReport: StateFlow<AutomaticMarketAnalysisReport> = _automaticAnalysisReport.asStateFlow()
+
     private val _importedDatasetsCount = MutableStateFlow(0)
     val importedDatasetsCount: StateFlow<Int> = _importedDatasetsCount.asStateFlow()
 
@@ -867,10 +887,17 @@ class SignaloraViewModel(
                     rebuildFeedConnectionDashboardState(effModeOverride = providerCfg.providerId)
                 }
         }
-        // Initial Free-First startup refresh
-        refreshMarketData()
-        loadInstrumentDetail("NIFTY50", Timeframe.DAILY)
-        loadDerivatives("NIFTY50")
+        // Restore user-persisted timeframe (defaults to 5m) and run initial startup scan
+        viewModelScope.launch {
+            val restoredTf = runCatching { prefsRepository.preferencesFlow.first().selectedTimeframe }
+                .getOrDefault(Timeframe.M5)
+            _selectedTimeframe.value = restoredTf
+            _fiveMinuteTimeframe.value = restoredTf
+            refreshMarketData()
+            loadInstrumentDetail("NIFTY50", restoredTf)
+            loadDerivatives("NIFTY50")
+            runFiveMinuteSignalScanNow()
+        }
         startAutomaticEngineScheduler()
     }
 
@@ -887,11 +914,22 @@ class SignaloraViewModel(
 
     private fun startAutomaticEngineScheduler() {
         viewModelScope.launch {
+            var remainingSec = AutomaticMarketAnalysisEngine.DEFAULT_AUTO_REFRESH_INTERVAL_SEC
+            _autoAnalysisCountdownSec.value = remainingSec
             while (true) {
-                val waitSec = systemConfig.value.refreshIntervalSec.coerceIn(20L, 300L)
-                delay(waitSec * 1000L)
-                if (!systemConfig.value.signalEnginePaused && !_isRefreshingMarket.value) {
-                    refreshMarketData()
+                delay(1000L)
+                if (systemConfig.value.signalEnginePaused) {
+                    continue
+                }
+                remainingSec = (remainingSec - 1L).coerceAtLeast(0L)
+                _autoAnalysisCountdownSec.value = remainingSec
+                if (remainingSec == 0L) {
+                    if (!_isRefreshingMarket.value) {
+                        refreshMarketData()
+                        runFiveMinuteSignalScanNow()
+                    }
+                    remainingSec = AutomaticMarketAnalysisEngine.DEFAULT_AUTO_REFRESH_INTERVAL_SEC
+                    _autoAnalysisCountdownSec.value = remainingSec
                 }
             }
         }
@@ -911,7 +949,7 @@ class SignaloraViewModel(
             try {
                 val quotes = marketDataProvider.fetchBatchQuotes(
                     IndianMarketCatalog.instruments,
-                    Timeframe.DAILY
+                    _selectedTimeframe.value
                 )
                 _marketQuotes.value = quotes
                 _providerTelemetry.value = marketDataProvider.getTelemetry()
@@ -1293,6 +1331,7 @@ class SignaloraViewModel(
                 nowEpochMillis = now
             )
         }
+        rebuildAutomaticAnalysisReport(now)
 
         if (exitUpdates.isNotEmpty()) {
             _autoExitAlerts.value = (exitUpdates + _autoExitAlerts.value).distinctBy { "${it.recordId}_${it.newStatus.name}" }.take(25)
@@ -1419,10 +1458,18 @@ class SignaloraViewModel(
     }
 
     fun loadInstrumentDetail(symbol: String, timeframe: Timeframe = _selectedTimeframe.value) {
+        val timeframeChanged = _selectedTimeframe.value != timeframe
         _selectedSymbol.value = symbol
         _selectedTimeframe.value = timeframe
+        _fiveMinuteTimeframe.value = timeframe
         _generatedSignal.value = null
         _signalStatusNotice.value = null
+        if (timeframeChanged) {
+            viewModelScope.launch {
+                runCatching { prefsRepository.setSelectedTimeframe(timeframe) }
+            }
+            runFiveMinuteSignalScanNow()
+        }
 
         viewModelScope.launch {
             val inst = IndianMarketCatalog.findBySymbol(symbol) ?: return@launch
@@ -1513,6 +1560,18 @@ class SignaloraViewModel(
             val state = res.fold(
                 onSuccess = { UiState.Success(it) },
                 onFailure = { UiState.Error(it.localizedMessage ?: "AI explanation failed.") }
+            )
+            _aiSignalExplanations.value = _aiSignalExplanations.value + (signal.id to state)
+        }
+    }
+
+    fun explainFiveMinuteSignalWithAi(signal: com.example.domain.analysis.FiveMinuteSignal) {
+        viewModelScope.launch {
+            _aiSignalExplanations.value = _aiSignalExplanations.value + (signal.id to UiState.Loading)
+            val res = aiRepository.explainFiveMinuteSignal(signal)
+            val state = res.fold(
+                onSuccess = { UiState.Success(it) },
+                onFailure = { UiState.Error(it.localizedMessage ?: "AI 5-minute explanation failed.") }
             )
             _aiSignalExplanations.value = _aiSignalExplanations.value + (signal.id to state)
         }
@@ -2175,7 +2234,8 @@ class SignaloraViewModel(
                     optionChains = _allOptionChains.value,
                     activeRecords = activeRecs,
                     exitAlerts = _autoExitAlerts.value,
-                    performanceReport = perfSnapshot
+                    performanceReport = perfSnapshot,
+                    fiveMinuteSignals = _fiveMinuteSignals.value
                 ).collect { reply ->
                     val botMsg = ChatMessage(
                         id = "m_${System.currentTimeMillis()}_${uiEventSeq.incrementAndGet()}",
@@ -2726,7 +2786,17 @@ class SignaloraViewModel(
     // =========================================================================
 
     fun setFiveMinuteTimeframe(timeframe: Timeframe) {
+        selectAnalysisTimeframe(timeframe)
+    }
+
+    fun selectAnalysisTimeframe(timeframe: Timeframe) {
+        _selectedTimeframe.value = timeframe
         _fiveMinuteTimeframe.value = timeframe
+        viewModelScope.launch {
+            runCatching { prefsRepository.setSelectedTimeframe(timeframe) }
+        }
+        runFiveMinuteSignalScanNow()
+        loadInstrumentDetail(_selectedSymbol.value, timeframe)
     }
 
     fun selectOperatingMode(mode: com.example.domain.model.SignaloraOperatingMode): String {
@@ -2904,6 +2974,24 @@ class SignaloraViewModel(
         _fiveMinuteSignals.value = com.example.domain.analysis.SignalCsvExporter
             .deduplicateHistory(newlyEvaluated + existingHistory)
         _lastFiveMinuteAnalysisIst.value = IndianMarketClock.formatIstShort(nowMs)
+        _autoAnalysisCountdownSec.value = AutomaticMarketAnalysisEngine.DEFAULT_AUTO_REFRESH_INTERVAL_SEC
+        rebuildAutomaticAnalysisReport(nowMs)
+    }
+
+    private fun rebuildAutomaticAnalysisReport(nowMs: Long = System.currentTimeMillis()) {
+        val importedQuotes = com.example.data.market.FreeModeMarketDataImporter.getAllValidatedQuotes()
+        val importedChains = com.example.data.market.FreeModeMarketDataImporter.getAllValidatedOptionChains()
+            .associateBy { it.instrumentId.uppercase(Locale.US) }
+        val isLiveConnected = _feedConnectionState.value.connectionStatus == FeedConnectionStatus.LIVE
+        _automaticAnalysisReport.value = AutomaticMarketAnalysisEngine.buildReport(
+            operatingModeLabel = _operatingMode.value.label,
+            activeTimeframe = _selectedTimeframe.value,
+            signals = _fiveMinuteSignals.value,
+            validatedQuoteRecords = importedQuotes,
+            validatedOptionChains = importedChains,
+            isLiveFeedConnected = isLiveConnected,
+            nowEpochMs = nowMs
+        )
     }
 
     private fun dispatchSmartSignalAlertIfEligible(

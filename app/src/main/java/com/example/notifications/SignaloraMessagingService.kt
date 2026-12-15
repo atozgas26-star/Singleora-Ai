@@ -9,6 +9,7 @@ import com.google.firebase.messaging.RemoteMessage
  */
 class SignaloraMessagingService : FirebaseMessagingService() {
 
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         Log.i(TAG, "FCM registration token refreshed (length=${token.length}).")

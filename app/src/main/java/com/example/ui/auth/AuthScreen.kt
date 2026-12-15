@@ -620,7 +620,7 @@ fun AuthScreen(
             }
 
             // Security / Session Expiration Notice Banner
-            if (!infoNotice.isNullOrBlank()) {
+            infoNotice?.takeIf { it.isNotBlank() }?.let { noticeText ->
                 Surface(
                     color = WarningAmber.copy(alpha = 0.16f),
                     shape = RoundedCornerShape(12.dp),
@@ -636,7 +636,7 @@ fun AuthScreen(
                     ) {
                         Icon(Icons.Default.Security, contentDescription = null, tint = WarningAmber, modifier = Modifier.size(20.dp))
                         Text(
-                            text = infoNotice!!,
+                            text = noticeText,
                             style = MaterialTheme.typography.bodySmall,
                             color = PureWhite
                         )
@@ -902,7 +902,7 @@ fun AuthScreen(
                     }
 
                     // Error Banner
-                    if (errorMessage != null) {
+                    errorMessage?.let { currentError ->
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
                             shape = RoundedCornerShape(10.dp),
@@ -922,7 +922,7 @@ fun AuthScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = errorMessage!!,
+                                    text = currentError,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                     style = MaterialTheme.typography.bodySmall
                                 )

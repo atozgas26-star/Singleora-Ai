@@ -168,6 +168,8 @@ fun HomeDashboardScreen(
     val dataQualityStatus by viewModel.dataQualityStatus.collectAsStateWithLifecycle()
     val fiveMinuteSignals by viewModel.fiveMinuteSignals.collectAsStateWithLifecycle()
     val lastFiveMinAnalysisIst by viewModel.lastFiveMinuteAnalysisIst.collectAsStateWithLifecycle()
+    val automaticAnalysisReport by viewModel.automaticAnalysisReport.collectAsStateWithLifecycle()
+    val autoAnalysisCountdownSec by viewModel.autoAnalysisCountdownSec.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
 
     LaunchedEffect(scrollToTopTrigger) {
@@ -251,6 +253,18 @@ fun HomeDashboardScreen(
                 }
             }
 
+            // 2A. Automatic 5-Minute Market Analysis & Best Single Opportunity Dashboard
+            item(key = "automatic_market_analysis_hero") {
+                AutomaticMarketAnalysisDashboardCard(
+                    report = automaticAnalysisReport,
+                    countdownSec = autoAnalysisCountdownSec,
+                    onSelectTimeframe = { tf -> viewModel.selectAnalysisTimeframe(tf) },
+                    onRunScanNow = { viewModel.runFiveMinuteSignalScanNow() },
+                    onOpenDataImport = onNavigateDataStatus,
+                    onOpenSymbol = onOpenSymbol
+                )
+            }
+
             // 2B. Free-First 5-Minute Engine Overview & 12-Module Terminal Navigation Hub
             item(key = "master_12_module_hub") {
                 val buyCount = fiveMinuteSignals.count {
@@ -282,12 +296,33 @@ fun HomeDashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${operatingMode.label} • SIGNALS ONLY",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = ElectricBlue
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    color = ElectricBlue.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.testTag("home_free_mode_badge")
+                                ) {
+                                    Text(
+                                        text = operatingMode.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = ElectricBlue,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "5m SIGNALS ONLY • NO AUTO-TRADING",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
                             Text(
                                 text = "Data: ${dataQualityStatus.label} • Last 5m Scan: $lastFiveMinAnalysisIst",
                                 style = MaterialTheme.typography.labelSmall,
@@ -339,9 +374,39 @@ fun HomeDashboardScreen(
                         }
                     }
 
+                    val latestFiveMin = fiveMinuteSignals.firstOrNull()
+                    if (latestFiveMin != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_latest_5m_signal_summary")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Latest 5m: ${latestFiveMin.action.label} • ${latestFiveMin.instrument.symbol} (${latestFiveMin.instrument.exchange.name}) • Score ${latestFiveMin.ruleConfirmationScore}/100",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Source: ${latestFiveMin.dataSource} (${latestFiveMin.dataQualityStatus.label}) • Candle: ${latestFiveMin.candleTimestampIst}",
+                                    style = SignaloraMonoSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
                     val modules = listOf(
                         "Market Overview" to onNavigateMarketOverview,
-                        "Live Charts" to onNavigateLiveCharts,
+                        "TradingView Charts" to onNavigateLiveCharts,
+                        "AI Assistant" to onNavigateAiAssistant,
+                        "Visual Studio" to onNavigateVisualStudio,
                         "AI Scanner (9)" to onNavigateMultiScanner,
                         "Index F&O" to onNavigateIndexFno,
                         "Stock F&O" to onNavigateStockFno,
@@ -377,7 +442,11 @@ fun HomeDashboardScreen(
             item(key = "indices_spotlight") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeaderRow(
-                        title = "LIVE MARKET • NIFTY • BANKNIFTY • FINNIFTY",
+                        title = if (feedState.connectionStatus == FeedConnectionStatus.LIVE) {
+                            "LIVE MARKET • NIFTY • BANKNIFTY • FINNIFTY"
+                        } else {
+                            "MARKET SNAPSHOT • NIFTY • BANKNIFTY • FINNIFTY"
+                        },
                         actionLabel = "Option Chain",
                         onAction = onNavigateOptions
                     )
@@ -2205,14 +2274,14 @@ private fun HomeLiveStatusStrip(
                 }
             }
 
-            // Structured 2x2 Live Telemetry Grid: Last Tick Time, Data Freshness, Market Session, Permissions
+            // Structured 2x2 Telemetry Grid: Market Timestamp, Feed Status & Data Freshness
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "LAST TICK TIME",
+                        text = "MARKET TIMESTAMP",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2228,7 +2297,7 @@ private fun HomeLiveStatusStrip(
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "DATA FRESHNESS",
+                        text = "DATA SOURCE STATUS",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2252,7 +2321,7 @@ private fun HomeLiveStatusStrip(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${feedState.marketStatus.label} • ${feedState.subscriptionPermissionsLabel}",
+                    text = "${feedState.marketStatus.label} • 5m Signals Only • Broker Disabled",
                     style = SignaloraMonoSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -2261,7 +2330,7 @@ private fun HomeLiveStatusStrip(
                 )
                 if (!isLiveVerified) {
                     Text(
-                        text = if (!feedState.isPrimaryFeedConfigured) "Configure →" else "Inspect →",
+                        text = "Data Status →",
                         style = MaterialTheme.typography.labelSmall,
                         color = ext.electricBlue,
                         fontWeight = FontWeight.Bold

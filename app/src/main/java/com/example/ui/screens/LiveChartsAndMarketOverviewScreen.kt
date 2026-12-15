@@ -76,7 +76,7 @@ fun MarketOverviewWidgetsScreen(
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(containerColor = RoyalIndigo)
                 ) {
-                    Text("Live Charts")
+                    Text("TradingView Charts")
                 }
                 OutlinedButton(
                     onClick = onOpenDataStatus,
@@ -140,7 +140,7 @@ fun LiveChartsWidgetsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Live Charts & Technical Widgets", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold)
+                    Text("TradingView Charts & Technical Widgets", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold)
                     Text("Official TradingView Embeds (Visualization Only)", style = MaterialTheme.typography.bodySmall, color = ElectricBlue)
                 }
                 OutlinedButton(onClick = onBack, modifier = Modifier.testTag("live_charts_back_btn")) { Text("Back") }

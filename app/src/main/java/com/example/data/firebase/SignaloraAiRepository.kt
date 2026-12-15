@@ -82,14 +82,34 @@ class SignaloraAiRepository {
             optionChains: Map<String, OptionChainSnapshot> = emptyMap(),
             activeRecords: List<SignalRecordDoc> = emptyList(),
             exitAlerts: List<AutomaticExitUpdate> = emptyList(),
-            performanceReport: PerformanceReport? = null
+            performanceReport: PerformanceReport? = null,
+            fiveMinuteSignals: List<com.example.domain.analysis.FiveMinuteSignal> = emptyList()
         ): String {
             val nowIst = IndianMarketClock.formatIstClock()
             val marketStatus = IndianMarketClock.getMarketStatus()
             return buildString {
                 appendLine("Current IST Time: $nowIst | NSE/BSE Status: ${marketStatus.label}")
-                appendLine("Execution Policy: MANUAL EXECUTION ONLY (Research & signal generation only — no auto orders, no guaranteed profits).")
+                appendLine("Operating Mode: FREE MODE (Official TradingView Widgets + Validated Manual/CSV/Historical) | Signal Timeframe: 5m")
+                appendLine("Execution Policy: MANUAL EXECUTION ONLY — SIGNALS ONLY (Broker integration and auto-trading permanently disabled — no guaranteed profits).")
                 appendLine()
+
+                if (fiveMinuteSignals.isNotEmpty()) {
+                    appendLine("=== 5-MINUTE FREE MODE SIGNALS (BUY / SELL / WAIT) ===")
+                    fiveMinuteSignals.take(10).forEach { sig ->
+                        val contractLabel = if (sig.strikePrice != null && sig.optionType != com.example.domain.model.OptionContractType.NONE) {
+                            "${sig.instrument.symbol} ${sig.strikePrice.toInt()} ${sig.optionType.name} (${sig.expiryDateIst ?: "N/A"})"
+                        } else {
+                            "${sig.instrument.symbol} (${sig.instrument.exchange.name})"
+                        }
+                        appendLine(
+                            "- $contractLabel | ${sig.timeframe.label} | Action=${sig.action.label} | Score=${sig.ruleConfirmationScore}/100 | " +
+                                "Entry=${sig.entryPrice ?: "N/A"} | SL=${sig.stopLoss ?: "N/A"} | T1=${sig.target1 ?: "N/A"} | T2=${sig.target2 ?: "N/A"} | " +
+                                "R:R=${sig.riskRewardRatio ?: "N/A"} | Source=${sig.dataSource} (${sig.dataQualityStatus.label}) | CandleIST=${sig.candleTimestampIst} | " +
+                                "Note=${sig.waitOrRejectionReason ?: sig.explanation}"
+                        )
+                    }
+                    appendLine()
+                }
 
                 if (globalReport != null) {
                     appendLine("=== GLOBAL BEST SIGNAL AI ===")
@@ -263,7 +283,8 @@ class SignaloraAiRepository {
         optionChains: Map<String, OptionChainSnapshot> = emptyMap(),
         activeRecords: List<SignalRecordDoc> = emptyList(),
         exitAlerts: List<AutomaticExitUpdate> = emptyList(),
-        performanceReport: PerformanceReport? = null
+        performanceReport: PerformanceReport? = null,
+        fiveMinuteSignals: List<com.example.domain.analysis.FiveMinuteSignal> = emptyList()
     ): Flow<String> = flow {
         val contextSummary = buildGroundedAssistantContext(
             groundedQuotes = groundedQuotes,
@@ -271,7 +292,8 @@ class SignaloraAiRepository {
             optionChains = optionChains,
             activeRecords = activeRecords,
             exitAlerts = exitAlerts,
-            performanceReport = performanceReport
+            performanceReport = performanceReport,
+            fiveMinuteSignals = fiveMinuteSignals
         )
 
         val chatHistory = history.map { (role, msg) ->
@@ -327,6 +349,40 @@ class SignaloraAiRepository {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "explainSignal failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun explainFiveMinuteSignal(signal: com.example.domain.analysis.FiveMinuteSignal): Result<String> {
+        return try {
+            val ind = signal.indicatorSnapshot
+            val prompt = """
+                Explain this verified ${signal.instrument.exchange.name} 5-minute (${signal.timeframe.label}) SIGNALORA AI Free Mode recommendation in clear, concise language:
+                Instrument: ${signal.instrument.name} (${signal.instrument.symbol}) | Segment: ${signal.segmentLabel} | Option: ${signal.optionType.name} ${signal.strikePrice?.toInt() ?: ""} ${signal.expiryDateIst ?: ""}
+                Recommendation: ${signal.action.label} | Rule Confirmation Score: ${signal.ruleConfirmationScore}/100 | R:R: ${signal.riskRewardRatio ?: "N/A"}
+                Entry: ${signal.entryPrice ?: "N/A"} | Stop-Loss: ${signal.stopLoss ?: "N/A"} | T1: ${signal.target1 ?: "N/A"} | T2: ${signal.target2 ?: "N/A"} | T3: ${signal.target3 ?: "N/A"}
+                Data Source: ${signal.dataSource} (${signal.dataQualityStatus.label}) | Market Candle IST: ${signal.candleTimestampIst} | Generated IST: ${signal.generatedAtIst}
+                Indicators: RSI(14)=${ind.rsi14?.let { "%.2f".format(it) } ?: "N/A"}, MACD=${ind.macdLine?.let { "%.2f".format(it) } ?: "N/A"}, EMA9=${ind.ema9?.let { "%.2f".format(it) } ?: "N/A"}, EMA21=${ind.ema21?.let { "%.2f".format(it) } ?: "N/A"}, EMA50=${ind.ema50?.let { "%.2f".format(it) } ?: "N/A"}, VWAP=${ind.intradayVwap?.let { "%.2f".format(it) } ?: "N/A"}, ADX(14)=${ind.adx14?.let { "%.2f".format(it) } ?: "N/A"}, ATR(14)=${ind.atr14?.let { "%.2f".format(it) } ?: "N/A"}.
+                Deterministic Rationale: ${signal.waitOrRejectionReason ?: signal.explanation}
+                Rules: Never invent live prices, never claim simulated or historical CSV data is live, and affirm manual execution only (signals only).
+            """.trimIndent()
+
+            val responseText = runWithFallback { model ->
+                val sb = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    sb.append(chunk.text.orEmpty())
+                }
+                sb.toString()
+            }
+            if (responseText.isBlank()) {
+                Result.failure(IllegalStateException("AI model returned empty 5-minute signal explanation."))
+            } else {
+                Result.success(responseText)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "explainFiveMinuteSignal failed", e)
             Result.failure(e)
         }
     }

@@ -172,7 +172,7 @@ private fun AccountOwnerSubpage(
             }.ifEmpty { listOf("Firebase Auth") }.joinToString(" + ")
             Text("Auth Providers: $providersText", style = SignaloraMonoSmall)
 
-            if (authUser != null && !authUser!!.isEmailVerified) {
+            if (authUser?.isEmailVerified == false) {
                 Surface(
                     color = ext.warningContainer,
                     shape = RoundedCornerShape(10.dp),
@@ -772,14 +772,14 @@ private fun SecurityPrivacySubpage(
                 InstitutionalStatusBadge(kind = kind, customLabel = appCheckReport?.tokenStatus?.label ?: "VERIFY")
             }
         ) {
-            if (appCheckReport != null) {
-                val r = appCheckReport!!
-                Text("Firebase Project: ${r.firebaseProjectId}", style = SignaloraMonoSmall)
-                Text("Android Package: ${r.androidPackageId}", style = SignaloraMonoSmall)
-                Text("Provider Mode: ${r.providerModeLabel}", style = SignaloraMonoSmall)
-                Text("APK Signing SHA-256: ${r.signingCertSha256Prefix}", style = SignaloraMonoSmall)
-                Text("Auto-Refresh: ${if (r.autoRefreshEnabled) "ENABLED" else "DISABLED"} • Token Separation: ${if (r.tokenSeparationVerified) "VERIFIED" else "CHECK"}", style = SignaloraMonoSmall, color = ext.buy)
-                Text(r.diagnosticMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val report = appCheckReport
+            if (report != null) {
+                Text("Firebase Project: ${report.firebaseProjectId}", style = SignaloraMonoSmall)
+                Text("Android Package: ${report.androidPackageId}", style = SignaloraMonoSmall)
+                Text("Provider Mode: ${report.providerModeLabel}", style = SignaloraMonoSmall)
+                Text("APK Signing SHA-256: ${report.signingCertSha256Prefix}", style = SignaloraMonoSmall)
+                Text("Auto-Refresh: ${if (report.autoRefreshEnabled) "ENABLED" else "DISABLED"} • Token Separation: ${if (report.tokenSeparationVerified) "VERIFIED" else "CHECK"}", style = SignaloraMonoSmall, color = ext.buy)
+                Text(report.diagnosticMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 Text(
                     text = "App Check initializes before Firebase Auth using reCAPTCHA Enterprise for external/GitHub APKs. Tap Verify to inspect token status (raw tokens are never shown).",

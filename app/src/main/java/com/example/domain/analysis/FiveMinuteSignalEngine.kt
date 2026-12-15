@@ -89,6 +89,7 @@ data class FiveMinuteSignal(
     val expiresAtIst: String,
     val explanation: String,
     val waitOrRejectionReason: String?,
+    val optionChainSummary: OptionChainAnalysisSummary? = null,
     val scoreDisclaimer: String = "Rule Confirmation Score ($ruleConfirmationScore/100) reflects deterministic technical confluence only — NOT probability of profit. Signals only; no broker order execution."
 )
 
@@ -145,6 +146,10 @@ object FiveMinuteSignalEngine {
             candles = completedCandles,
             isIntraday = timeframe.isIntraday
         )
+        val computedOptionSummary = AutomaticMarketAnalysisEngine.analyzeOptionChain(
+            snapshot = optionChain,
+            status = dataQualityStatus
+        )
 
         fun waitSignal(reason: String, scores: SignalScoreComponents = SignalScoreComponents(0, 0, 0, 0, 0, 0)): FiveMinuteSignal {
             val dedup = buildDeduplicationKey(candleTs, instrument.symbol, FiveMinuteSignalAction.WAIT, config.strategyId)
@@ -175,7 +180,8 @@ object FiveMinuteSignalEngine {
                 expiresAtEpochMs = expiresMs,
                 expiresAtIst = expiresIst,
                 explanation = "WAIT: $reason",
-                waitOrRejectionReason = reason
+                waitOrRejectionReason = reason,
+                optionChainSummary = computedOptionSummary
             )
         }
 
@@ -404,7 +410,7 @@ object FiveMinuteSignalEngine {
         var finalT2 = t2
         var finalT3 = t3
 
-        if (instrument.segment.supportsOptions && optionChain != null && optionChain.strikes.isNotEmpty()) {
+        if ((instrument.segment.supportsOptions || instrument.isFnoEligible) && optionChain != null && optionChain.strikes.isNotEmpty()) {
             val wantedType = if (directionBull) OptionContractType.CE else OptionContractType.PE
             val spot = optionChain.spotPrice ?: price
             val atmStrike = optionChain.strikes.minByOrNull { abs(it.strikePrice - spot) }
@@ -435,7 +441,18 @@ object FiveMinuteSignalEngine {
             }
             append(" | Score $totalScore/100 ")
             append("(Trend $trendPoints/25, Mom $momentumPoints/20, Vol $volumePoints/15, PA $priceActionPoints/15, Volat $volatilityPoints/10, R:R $riskRewardPoints/15). ")
-            append("EMA9=${round2(ema9)}, EMA21=${round2(ema21)}, RSI14=${round2(rsi14)}, MACD Hist=${round2(macdHist)}, ATR14=${round2(atr14)}.")
+            append("EMA9=${round2(ema9)}, EMA21=${round2(ema21)}, RSI14=${round2(rsi14)}, MACD Hist=${round2(macdHist)}, ATR14=${round2(atr14)}")
+            strict.intradayVwap?.let { append(", VWAP=${round2(it)}") }
+            computedOptionSummary?.let { oc ->
+                oc.pcr?.let { append(" | Option Chain PCR=${round2(it)}") }
+                if (oc.totalCallOi != null || oc.totalPutOi != null) {
+                    append(", OI=${oc.oiBiasLabel}")
+                }
+                if (oc.atmCallIv != null || oc.atmPutIv != null) {
+                    append(", ATM IV CE=${oc.atmCallIv?.let { round2(it) } ?: "N/A"}%/PE=${oc.atmPutIv?.let { round2(it) } ?: "N/A"}%")
+                }
+            }
+            append(".")
         }
 
         return FiveMinuteSignal(
@@ -443,7 +460,11 @@ object FiveMinuteSignalEngine {
             deduplicationKey = dedupKey,
             strategyId = config.strategyId,
             instrument = instrument,
-            segmentLabel = instrument.segment.displayName,
+            segmentLabel = if (optionType != OptionContractType.NONE && !instrument.isIndex) {
+                "NSE Equity Options (${optionType.label})"
+            } else {
+                instrument.segment.displayName
+            },
             timeframe = timeframe,
             action = action,
             lifecycle = FiveMinuteSignalLifecycle.NEW,
@@ -469,7 +490,8 @@ object FiveMinuteSignalEngine {
             expiresAtEpochMs = expiresMs,
             expiresAtIst = expiresIst,
             explanation = summary,
-            waitOrRejectionReason = null
+            waitOrRejectionReason = null,
+            optionChainSummary = computedOptionSummary
         )
     }
 

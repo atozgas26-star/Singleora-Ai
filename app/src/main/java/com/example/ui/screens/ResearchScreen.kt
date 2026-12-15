@@ -97,7 +97,7 @@ fun ResearchScreen(
     }
 
     var backtestSymbol by remember { mutableStateOf("NIFTY50") }
-    var backtestTimeframe by remember { mutableStateOf(Timeframe.DAILY) }
+    var backtestTimeframe by remember { mutableStateOf(Timeframe.M5) }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
@@ -227,7 +227,7 @@ fun ResearchScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(listOf(Timeframe.DAILY, Timeframe.WEEKLY, Timeframe.M15, Timeframe.H1)) { tf ->
+                            items(listOf(Timeframe.M5, Timeframe.M15, Timeframe.H1, Timeframe.DAILY, Timeframe.WEEKLY)) { tf ->
                                 FilterChip(
                                     selected = backtestTimeframe == tf,
                                     onClick = { backtestTimeframe = tf },

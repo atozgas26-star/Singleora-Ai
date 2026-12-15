@@ -378,10 +378,11 @@ class MasterPlatformVerificationTest {
         )
         assertNotEquals(FiveMinuteSignalAction.WAIT, optSignal.action)
         assertEquals(OptionContractType.CE, optSignal.optionType)
-        assertNotNull(optSignal.optionContractLtp)
+        val contractLtp = requireNotNull(optSignal.optionContractLtp)
+        val entryPrice = requireNotNull(optSignal.entryPrice)
         // Entry MUST be option contract LTP (~145), NEVER underlying spot (~24500)!
-        assertEquals(optSignal.optionContractLtp!!, optSignal.entryPrice!!, 0.01)
-        assertTrue((optSignal.entryPrice ?: Double.MAX_VALUE) < 1000.0)
+        assertEquals(contractLtp, entryPrice, 0.01)
+        assertTrue(entryPrice < 1000.0)
     }
 
     // 15. Paper trading virtual balance, P&L, target/SL tracking & simulated labeling
