@@ -484,92 +484,45 @@ class SignaloraDomainTests {
     }
 
     @Test
-    fun `market data parser reads DhanHQ quote, candles, and option chain JSON without inventing missing values`() {
-        val nifty = IndianMarketCatalog.findBySymbol("NIFTY50")!!
-        val provider = HybridIndianMarketDataProvider()
-
-        val validDhanQuote = """
-            {
-              "status": "success",
-              "data": {
-                "IDX_I": {
-                  "13": {
-                    "last_price": 24350.50,
-                    "volume": 15000000,
-                    "last_trade_time": 1778580000,
-                    "ohlc": {
-                      "open": 24250.00,
-                      "high": 24390.00,
-                      "low": 24210.00,
-                      "close": 24200.00
-                    }
-                  }
-                }
-              }
-            }
+    fun `market data importer reads OHLCV CSV and Option Chain CSV without inventing missing values`() {
+        val csvOhlcv = """
+            timestamp,open,high,low,close,volume
+            1778576400,24250.0,24290.0,24210.0,24280.0,4000000
+            1778577300,24280.0,24320.0,24270.0,24310.0,5000000
+            1778578200,24310.0,24390.0,24305.0,24350.5,6000000
         """.trimIndent()
 
-        val parsed = com.example.data.market.DhanMarketDataService
-            .parseDhanQuoteResponse(nifty, "IDX_I", "13", validDhanQuote, "12 May 2026, 15:30 IST")
-        assertNotNull(parsed)
-        assertEquals(24350.50, parsed!!.lastPrice!!, 0.01)
-        assertEquals(DataFreshness.REAL_TIME, parsed.freshness)
-        assertTrue(parsed.exchangeTimestampIst.endsWith("IST"))
-
-        val candlesJson = """
-            {
-              "open": [24250.0, 24280.0, 24310.0],
-              "high": [24290.0, 24320.0, 24390.0],
-              "low": [24210.0, 24270.0, 24305.0],
-              "close": [24280.0, 24310.0, 24350.5],
-              "volume": [4000000, 5000000, 6000000],
-              "timestamp": [1778576400, 1778577300, 1778578200]
-            }
-        """.trimIndent()
-        val parsedCandles = com.example.data.market.DhanMarketDataService.parseDhanCandlesResponse(candlesJson)
-        assertEquals(3, parsedCandles.size)
-
-        val emptyDhanQuote = com.example.data.market.DhanMarketDataService
-            .parseDhanQuoteResponse(nifty, "IDX_I", "13", """{"data":{}}""", "12 May 2026, 15:30 IST")
-        assertNull(emptyDhanQuote)
-
-        val optionJson = """
-            {
-              "data": {
-                "last_price": 24350.5,
-                "oc": {
-                  "24350.000000": {
-                    "ce": {
-                      "last_price": 148.0,
-                      "oi": 120000,
-                      "previous_oi": 102000,
-                      "volume": 95000,
-                      "implied_volatility": 13.5,
-                      "top_bid_price": 147.5,
-                      "top_ask_price": 148.5
-                    },
-                    "pe": {
-                      "last_price": 112.0,
-                      "oi": 145000,
-                      "previous_oi": 121000,
-                      "volume": 110000,
-                      "implied_volatility": 14.1,
-                      "top_bid_price": 111.5,
-                      "top_ask_price": 112.5
-                    }
-                  }
-                }
-              }
-            }
-        """.trimIndent()
-        val parsedOc = com.example.data.market.DhanMarketDataService.parseDhanOptionChainResponse(
+        val ohlcvRes = com.example.data.market.FreeModeMarketDataImporter.importOhlcvCsv(
             symbol = "NIFTY50",
-            expiryDate = "2026-05-14",
-            fallbackSpot = null,
-            jsonBody = optionJson,
-            nowIst = "12 May 2026, 14:25 IST"
+            csvContent = csvOhlcv,
+            nowEpochMs = 1778579000_000L
         )
-        assertEquals(DataFreshness.REAL_TIME, parsedOc.freshness)
+        assertTrue(ohlcvRes.success)
+        val parsedQuote = ohlcvRes.record.payload
+        assertNotNull(parsedQuote)
+        assertEquals(24350.5, parsedQuote!!.lastPrice!!, 0.01)
+        assertEquals(3, parsedQuote.candles.size)
+        assertTrue(parsedQuote.exchangeTimestampIst.endsWith("IST"))
+
+        val emptyRes = com.example.data.market.FreeModeMarketDataImporter.importOhlcvCsv(
+            symbol = "NIFTY50",
+            csvContent = "timestamp,open,high,low,close,volume\n",
+            nowEpochMs = 1778579000_000L
+        )
+        assertFalse(emptyRes.success)
+        assertNull(emptyRes.record.payload)
+
+        val optionCsv = """
+            Strike,CE_LTP,PE_LTP,CE_OI,PE_OI,CE_CHG_OI,PE_CHG_OI,CE_VOL,PE_VOL,CE_IV,PE_IV,Expiry
+            24350,148.0,112.0,120000,145000,18000,24000,95000,110000,13.5,14.1,2026-05-28
+        """.trimIndent()
+        val ocRes = com.example.data.market.FreeModeMarketDataImporter.importOptionChainCsv(
+            underlyingSymbol = "NIFTY50",
+            spotPrice = 24350.5,
+            csvContent = optionCsv
+        )
+        assertTrue(ocRes.success)
+        val parsedOc = ocRes.record.payload!!
         assertEquals(1.21, parsedOc.pcr!!, 0.02)
         assertEquals(1, parsedOc.strikes.size)
         assertEquals(148.0, parsedOc.strikes.first().callLtp!!, 0.01)

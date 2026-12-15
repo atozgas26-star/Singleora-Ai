@@ -42,11 +42,6 @@ data class LocalAppPreferences(
     val manualReviewedTrades: List<ManualReviewedTradeRecord> = emptyList(),
     val selectedMarketProvider: String = IndependentMarketProvider.DEFAULT_PRIMARY.id,
     val liveFeedAutoStartEnabled: Boolean = true,
-    val providerRestBaseUrl: String = "",
-    val providerWebSocketUrl: String = "",
-    val providerApiKey: String = "",
-    val providerAccessToken: String = "",
-    val providerClientId: String = "",
     val preferredLanguage: String = "English (India)",
     val aiSignalMinConfidence: Int = 65,
     val aiPreferredHorizon: String = "Intraday & Swing",
@@ -101,14 +96,9 @@ class PreferencesRepository(private val context: Context) {
 
         val MANUAL_REVIEWED_TRADES_JSON = stringPreferencesKey("manual_reviewed_trades_json")
 
-        // Independent Live Market Data Provider keys
+        // Market Data Mode keys
         val SELECTED_MARKET_PROVIDER = stringPreferencesKey("selected_market_provider")
         val LIVE_FEED_AUTO_START = booleanPreferencesKey("live_feed_auto_start_enabled")
-        val PROVIDER_REST_BASE_URL = stringPreferencesKey("provider_rest_base_url")
-        val PROVIDER_WS_URL = stringPreferencesKey("provider_websocket_url")
-        val PROVIDER_API_KEY = stringPreferencesKey("provider_api_key")
-        val PROVIDER_ACCESS_TOKEN = stringPreferencesKey("provider_access_token")
-        val PROVIDER_CLIENT_ID = stringPreferencesKey("provider_client_id")
 
         // Settings Hub keys
         val PREFERRED_LANGUAGE = stringPreferencesKey("preferred_language")
@@ -187,11 +177,6 @@ class PreferencesRepository(private val context: Context) {
             manualReviewedTrades = reviewedTrades,
             selectedMarketProvider = normalizedProvider,
             liveFeedAutoStartEnabled = prefs[Keys.LIVE_FEED_AUTO_START] ?: true,
-            providerRestBaseUrl = prefs[Keys.PROVIDER_REST_BASE_URL].orEmpty().trim(),
-            providerWebSocketUrl = prefs[Keys.PROVIDER_WS_URL].orEmpty().trim(),
-            providerApiKey = prefs[Keys.PROVIDER_API_KEY].orEmpty().trim(),
-            providerAccessToken = prefs[Keys.PROVIDER_ACCESS_TOKEN].orEmpty().trim(),
-            providerClientId = prefs[Keys.PROVIDER_CLIENT_ID].orEmpty().trim(),
             preferredLanguage = prefs[Keys.PREFERRED_LANGUAGE] ?: "English (India)",
             aiSignalMinConfidence = (prefs[Keys.AI_MIN_CONFIDENCE] ?: 65).coerceIn(40, 95),
             aiPreferredHorizon = prefs[Keys.AI_PREFERRED_HORIZON] ?: "Intraday & Swing",
@@ -264,32 +249,6 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setLiveFeedAutoStartEnabled(enabled: Boolean) {
         context.signaloraDataStore.edit {
             it[Keys.LIVE_FEED_AUTO_START] = enabled
-        }
-    }
-
-    suspend fun saveProviderCredentials(
-        restBaseUrl: String,
-        webSocketUrl: String,
-        apiKey: String,
-        accessToken: String,
-        clientId: String
-    ) {
-        context.signaloraDataStore.edit {
-            it[Keys.PROVIDER_REST_BASE_URL] = restBaseUrl.trim().trimEnd('/')
-            it[Keys.PROVIDER_WS_URL] = webSocketUrl.trim()
-            it[Keys.PROVIDER_API_KEY] = apiKey.trim()
-            it[Keys.PROVIDER_ACCESS_TOKEN] = accessToken.trim()
-            it[Keys.PROVIDER_CLIENT_ID] = clientId.trim()
-        }
-    }
-
-    suspend fun clearProviderCredentials() {
-        context.signaloraDataStore.edit {
-            it[Keys.PROVIDER_REST_BASE_URL] = ""
-            it[Keys.PROVIDER_WS_URL] = ""
-            it[Keys.PROVIDER_API_KEY] = ""
-            it[Keys.PROVIDER_ACCESS_TOKEN] = ""
-            it[Keys.PROVIDER_CLIENT_ID] = ""
         }
     }
 

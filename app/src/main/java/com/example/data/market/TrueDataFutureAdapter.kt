@@ -33,7 +33,7 @@ data class RealTimeProviderVerification(
 /**
  * Provider-independent Real-Time Market Data Adapter contract (Phase B).
  *
- * Allows seamless future activation of TrueData or DhanHQ API v2 without rewriting
+ * Allows optional future activation of an authorized NSE/BSE data provider without rewriting
  * the Signal Engine, Technical Indicator Engine, Scanner, or UI layers.
  * Strictly read-only market data — ZERO order execution capabilities.
  */

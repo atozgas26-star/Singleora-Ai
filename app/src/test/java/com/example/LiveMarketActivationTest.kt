@@ -2,11 +2,9 @@ package com.example
 
 import com.example.data.market.ExchangeInstrumentMaster
 import com.example.data.market.HybridIndianMarketDataProvider
-import com.example.data.market.IndependentMarketWebSocketClient
 import com.example.data.market.IndependentProviderConfig
 import com.example.data.market.IndianMarketCatalog
-import com.example.data.market.WebSocketFeedMetrics
-import com.example.data.market.WebSocketFeedState
+import com.example.data.market.LiveMarketTick
 import com.example.domain.analysis.FnoOptionChainSignalEngine
 import com.example.domain.analysis.FnoSignalAction
 import com.example.domain.analysis.LiveDataValidationEngine
@@ -45,128 +43,24 @@ class LiveMarketActivationTest {
     }
 
     @Test
-    fun `IndependentProviderConfig enforces authorized endpoints and credentials before live streaming`() {
-        val unconfigured = IndependentProviderConfig(
-            providerId = IndependentMarketProvider.DHAN_HQ_LIVE.id,
-            restBaseUrl = "",
-            webSocketUrl = "",
-            apiKey = "",
-            accessToken = "",
-            clientId = ""
-        )
-        assertFalse(unconfigured.isReadyForLiveStreaming)
-
-        val missingCreds = IndependentProviderConfig(
-            providerId = IndependentMarketProvider.DHAN_HQ_LIVE.id,
-            restBaseUrl = "https://api.dhan.co/v2",
-            webSocketUrl = "wss://api-feed.dhan.co",
-            apiKey = "",
-            accessToken = "",
-            clientId = ""
-        )
-        assertFalse(missingCreds.isReadyForLiveStreaming)
-
-        val ready = IndependentProviderConfig(
-            providerId = IndependentMarketProvider.DHAN_HQ_LIVE.id,
-            restBaseUrl = "https://api.dhan.co/v2",
-            webSocketUrl = "wss://api-feed.dhan.co",
-            clientId = "11000001",
-            accessToken = "owner_dhan_token_masked"
-        )
-        assertTrue(ready.isReadyForLiveStreaming)
-        assertTrue(ready.hasValidRestEndpoint)
-        assertTrue(ready.hasValidWebSocketEndpoint)
-        assertTrue(ready.hasCredentials)
-
-        // Legacy or unknown IDs normalize cleanly to FREE_MODE default (zero mandatory API keys)
-        assertEquals(IndependentMarketProvider.DEFAULT_PRIMARY, IndependentMarketProvider.fromId("UNKNOWN_OLD_ID"))
+    fun `IndependentMarketProvider removes DhanHQ permanently and defaults to FREE_MODE`() {
         assertEquals(IndependentMarketProvider.FREE_MODE, IndependentMarketProvider.DEFAULT_PRIMARY)
-        assertEquals(IndependentMarketProvider.DHAN_SECURE_BACKEND, IndependentMarketProvider.fromId("DHAN_SECURE_BACKEND"))
+        assertEquals(IndependentMarketProvider.FREE_MODE, IndependentMarketProvider.fromId("DHAN"))
+        assertEquals(IndependentMarketProvider.FREE_MODE, IndependentMarketProvider.fromId("DHAN_HQ_LIVE"))
+        assertEquals(IndependentMarketProvider.FREE_MODE, IndependentMarketProvider.fromId("DHAN_SECURE_BACKEND"))
+        assertEquals(IndependentMarketProvider.FREE_MODE, IndependentMarketProvider.fromId("UNKNOWN_OLD_ID"))
         assertEquals(IndependentMarketProvider.TRUEDATA_FUTURE, IndependentMarketProvider.fromId("TRUEDATA_FUTURE"))
-        assertEquals(3, IndependentMarketProvider.primaryRealTimeProviders.size)
+        assertTrue(IndependentMarketProvider.entries.none { it.id.contains("DHAN", ignoreCase = true) })
+        assertTrue(IndependentMarketProvider.entries.none { it.displayName.contains("Dhan", ignoreCase = true) })
+
+        val defaultCfg = IndependentProviderConfig()
+        assertEquals(IndependentMarketProvider.FREE_MODE, defaultCfg.provider)
+        assertFalse(defaultCfg.hasCredentials)
+        assertFalse(defaultCfg.hasValidRestEndpoint)
     }
 
     @Test
-    fun `WebSocket client parses genuine ticks, blocks stale ticks, and suppresses duplicates`() {
-        val wsClient = IndependentMarketWebSocketClient(staleThresholdSec = 180L)
-        val nowMs = istEpoch(2026, Calendar.MAY, 12, 11, 15)
-        val nowSec = nowMs / 1000L
-
-        val validSpotJson = """
-            {
-              "symbol": "NIFTY50",
-              "ltp": 24350.5,
-              "open": 24210.0,
-              "high": 24365.0,
-              "low": 24190.0,
-              "close": 24200.0,
-              "volume": 485000,
-              "timestampEpochSec": ${nowSec - 2}
-            }
-        """.trimIndent()
-
-        // 1. Fresh genuine tick accepted
-        val first = wsClient.ingestRawJsonMessage(validSpotJson, nowEpochMs = nowMs)
-        assertEquals(1, first.size)
-        assertEquals("NIFTY50", first.first().symbol)
-        assertEquals(24350.5, first.first().ltp, 0.01)
-        assertEquals(1L, wsClient.metrics.value.ticksReceivedCount)
-        assertEquals(0L, wsClient.metrics.value.duplicateTicksBlockedCount)
-        assertEquals(0L, wsClient.metrics.value.staleTicksBlockedCount)
-
-        // 2. Identical duplicate tick blocked automatically
-        val duplicate = wsClient.ingestRawJsonMessage(validSpotJson, nowEpochMs = nowMs)
-        assertTrue(duplicate.isEmpty())
-        assertEquals(1L, wsClient.metrics.value.ticksReceivedCount)
-        assertEquals(1L, wsClient.metrics.value.duplicateTicksBlockedCount)
-
-        // 3. Stale tick (>180s old) blocked automatically
-        val staleJson = """
-            {
-              "symbol": "BANKNIFTY",
-              "ltp": 51800.0,
-              "volume": 250000,
-              "timestampEpochSec": ${nowSec - 300}
-            }
-        """.trimIndent()
-        val stale = wsClient.ingestRawJsonMessage(staleJson, nowEpochMs = nowMs)
-        assertTrue(stale.isEmpty())
-        assertEquals(1L, wsClient.metrics.value.staleTicksBlockedCount)
-
-        // 4. Option chain tick with CE strike, OI, IV & Greeks accepted
-        val optionTickJson = """
-            {
-              "symbol": "NIFTY50",
-              "optionType": "CE",
-              "strike": 24350.0,
-              "ltp": 154.25,
-              "bid": 153.8,
-              "ask": 154.6,
-              "bidQty": 4200,
-              "askQty": 3900,
-              "volume": 125000,
-              "oi": 540000,
-              "changeInOi": 85000,
-              "iv": 14.2,
-              "delta": 0.52,
-              "gamma": 0.0013,
-              "theta": -11.4,
-              "vega": 9.2,
-              "timestampEpochSec": ${nowSec - 1}
-            }
-        """.trimIndent()
-        val optTicks = wsClient.ingestRawJsonMessage(optionTickJson, nowEpochMs = nowMs)
-        assertEquals(1, optTicks.size)
-        val optTick = optTicks.first()
-        assertEquals(OptionContractType.CE, optTick.optionType)
-        assertEquals(24350.0, optTick.strikePrice!!, 0.01)
-        assertEquals(0.52, optTick.delta!!, 0.001)
-        assertEquals(540000L, optTick.oi)
-    }
-
-    @Test
-    fun `live tick updates MarketQuote and OptionChainSnapshot with automatic PCR and Max Pain recalculation`() {
-        val wsClient = IndependentMarketWebSocketClient()
+    fun `incoming market sample updates MarketQuote and OptionChainSnapshot with automatic PCR and Max Pain recalculation`() {
         val nowMs = istEpoch(2026, Calendar.MAY, 12, 11, 20)
         val nowSec = nowMs / 1000L
         val nifty = IndianMarketCatalog.findBySymbol("NIFTY50")!!
@@ -184,12 +78,14 @@ class LiveMarketActivationTest {
             exchangeTimestampIst = IndianMarketClock.formatIstShort((nowSec - 15) * 1000L),
             fetchedAtIst = IndianMarketClock.formatIstShort((nowSec - 15) * 1000L),
             freshness = DataFreshness.REAL_TIME,
-            sourceLabel = "DhanHQ API v2 (NSE)"
+            sourceLabel = "Validated Snapshot (NSE)"
         )
-        val spotTick = wsClient.ingestRawJsonMessage(
-            """{"symbol":"NIFTY50","ltp":24360.0,"volume":340000,"timestampEpochSec":$nowSec}""",
-            nowEpochMs = nowMs
-        ).first()
+        val spotTick = LiveMarketTick(
+            symbol = "NIFTY50",
+            ltp = 24360.0,
+            volume = 340_000L,
+            exchangeTimestampEpochSec = nowSec
+        )
         val updatedQuote = HybridIndianMarketDataProvider.applyLiveTickToQuote(baseQuote, spotTick)
         assertEquals(24360.0, updatedQuote.lastPrice!!, 0.01)
         assertEquals(24360.0, updatedQuote.high!!, 0.01)
@@ -223,14 +119,21 @@ class LiveMarketActivationTest {
             ),
             freshness = DataFreshness.REAL_TIME,
             timestampIst = IndianMarketClock.formatIstShort((nowSec - 10) * 1000L),
-            statusMessage = "LIVE",
+            statusMessage = "VERIFIED",
             exchangeTimestampEpochSec = nowSec - 10
         )
 
-        val peTick = wsClient.ingestRawJsonMessage(
-            """{"symbol":"NIFTY50","optionType":"PE","strike":24300.0,"ltp":122.5,"oi":450000,"changeInOi":95000,"iv":14.9,"delta":-0.44,"timestampEpochSec":$nowSec}""",
-            nowEpochMs = nowMs
-        ).first()
+        val peTick = LiveMarketTick(
+            symbol = "NIFTY50",
+            optionType = OptionContractType.PE,
+            strikePrice = 24300.0,
+            ltp = 122.5,
+            oi = 450_000L,
+            changeOi = 95_000L,
+            iv = 14.9,
+            delta = -0.44,
+            exchangeTimestampEpochSec = nowSec
+        )
         val updatedChain = HybridIndianMarketDataProvider.applyLiveTickToOptionChain(baseChain, peTick)
         val strike24300 = updatedChain.strikes.first { it.strikePrice == 24300.0 }
         assertEquals(122.5, strike24300.putLtp!!, 0.01)
@@ -245,8 +148,10 @@ class LiveMarketActivationTest {
     fun `LiveDataValidationEngine reports honest status states and never fakes LIVE CONNECTED`() {
         val openIst = istEpoch(2026, Calendar.MAY, 12, 11, 30)
         val closedIst = istEpoch(2026, Calendar.MAY, 12, 18, 30)
+        val openSec = openIst / 1000L
+        val nifty = IndianMarketCatalog.findBySymbol("NIFTY50")!!
         val baseTelemetry = ProviderTelemetry(
-            providerMode = IndependentMarketProvider.DHAN_HQ_LIVE.id,
+            providerMode = IndependentMarketProvider.TRUEDATA_FUTURE.id,
             endpointConfigured = true,
             totalRequests = 1,
             failedRequests = 0,
@@ -259,8 +164,8 @@ class LiveMarketActivationTest {
 
         // 1. Offline device -> OFFLINE (never LIVE)
         val offline = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = IndependentMarketProvider.DHAN_HQ_LIVE.id,
-            endpointConfigured = true,
+            providerMode = IndependentMarketProvider.FREE_MODE.id,
+            endpointConfigured = false,
             telemetry = baseTelemetry,
             quotes = emptyList(),
             optionChains = emptyMap(),
@@ -271,52 +176,52 @@ class LiveMarketActivationTest {
         )
         assertEquals(FeedConnectionStatus.OFFLINE, offline.connectionStatus)
 
-        // 2. WebSocket connecting -> CONNECTING
-        val connecting = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = IndependentMarketProvider.DHAN_HQ_LIVE.id,
-            endpointConfigured = true,
-            telemetry = baseTelemetry,
+        // 2. Unconfigured / Free Mode -> DATA_PROVIDER_NOT_CONFIGURED (never fakes LIVE)
+        val freeModeState = LiveDataValidationEngine.buildConnectionDashboardState(
+            providerMode = IndependentMarketProvider.FREE_MODE.id,
+            endpointConfigured = false,
+            telemetry = baseTelemetry.copy(providerMode = IndependentMarketProvider.FREE_MODE.id, endpointConfigured = false),
             quotes = emptyList(),
             optionChains = emptyMap(),
             futuresMap = emptyMap(),
             reconnectAttempts = 0,
-            nowEpochMillis = openIst,
-            webSocketMetrics = WebSocketFeedMetrics(state = WebSocketFeedState.CONNECTING)
+            nowEpochMillis = openIst
         )
-        assertEquals(FeedConnectionStatus.CONNECTING, connecting.connectionStatus)
+        assertEquals(FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED, freeModeState.connectionStatus)
+        assertTrue(freeModeState.dataFreshnessLabel.contains("FREE MODE"))
 
-        // 3. WebSocket reconnecting -> RECONNECTING
-        val reconnecting = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = IndependentMarketProvider.DHAN_HQ_LIVE.id,
-            endpointConfigured = true,
-            telemetry = baseTelemetry,
-            quotes = emptyList(),
-            optionChains = emptyMap(),
-            futuresMap = emptyMap(),
-            reconnectAttempts = 2,
-            nowEpochMillis = openIst,
-            webSocketMetrics = WebSocketFeedMetrics(state = WebSocketFeedState.RECONNECTING, reconnectAttemptCount = 2)
+        // 3. Verified fresh real-time quote -> LIVE
+        val freshQuote = MarketQuote(
+            instrument = nifty,
+            lastPrice = 24350.0,
+            open = 24300.0,
+            high = 24380.0,
+            low = 24290.0,
+            previousClose = 24280.0,
+            volume = 400_000L,
+            changePercent = 0.29,
+            exchangeTimestampEpochSec = openSec - 5,
+            exchangeTimestampIst = IndianMarketClock.formatIstShort(openIst - 5_000L),
+            fetchedAtIst = IndianMarketClock.formatIstShort(openIst),
+            freshness = DataFreshness.REAL_TIME,
+            sourceLabel = "Verified Feed"
         )
-        assertEquals(FeedConnectionStatus.RECONNECTING, reconnecting.connectionStatus)
-
-        // 4. WebSocket genuinely LIVE_CONNECTED -> LIVE CONNECTED
         val live = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = IndependentMarketProvider.DHAN_HQ_LIVE.id,
+            providerMode = IndependentMarketProvider.TRUEDATA_FUTURE.id,
             endpointConfigured = true,
             telemetry = baseTelemetry,
-            quotes = emptyList(),
+            quotes = listOf(freshQuote),
             optionChains = emptyMap(),
             futuresMap = emptyMap(),
             reconnectAttempts = 0,
-            nowEpochMillis = openIst,
-            webSocketMetrics = WebSocketFeedMetrics(state = WebSocketFeedState.LIVE_CONNECTED, ticksReceivedCount = 12L)
+            nowEpochMillis = openIst
         )
         assertEquals(FeedConnectionStatus.LIVE, live.connectionStatus)
         assertEquals("LIVE CONNECTED", live.connectionStatus.label)
 
-        // 5. After-hours -> MARKET CLOSED
+        // 4. After-hours -> MARKET CLOSED
         val closed = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = IndependentMarketProvider.DHAN_HQ_LIVE.id,
+            providerMode = IndependentMarketProvider.TRUEDATA_FUTURE.id,
             endpointConfigured = true,
             telemetry = baseTelemetry,
             quotes = emptyList(),
@@ -332,10 +237,10 @@ class LiveMarketActivationTest {
     fun `stale option chain automatically blocks F&O AI signal generation`() {
         val openIst = istEpoch(2026, Calendar.MAY, 12, 11, 30)
         val staleFeedState = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = IndependentMarketProvider.DHAN_HQ_LIVE.id,
+            providerMode = IndependentMarketProvider.TRUEDATA_FUTURE.id,
             endpointConfigured = true,
             telemetry = ProviderTelemetry(
-                providerMode = IndependentMarketProvider.DHAN_HQ_LIVE.id,
+                providerMode = IndependentMarketProvider.TRUEDATA_FUTURE.id,
                 endpointConfigured = true,
                 totalRequests = 1,
                 failedRequests = 0,
@@ -418,102 +323,41 @@ class LiveMarketActivationTest {
     }
 
     @Test
-    fun `official DhanHQ API v2 service parses genuine quotes, option chains, and WebSocket subscribe frames`() {
-        val nifty = IndianMarketCatalog.findBySymbol("NIFTY50")!!
-        val nowMs = istEpoch(2026, Calendar.MAY, 12, 11, 25)
-        val nowSec = nowMs / 1000L
-        val nowIst = IndianMarketClock.formatIstShort(nowMs)
+    fun `MARKET_DATA_PROVIDER inspection validates FREE_MODE, flags TRUEDATA_FUTURE standby, and warns when blank or unsupported`() {
+        val freeCfg = IndependentMarketProvider.inspectEnvironmentConfig("FREE_MODE")
+        assertTrue(freeCfg.isExplicitlyConfigured)
+        assertEquals(IndependentMarketProvider.FREE_MODE, freeCfg.resolvedProvider)
+        assertEquals(null, freeCfg.configurationWarning)
 
-        // 1. Official DhanHQ v2 Quote
-        val dhanJson = """
-            {
-              "status": "success",
-              "data": {
-                "IDX_I": {
-                  "13": {
-                    "last_price": 24420.5,
-                    "volume": 620000,
-                    "last_trade_time": $nowSec,
-                    "ohlc": { "open": 24305.0, "high": 24450.0, "low": 24290.0, "close": 24310.0 }
-                  }
-                }
-              }
-            }
-        """.trimIndent()
-        val dhanQuote = com.example.data.market.DhanMarketDataService
-            .parseDhanQuoteResponse(nifty, "IDX_I", "13", dhanJson, nowIst)
-        assertNotNull(dhanQuote)
-        assertEquals(24420.5, dhanQuote!!.lastPrice!!, 0.01)
-        assertEquals(DataFreshness.REAL_TIME, dhanQuote.freshness)
-        assertEquals(nowSec, dhanQuote.exchangeTimestampEpochSec)
+        val blankCfg = IndependentMarketProvider.inspectEnvironmentConfig("")
+        assertFalse(blankCfg.isExplicitlyConfigured)
+        assertEquals(IndependentMarketProvider.FREE_MODE, blankCfg.resolvedProvider)
+        assertNotNull(blankCfg.configurationWarning)
+        assertTrue(blankCfg.configurationWarning!!.contains("MARKET_DATA_PROVIDER=FREE_MODE"))
 
-        // 2. Official DhanHQ v2 Option Chain with real CE/PE OI, IV & Greeks
-        val dhanOcJson = """
-            {
-              "data": {
-                "last_price": 24420.5,
-                "oc": {
-                  "24400.000000": {
-                    "ce": {
-                      "last_price": 148.5, "oi": 420000, "previous_oi": 380000, "volume": 92000,
-                      "implied_volatility": 13.8, "top_bid_price": 148.0, "top_ask_price": 149.0,
-                      "top_bid_quantity": 1500, "top_ask_quantity": 1600,
-                      "greeks": { "delta": 0.54, "gamma": 0.0012, "theta": -11.2, "vega": 8.9 }
-                    },
-                    "pe": {
-                      "last_price": 124.0, "oi": 540000, "previous_oi": 450000, "volume": 115000,
-                      "implied_volatility": 14.1, "top_bid_price": 123.5, "top_ask_price": 124.5,
-                      "top_bid_quantity": 2100, "top_ask_quantity": 1950,
-                      "greeks": { "delta": -0.46, "gamma": 0.0012, "theta": -10.8, "vega": 8.9 }
-                    }
-                  }
-                }
-              }
-            }
-        """.trimIndent()
-        val dhanChain = com.example.data.market.DhanMarketDataService
-            .parseDhanOptionChainResponse("NIFTY50", "2026-05-28", 24420.5, dhanOcJson, nowIst)
-        assertEquals(1, dhanChain.strikes.size)
-        assertEquals(DataFreshness.REAL_TIME, dhanChain.freshness)
-        assertEquals(40_000L, dhanChain.strikes.first().callChangeOi)
-        assertEquals(90_000L, dhanChain.strikes.first().putChangeOi)
-        assertEquals(GreeksSource.PROVIDER_SUPPLIED, dhanChain.greeksSource)
+        val removedBrokerCfg = IndependentMarketProvider.inspectEnvironmentConfig("DHAN")
+        assertFalse(removedBrokerCfg.isExplicitlyConfigured)
+        assertEquals(IndependentMarketProvider.FREE_MODE, removedBrokerCfg.resolvedProvider)
+        assertNotNull(removedBrokerCfg.configurationWarning)
 
-        // 3. DhanHQ v2 WebSocket subscribe frame for NIFTY50 & BANKNIFTY
-        val masterRepo = com.example.data.market.InstrumentMasterRepository()
-        val frames = com.example.data.market.DhanWebSocketManager
-            .buildSubscribeFrames(setOf("NIFTY50", "BANKNIFTY", "FINNIFTY"), masterRepo)
-        assertTrue(frames.isNotEmpty())
-        assertTrue(frames.first().contains("\"RequestCode\":21"))
-        assertTrue(frames.first().contains("IDX_I"))
-    }
+        val standbyCfg = IndependentMarketProvider.inspectEnvironmentConfig("TRUEDATA_FUTURE")
+        assertTrue(standbyCfg.isExplicitlyConfigured)
+        assertEquals(IndependentMarketProvider.TRUEDATA_FUTURE, standbyCfg.resolvedProvider)
+        assertNotNull(standbyCfg.configurationWarning)
 
-    @Test
-    fun `WebSocket rejects ticks without verified exchange timestamp and unconfigured Dhan never claims LIVE`() {
-        val wsClient = IndependentMarketWebSocketClient(staleThresholdSec = 180L)
-        val openIst = istEpoch(2026, Calendar.MAY, 12, 11, 30)
-
-        // Tick with NO exchange timestamp must be blocked (never fabricate device time as exchange timestamp)
-        val missingTs = wsClient.ingestRawJsonMessage(
-            """{"symbol":"NIFTY50","ltp":24350.0,"volume":100000}""",
-            nowEpochMs = openIst
-        )
-        assertTrue(missingTs.isEmpty())
-        assertEquals(1L, wsClient.metrics.value.staleTicksBlockedCount)
-
-        // WebSocket open with 0 accepted ticks must report CONNECTING, NOT LIVE CONNECTED
-        val awaitingTicks = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = IndependentMarketProvider.DHAN_HQ_LIVE.id,
-            endpointConfigured = true,
+        val openIst = istEpoch(2026, Calendar.MAY, 12, 11, 0)
+        val unconfiguredState = LiveDataValidationEngine.buildConnectionDashboardState(
+            providerMode = IndependentMarketProvider.FREE_MODE.id,
+            endpointConfigured = false,
             telemetry = ProviderTelemetry(
-                providerMode = IndependentMarketProvider.DHAN_HQ_LIVE.id,
-                endpointConfigured = true,
+                providerMode = IndependentMarketProvider.FREE_MODE.id,
+                endpointConfigured = false,
                 totalRequests = 0,
                 failedRequests = 0,
                 lastLatencyMs = 0L,
-                rateLimitRemaining = "LIVE",
-                lastUpdatedIst = "No market data received yet",
-                connectionStatus = "CONNECTING",
+                rateLimitRemaining = "N/A",
+                lastUpdatedIst = "Never",
+                connectionStatus = "NOT CONFIGURED",
                 lastError = null
             ),
             quotes = emptyList(),
@@ -521,36 +365,10 @@ class LiveMarketActivationTest {
             futuresMap = emptyMap(),
             reconnectAttempts = 0,
             nowEpochMillis = openIst,
-            webSocketMetrics = WebSocketFeedMetrics(
-                state = WebSocketFeedState.LIVE_CONNECTED,
-                ticksReceivedCount = 0L
-            )
-        )
-        assertEquals(FeedConnectionStatus.CONNECTING, awaitingTicks.connectionStatus)
-        assertTrue(awaitingTicks.dataFreshnessLabel.contains("CONNECTING"))
-
-        // Unconfigured DhanHQ connection MUST display CONNECTION NOT CONFIGURED (never LIVE or delayed fallback)
-        val unconfiguredState = LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = IndependentMarketProvider.DHAN_HQ_LIVE.id,
-            endpointConfigured = false,
-            telemetry = ProviderTelemetry(
-                providerMode = IndependentMarketProvider.DHAN_HQ_LIVE.id,
-                endpointConfigured = false,
-                totalRequests = 0,
-                failedRequests = 0,
-                lastLatencyMs = 0L,
-                rateLimitRemaining = "N/A",
-                lastUpdatedIst = "No market data received yet",
-                connectionStatus = "CONNECTION NOT CONFIGURED",
-                lastError = null
-            ),
-            quotes = emptyList(),
-            optionChains = emptyMap(),
-            futuresMap = emptyMap(),
-            reconnectAttempts = 0,
-            nowEpochMillis = openIst
+            configuredEnvironmentProvider = ""
         )
         assertEquals(FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED, unconfiguredState.connectionStatus)
-        assertEquals("CONNECTION NOT CONFIGURED", unconfiguredState.connectionStatus.label)
+        assertNotNull(unconfiguredState.configurationWarning)
+        assertTrue(unconfiguredState.feedErrors.any { it.contains("MARKET_DATA_PROVIDER is not configured") })
     }
 }

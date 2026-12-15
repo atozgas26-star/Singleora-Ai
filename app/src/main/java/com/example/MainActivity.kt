@@ -96,7 +96,6 @@ import com.example.data.firebase.SignaloraAiRepository
 import com.example.data.firebase.SignaloraRepository
 import com.example.data.firebase.configureAppCheck
 import com.example.data.local.LocalAppPreferences
-import com.example.data.local.OwnerDataConfiguration
 import com.example.data.local.PreferencesRepository
 import com.example.data.market.HybridIndianMarketDataProvider
 import com.example.domain.security.AuthSecurityManager
@@ -424,8 +423,7 @@ fun SignaloraRootApp() {
                             notificationDispatcher = AndroidSignalNotificationDispatcher(app.applicationContext),
                             isNetworkOnlineProvider = { isDeviceNetworkOnline(app.applicationContext) },
                             networkOnlineFlow = networkOnlineState.asStateFlow(),
-                            authGateway = FirebaseAuthGateway(app.applicationContext),
-                            ownerDataConfig = OwnerDataConfiguration(app.applicationContext)
+                            authGateway = FirebaseAuthGateway(app.applicationContext)
                         )
                     }
                 }

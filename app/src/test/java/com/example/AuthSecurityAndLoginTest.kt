@@ -18,12 +18,9 @@ import com.example.data.firebase.SignaloraAiRepository
 import com.example.data.firebase.SignaloraAuthGateway
 import com.example.data.firebase.SignaloraRepository
 import com.example.data.local.PreferencesRepository
-import com.example.data.market.ExchangeInstrumentRecord
 import com.example.data.market.IndependentProviderConfig
-import com.example.data.market.LiveMarketTick
 import com.example.data.market.MarketDataProvider
 import com.example.data.market.ProviderConnectionTestResult
-import com.example.data.market.WebSocketFeedMetrics
 import com.example.domain.model.BuildupType
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.FuturesContract
@@ -45,10 +42,6 @@ import com.example.ui.viewmodel.SignaloraViewModel
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.firestore.FirebaseFirestore
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -171,11 +164,6 @@ class AuthSecurityAndLoginTest {
     }
 
     private fun dummyMarketProvider(): MarketDataProvider = object : MarketDataProvider {
-        private val _ticks = MutableSharedFlow<LiveMarketTick>()
-        private val _ws = MutableStateFlow(WebSocketFeedMetrics())
-        override val liveTickFlow: SharedFlow<LiveMarketTick> = _ticks
-        override val webSocketMetrics: StateFlow<WebSocketFeedMetrics> = _ws
-
         override suspend fun fetchQuote(instrument: Instrument, timeframe: Timeframe) = MarketQuote(
             instrument = instrument,
             lastPrice = null,
@@ -221,23 +209,22 @@ class AuthSecurityAndLoginTest {
         )
         override suspend fun fetchMarketEvents(): List<NewsEventItem> = emptyList()
         override fun getTelemetry() = ProviderTelemetry(
-            providerMode = "DHAN",
+            providerMode = "FREE_MODE",
             endpointConfigured = false,
             totalRequests = 0,
             failedRequests = 0,
             lastLatencyMs = 0L,
-            rateLimitRemaining = "N/A",
-            lastUpdatedIst = "No market data received yet",
-            connectionStatus = "NOT CONFIGURED",
+            rateLimitRemaining = "FREE",
+            lastUpdatedIst = "Free Mode Ready",
+            connectionStatus = "FREE MODE",
             lastError = null
         )
         override fun updateProviderConfig(config: IndependentProviderConfig) {}
         override suspend fun testProviderConnection(isNetworkOnline: Boolean) = ProviderConnectionTestResult(
-            ok = false,
-            code = "NOT_CONFIGURED",
-            message = "Authorized provider not configured"
+            ok = true,
+            code = "FREE_MODE_READY",
+            message = "Free Mode ready"
         )
-        override suspend fun syncExchangeInstrumentMaster(): Result<List<ExchangeInstrumentRecord>> = Result.success(emptyList())
     }
 
     @Before

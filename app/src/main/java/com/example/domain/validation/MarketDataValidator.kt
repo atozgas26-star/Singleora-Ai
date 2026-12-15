@@ -1,11 +1,7 @@
 package com.example.domain.validation
 
-import com.example.data.market.DhanAuthState
-import com.example.data.market.DhanProfileVerification
 import com.example.data.market.InstrumentMasterRepository
 import com.example.data.market.OrderExecutionGuard
-import com.example.data.market.WebSocketFeedMetrics
-import com.example.data.market.WebSocketFeedState
 import com.example.domain.model.DataFreshness
 import com.example.domain.model.MarketQuote
 import com.example.domain.model.MarketSegment
@@ -18,16 +14,13 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 
 enum class DataValidationFailureType(val code: String, val label: String) {
-    CONNECTION_NOT_CONFIGURED("CONNECTION_NOT_CONFIGURED", "Connection Not Configured"),
-    WEBSOCKET_DISCONNECTED("WEBSOCKET_DISCONNECTED", "WebSocket Disconnected"),
-    TOKEN_EXPIRED("TOKEN_EXPIRED", "DhanHQ Access Token Expired"),
-    DATA_API_INACTIVE("DATA_API_INACTIVE", "Dhan Data API Subscription Inactive"),
+    CONNECTION_NOT_CONFIGURED("CONNECTION_NOT_CONFIGURED", "Live Feed Not Configured (Free Mode)"),
     STALE_DATA("STALE_DATA", "Stale Market Data"),
     INSTRUMENT_MAPPING_FAILED("INSTRUMENT_MAPPING_FAILED", "Instrument Mapping Failed"),
     MISSING_OPTION_CHAIN("MISSING_OPTION_CHAIN", "Missing Option Chain"),
     INVALID_EXPIRY("INVALID_EXPIRY", "Invalid Contract Expiry"),
     INCONSISTENT_PRICES("INCONSISTENT_PRICES", "Inconsistent Prices / Greeks"),
-    REST_API_FAILURE("REST_API_FAILURE", "REST API Failure"),
+    REST_API_FAILURE("REST_API_FAILURE", "Data Snapshot Unavailable"),
     MARKET_CLOSED("MARKET_CLOSED", "Market Closed"),
     EXCHANGE_HOLIDAY("EXCHANGE_HOLIDAY", "Exchange Holiday")
 }
@@ -55,16 +48,15 @@ data class MarketDataValidationReport(
 }
 
 /**
- * Strict Market Data Integrity Validator for DhanHQ API V2.
+ * Strict Market Data Integrity Validator.
  *
  * Explicitly validates:
- * 1. Live LTP & quote consistency (LTP > 0, high >= low, ask >= bid, verified exchange timestamp).
+ * 1. Quote consistency (LTP > 0, high >= low, ask >= bid, verified exchange timestamp).
  * 2. Option-chain completeness & strike/expiry validity.
  * 3. Option Greeks range sanity (delta in [-1, 1], gamma >= 0, vega >= 0, IV > 0).
- * 4. Official Dhan instrument security ID mapping.
- * 5. All 10 failure conditions: WebSocket disconnected, Token expired, Stale data,
- *    Instrument mapping failed, Missing option chain, Invalid expiry, Inconsistent prices,
- *    REST API failure, Market closed, and Exchange holiday.
+ * 4. Exchange instrument catalog mapping.
+ * 5. Stale data, missing option chain, invalid expiry, inconsistent prices,
+ *    market closed, and exchange holiday protection.
  *
  * If ANY blocking condition fails, actionable BUY/SELL signals MUST be blocked (WAIT or NO TRADE).
  */
@@ -317,12 +309,15 @@ object MarketDataValidator {
         symbol: String,
         instrumentMasterRepository: InstrumentMasterRepository
     ): ValidationIssue? {
-        val mapping = instrumentMasterRepository.resolveBySymbol(symbol)
-        if (mapping == null || mapping.securityId <= 0 || mapping.exchangeSegment.isBlank()) {
+        val inCatalog = com.example.data.market.IndianMarketCatalog.findBySymbol(symbol) != null
+        val inMaster = instrumentMasterRepository.getCachedRecords().any {
+            it.tradingSymbol.equals(symbol, ignoreCase = true) || it.underlyingSymbol.equals(symbol, ignoreCase = true)
+        }
+        if (!inCatalog && !inMaster) {
             return ValidationIssue(
                 DataValidationFailureType.INSTRUMENT_MAPPING_FAILED,
                 "BLOCKING",
-                "Instrument mapping failed for '$symbol': no verified Dhan Security ID found.",
+                "Instrument mapping failed for '$symbol': no verified NSE/BSE instrument found.",
                 symbol
             )
         }
@@ -350,15 +345,13 @@ object MarketDataValidator {
     }
 
     /**
-     * Runs full 10-point production validation across Dhan authentication, WebSocket, REST,
-     * market hours/holidays, instrument mappings, quotes, and option chains.
+     * Runs full market-data integrity validation across market hours/holidays,
+     * instrument mappings, verified quotes, and option chains.
      */
     fun runFullValidation(
         isNetworkOnline: Boolean,
         isConnectionConfigured: Boolean,
-        profileVerification: DhanProfileVerification?,
         telemetry: ProviderTelemetry,
-        webSocketMetrics: WebSocketFeedMetrics,
         quotes: List<MarketQuote>,
         optionChains: Map<String, OptionChainSnapshot>,
         instrumentMasterRepository: InstrumentMasterRepository,
@@ -400,7 +393,7 @@ object MarketDataValidator {
                 ValidationIssue(
                     DataValidationFailureType.CONNECTION_NOT_CONFIGURED,
                     "BLOCKING",
-                    "CONNECTION NOT CONFIGURED: Set DhanHQ Data API credentials or secure Dhan backend in Owner Control Centre."
+                    "FREE MODE ACTIVE: Import validated OHLCV CSV / Manual Market Snapshot in Data & CSV for 5-minute signal analysis."
                 )
             )
         }
@@ -409,81 +402,35 @@ object MarketDataValidator {
                 ValidationIssue(
                     DataValidationFailureType.REST_API_FAILURE,
                     "BLOCKING",
-                    "Device offline — no internet connection to DhanHQ."
+                    "Device offline — no internet connection."
                 )
             )
         }
 
-        // 3. Token Expiration & Data API Subscription
-        val combinedErr = listOfNotNull(webSocketMetrics.lastError, telemetry.lastError).joinToString(" ").uppercase(Locale.US)
-        if (profileVerification?.authState == DhanAuthState.TOKEN_EXPIRED ||
-            combinedErr.contains("TOKEN_EXPIRED") ||
-            combinedErr.contains("DH-901") ||
-            combinedErr.contains("HTTP 401")
-        ) {
-            issues.add(
-                ValidationIssue(
-                    DataValidationFailureType.TOKEN_EXPIRED,
-                    "BLOCKING",
-                    "DhanHQ access token expired or rejected. Refresh token in Owner Control Centre."
-                )
-            )
-        } else if (profileVerification?.authState == DhanAuthState.AUTHENTICATED_DATA_PLAN_INACTIVE ||
-            combinedErr.contains("DATA_API_SUBSCRIPTION_REQUIRED") ||
-            combinedErr.contains("806")
-        ) {
-            issues.add(
-                ValidationIssue(
-                    DataValidationFailureType.DATA_API_INACTIVE,
-                    "BLOCKING",
-                    "DhanHQ Data API subscription inactive. Trading API alone does not include Market Data API."
-                )
-            )
-        } else if (profileVerification?.authState == DhanAuthState.INVALID_TOKEN) {
-            issues.add(
-                ValidationIssue(
-                    DataValidationFailureType.TOKEN_EXPIRED,
-                    "BLOCKING",
-                    profileVerification.message
-                )
-            )
-        }
-
-        // 4. WebSocket connection health
-        if (isConnectionConfigured && webSocketMetrics.state != WebSocketFeedState.LIVE_CONNECTED) {
-            issues.add(
-                ValidationIssue(
-                    DataValidationFailureType.WEBSOCKET_DISCONNECTED,
-                    if (quotes.none { it.freshness == DataFreshness.REAL_TIME && it.lastPrice != null }) "BLOCKING" else "WARNING",
-                    "DhanHQ WebSocket feed is ${webSocketMetrics.state.label}."
-                )
-            )
-        }
-
-        // 5. REST health
+        // 3. Snapshot health
         if (telemetry.totalRequests > 0 && telemetry.failedRequests >= telemetry.totalRequests) {
             issues.add(
                 ValidationIssue(
                     DataValidationFailureType.REST_API_FAILURE,
                     "BLOCKING",
-                    telemetry.lastError ?: "DhanHQ REST market-data requests failed."
+                    telemetry.lastError ?: "Market-data snapshot validation failed."
                 )
             )
         }
 
-        // 6. Core Instrument Mapping check
+        // 4. Core Instrument Mapping check
         listOf("NIFTY50", "BANKNIFTY", "FINNIFTY").forEach { sym ->
             validateInstrumentMapping(sym, instrumentMasterRepository)?.let { issues.add(it) }
         }
 
-        // 7. Quotes check
+        // 5. Quotes check
         val liveQuotes = quotes.filter { it.freshness == DataFreshness.REAL_TIME && it.lastPrice != null }
         if (liveQuotes.isEmpty()) {
             issues.add(
                 ValidationIssue(
                     DataValidationFailureType.REST_API_FAILURE,
                     "BLOCKING",
-                    "No verified real-time DhanHQ market quotes available."
+                    "No verified real-time market quotes available. Import Manual Snapshot or OHLCV CSV in Data & CSV."
                 )
             )
         } else {
@@ -492,13 +439,13 @@ object MarketDataValidator {
             }
         }
 
-        // 8. Option-Chain checks (warning if none loaded yet, blocking if loaded chains are corrupt/stale)
+        // 6. Option-Chain checks (warning if none loaded yet, blocking if loaded chains are corrupt/stale)
         if (optionChains.isEmpty()) {
             issues.add(
                 ValidationIssue(
                     DataValidationFailureType.MISSING_OPTION_CHAIN,
                     "WARNING",
-                    "No live DhanHQ Option Chain snapshots loaded yet."
+                    "No Option Chain snapshots loaded yet."
                 )
             )
         } else {
@@ -512,7 +459,7 @@ object MarketDataValidator {
         val blocking = issues.filter { it.severity == "BLOCKING" }
         val isValid = blocking.isEmpty()
         val summary = if (isValid) {
-            "PASS: Verified DhanHQ live market data, valid token, open market, and consistent prices."
+            "PASS: Verified market data, open market session, and consistent prices."
         } else {
             "BLOCKED (${blocking.size} issue${if (blocking.size == 1) "" else "s"}): ${blocking.first().message}"
         }

@@ -97,7 +97,7 @@ object BestSignalSelector {
         val genIst = IndianMarketClock.formatIstShort(nowEpochMillis)
         val expIst = IndianMarketClock.formatIstShort(nowEpochMillis + timeframe.expiryMinutes * 60_000L)
 
-        // HARD SAFETY GATE: Never emit BUY/SELL if DhanHQ validation failed (closed, stale, expired, unconfigured, missing)
+        // HARD SAFETY GATE: Never emit BUY/SELL if market data validation failed (closed, stale, unconfigured, missing)
         if (!validationReport.isValidForActionableSignals) {
             return noTradeSignal(
                 action = BestSignalAction.NO_TRADE,
@@ -115,7 +115,7 @@ object BestSignalSelector {
         if (liveQuotes.isEmpty()) {
             return noTradeSignal(
                 action = BestSignalAction.WAIT,
-                reason = "Awaiting sufficient verified real-time DhanHQ OHLC candles across instruments.",
+                reason = "Awaiting sufficient verified OHLC candles across instruments.",
                 genIst = genIst,
                 expIst = expIst,
                 candidatesEvaluated = quotes.size
@@ -141,7 +141,7 @@ object BestSignalSelector {
                 continue
             }
 
-            // 1. Option Candidate (Index or Stock F&O when verified Dhan option chain exists)
+            // 1. Option Candidate (Index or Stock F&O when verified option chain exists)
             if (chain != null && quote.instrument.isFnoEligible) {
                 buildOptionCandidate(quote, chain, analysis, genIst, expIst)?.let { candidate ->
                     if ((candidate.riskRewardRatio ?: 0.0) >= MIN_RISK_REWARD) {
@@ -150,7 +150,7 @@ object BestSignalSelector {
                 }
             }
 
-            // 2. Futures Candidate (when verified Dhan futures contract exists & bullish alignment)
+            // 2. Futures Candidate (when verified futures contract exists & bullish alignment)
             val fut = futuresMap[symbol]?.takeIf {
                 it.freshness == DataFreshness.REAL_TIME && (it.contractPrice ?: 0.0) > 0.0
             }
@@ -189,7 +189,7 @@ object BestSignalSelector {
                             factorBreakdown = analysis.allFactors,
                             invalidationConditions = analysis.invalidationConditions,
                             volatilityRiskNote = plan.volatilityRiskEstimate,
-                            statusReason = "Multi-factor DhanHQ Futures confirmation (${analysis.totalConfidenceScore}% explainable score)."
+                            statusReason = "Multi-factor Futures confirmation (${analysis.totalConfidenceScore}% explainable score)."
                         )
                     )
                 }
@@ -230,7 +230,7 @@ object BestSignalSelector {
                             factorBreakdown = analysis.allFactors,
                             invalidationConditions = analysis.invalidationConditions,
                             volatilityRiskNote = plan.volatilityRiskEstimate,
-                            statusReason = "Multi-factor DhanHQ Equity confirmation (${analysis.totalConfidenceScore}% explainable score)."
+                            statusReason = "Multi-factor Equity confirmation (${analysis.totalConfidenceScore}% explainable score)."
                         )
                     )
                 }
@@ -313,7 +313,7 @@ object BestSignalSelector {
             factorBreakdown = analysis.allFactors,
             invalidationConditions = analysis.invalidationConditions,
             volatilityRiskNote = plan.volatilityRiskEstimate,
-            statusReason = "Top multi-factor ${action.label} opportunity across verified DhanHQ feeds."
+            statusReason = "Top multi-factor ${action.label} opportunity across verified market data."
         )
     }
 

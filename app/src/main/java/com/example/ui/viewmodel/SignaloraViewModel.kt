@@ -14,16 +14,13 @@ import com.example.data.firebase.StudioAspectRatio
 import com.example.data.firebase.StudioImageResolution
 import com.example.data.firebase.verifyAndRefreshAppCheckToken
 import com.example.data.local.LocalAppPreferences
-import com.example.data.local.OwnerDataConfiguration
 import com.example.data.local.PreferencesRepository
 import com.example.data.market.HybridIndianMarketDataProvider
 import com.example.data.market.IndependentProviderConfig
 import com.example.data.market.IndianMarketCatalog
 import com.example.data.market.InstrumentMasterRepository
 import com.example.data.market.InstrumentMasterSyncReport
-import com.example.data.market.LiveMarketTick
 import com.example.data.market.MarketDataProvider
-import com.example.data.market.WebSocketFeedMetrics
 import com.example.domain.analysis.AutomaticExitUpdate
 import com.example.domain.analysis.AutomaticSignalEngine
 import com.example.domain.analysis.BacktestAndValidationEngine
@@ -173,8 +170,7 @@ class SignaloraViewModel(
     private val authEmailVerifiedOverride: Boolean? = null,
     private val isNetworkOnlineProvider: () -> Boolean = { true },
     private val networkOnlineFlow: StateFlow<Boolean>? = null,
-    private val authGateway: SignaloraAuthGateway = FirebaseAuthGateway(),
-    private val ownerDataConfig: OwnerDataConfiguration? = null
+    private val authGateway: SignaloraAuthGateway = FirebaseAuthGateway()
 ) : ViewModel() {
 
     companion object {
@@ -467,9 +463,10 @@ class SignaloraViewModel(
             quotes = emptyList(),
             optionChains = emptyMap(),
             futuresMap = emptyMap(),
-            reconnectAttempts = marketDataProvider.getReconnectAttemptCount(),
+            reconnectAttempts = 0,
             instrumentBreakdown = marketDataProvider.getInstrumentMasterBreakdown(),
-            diagnosticsState = null
+            diagnosticsState = null,
+            configuredEnvironmentProvider = com.example.BuildConfig.MARKET_DATA_PROVIDER
         )
     )
     val feedConnectionState: StateFlow<FeedConnectionDashboardState> = _feedConnectionState.asStateFlow()
@@ -612,8 +609,6 @@ class SignaloraViewModel(
     private val _isNetworkOnline = MutableStateFlow(isNetworkOnlineProvider())
     val isNetworkOnline: StateFlow<Boolean> = _isNetworkOnline.asStateFlow()
 
-    val webSocketMetrics: StateFlow<WebSocketFeedMetrics> = marketDataProvider.webSocketMetrics
-
     private val fallbackInstrumentMasterRepo = InstrumentMasterRepository()
 
     private val _dataValidationReport = MutableStateFlow(
@@ -622,7 +617,7 @@ class SignaloraViewModel(
             marketStatus = IndianMarketClock.getMarketStatus(),
             issues = emptyList(),
             validatedAtIst = IndianMarketClock.formatIstShort(System.currentTimeMillis()),
-            summary = "FREE MODE ACTIVE: Official TradingView widgets ready. Import Manual Snapshot / OHLCV CSV or configure verified Real-Time provider."
+            summary = "FREE MODE ACTIVE: Official TradingView widgets ready. Import Manual Snapshot or OHLCV CSV in Data & CSV."
         )
     )
     val dataValidationReport: StateFlow<MarketDataValidationReport> = _dataValidationReport.asStateFlow()
@@ -631,14 +626,14 @@ class SignaloraViewModel(
         FeedHealthReport(
             overallStatus = FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED,
             restApiHealth = "FREE MODE READY",
-            webSocketHealth = "OFFLINE (Free Mode)",
-            dataApiSubscriptionStatus = "Free Mode active (No API subscription required)",
+            webSocketHealth = "Disabled (Free Mode)",
+            dataApiSubscriptionStatus = "Free Mode active (Zero broker API keys required)",
             tokenExpirationStatus = "Not required in Free Mode",
-            instrumentMasterStatus = "Core NSE/BSE IDs loaded",
+            instrumentMasterStatus = "Core NSE/BSE Index & Equity Catalog loaded",
             feedLatencyMs = 0L,
             lastUpdateAgeSec = null,
             lastSuccessfulUpdateIst = "Free Mode Ready",
-            deliveryNote = "Free Mode: Official TradingView widgets + Manual/CSV/Historical (Upgradeable to TrueData or DhanHQ)",
+            deliveryNote = LiveDataValidationEngine.FREE_MODE_DELIVERY_NOTE,
             reconnectionHistory = emptyList(),
             errorLogs = emptyList(),
             isHealthyForLiveTradingResearch = false
@@ -655,14 +650,14 @@ class SignaloraViewModel(
             generationTimeIst = IndianMarketClock.formatIstShort(System.currentTimeMillis()),
             signalExpiryIst = IndianMarketClock.formatIstShort(System.currentTimeMillis()),
             dataFreshness = com.example.domain.model.DataFreshness.UNAVAILABLE,
-            technicalConfirmationSummary = "Import validated Manual/CSV candles or verify Real-Time feed",
-            optionsConfirmationSummary = "Import validated Option Chain CSV or verify Real-Time feed",
+            technicalConfirmationSummary = "Import validated Manual/CSV candles in Data & CSV",
+            optionsConfirmationSummary = "Import validated Option Chain CSV in Data & CSV",
             volumeConfirmationSummary = "Awaiting validated OHLCV volume data",
             marketStructureSummary = "No directional alignment yet",
             orderFlowProxySummary = "Not available in Free Mode",
             confidenceScore = 0,
             factorBreakdown = emptyList(),
-            invalidationConditions = listOf("Import validated OHLCV CSV / Manual Snapshot in Data & CSV or configure verified TrueData/DhanHQ feed."),
+            invalidationConditions = listOf("Import validated OHLCV CSV or Manual Snapshot in Data & CSV before generating actionable signals."),
             volatilityRiskNote = "Capital preservation active — WAIT / NO TRADE",
             statusReason = "FREE MODE READY: Import validated Manual Snapshot or OHLCV CSV to generate 5-minute deterministic signals."
         )
@@ -693,29 +688,6 @@ class SignaloraViewModel(
             .distinctBy { it.id }
             .take(50)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
-
-    val maskedCredentialSummary: StateFlow<String> = combine(
-        localPreferences,
-        _liveProviderDiagnostics,
-        _providerTelemetry
-    ) { prefs, diag, tel ->
-        val restValid = SettingsSecurityValidators.validateProviderRestUrl(prefs.providerRestBaseUrl, allowBlank = false).isValid
-        val wsValid = SettingsSecurityValidators.validateProviderWebSocketUrl(prefs.providerWebSocketUrl, allowBlank = false).isValid
-        val providerCfg = buildProviderConfig(prefs)
-        val hasApiKey = providerCfg.apiKey.isNotBlank()
-        val hasToken = providerCfg.accessToken.isNotBlank() || diag.authStatus.contains("Authenticated", ignoreCase = true)
-        val masked = SettingsSecurityValidators.formatMaskedProviderCredentialStatus(
-            hasApiKey = hasApiKey,
-            hasAccessToken = hasToken,
-            hasValidRestUrl = restValid || providerCfg.hasValidRestEndpoint || tel.endpointConfigured,
-            hasValidWsUrl = wsValid || providerCfg.hasValidWebSocketEndpoint
-        )
-        if (prefs.maskSensitiveValuesInUi) masked else "$masked (Secrets Protected)"
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-        "Provider Credentials Not Configured"
-    )
 
     // Performance Report
     private val _selectedTrackingModeFilter = MutableStateFlow<TrackingMode?>(null)
@@ -771,82 +743,14 @@ class SignaloraViewModel(
         resolveEffectiveProviderMode(prefs.selectedMarketProvider)
 
     private fun buildProviderConfig(prefs: LocalAppPreferences): IndependentProviderConfig {
-        val vault = ownerDataConfig?.load()
-        val buildRestUrl = runCatching { com.example.BuildConfig.MARKET_DATA_REST_URL }.getOrDefault("").trim()
-            .takeUnless { it.isBlank() || it == "MARKET_DATA_REST_URL_DEFAULT_VALUE" }.orEmpty()
-        val buildWsUrl = runCatching { com.example.BuildConfig.MARKET_DATA_WS_URL }.getOrDefault("").trim()
-            .takeUnless { it.isBlank() || it == "MARKET_DATA_WS_URL_DEFAULT_VALUE" }.orEmpty()
-        val buildBackendRest = runCatching { com.example.BuildConfig.MARKET_DATA_BACKEND_REST_URL }.getOrDefault("").trim()
-            .takeUnless { it.isBlank() || it == "MARKET_DATA_BACKEND_REST_URL_DEFAULT_VALUE" }.orEmpty()
-        val buildBackendWs = runCatching { com.example.BuildConfig.MARKET_DATA_BACKEND_WS_URL }.getOrDefault("").trim()
-            .takeUnless { it.isBlank() || it == "MARKET_DATA_BACKEND_WS_URL_DEFAULT_VALUE" }.orEmpty()
-        val buildAccessToken = runCatching { com.example.BuildConfig.MARKET_DATA_ACCESS_TOKEN }.getOrDefault("").trim()
-            .takeUnless { it.isBlank() || it == "MARKET_DATA_ACCESS_TOKEN_DEFAULT_VALUE" }.orEmpty()
-        val buildClientId = runCatching { com.example.BuildConfig.MARKET_DATA_CLIENT_ID }.getOrDefault("").trim()
-            .takeUnless { it.isBlank() || it == "MARKET_DATA_CLIENT_ID_DEFAULT_VALUE" }.orEmpty()
-
-        val rawRest = prefs.providerRestBaseUrl.ifBlank { vault?.restBaseUrl.orEmpty() }.ifBlank { buildRestUrl }
-        val rawWs = prefs.providerWebSocketUrl.ifBlank { vault?.webSocketUrl.orEmpty() }.ifBlank { buildWsUrl }
         val selectedProviderEnum = IndependentMarketProvider.fromId(prefs.selectedMarketProvider)
-        val isTrueDataHost = rawRest.contains("truedata.in", ignoreCase = true) || rawWs.contains("truedata.in", ignoreCase = true)
-        val isCustomBackendRest = rawRest.startsWith("https://", ignoreCase = true) &&
-            !rawRest.contains("api.dhan.co", ignoreCase = true) &&
-            !isTrueDataHost
-        val isCustomBackendWs = rawWs.startsWith("wss://", ignoreCase = true) &&
-            !rawWs.contains("api-feed.dhan.co", ignoreCase = true) &&
-            !isTrueDataHost
-
-        val effectiveBackendRest = if (selectedProviderEnum == IndependentMarketProvider.FREE_MODE ||
-            selectedProviderEnum == IndependentMarketProvider.TRUEDATA_FUTURE
-        ) {
-            ""
-        } else {
-            vault?.backendRestUrl?.ifBlank { null }
-                ?: if (isCustomBackendRest) rawRest else buildBackendRest
-        }
-        val effectiveBackendWs = if (selectedProviderEnum == IndependentMarketProvider.FREE_MODE ||
-            selectedProviderEnum == IndependentMarketProvider.TRUEDATA_FUTURE
-        ) {
-            ""
-        } else {
-            vault?.backendWsUrl?.ifBlank { null }
-                ?: if (isCustomBackendWs) rawWs else buildBackendWs
-        }
-
-        val providerId = when {
-            selectedProviderEnum == IndependentMarketProvider.FREE_MODE -> IndependentMarketProvider.FREE_MODE.id
-            selectedProviderEnum == IndependentMarketProvider.TRUEDATA_FUTURE -> IndependentMarketProvider.TRUEDATA_FUTURE.id
-            effectiveBackendRest.isNotBlank() || effectiveBackendWs.isNotBlank() ||
-                selectedProviderEnum == IndependentMarketProvider.DHAN_SECURE_BACKEND ->
-                IndependentMarketProvider.DHAN_SECURE_BACKEND.id
-            else -> selectedProviderEnum.id
-        }
-
-        val resolvedClientId = vault?.clientId?.ifBlank { null }
-            ?: prefs.providerClientId.ifBlank { buildClientId }
-        val resolvedToken = vault?.accessToken?.ifBlank { null }
-            ?: prefs.providerAccessToken.ifBlank { buildAccessToken }
-
-        val defaultRest = if (providerId == IndependentMarketProvider.TRUEDATA_FUTURE.id) {
-            IndependentMarketProvider.TRUEDATA_FUTURE.defaultRestBaseUrl
-        } else {
-            IndependentMarketProvider.DHAN_HQ_LIVE.defaultRestBaseUrl
-        }
-        val defaultWs = if (providerId == IndependentMarketProvider.TRUEDATA_FUTURE.id) {
-            IndependentMarketProvider.TRUEDATA_FUTURE.defaultWebSocketUrl
-        } else {
-            IndependentMarketProvider.DHAN_HQ_LIVE.defaultWebSocketUrl
-        }
-
         return IndependentProviderConfig(
-            providerId = providerId,
-            restBaseUrl = if (isCustomBackendRest) defaultRest else rawRest.ifBlank { defaultRest },
-            webSocketUrl = if (isCustomBackendWs) defaultWs else rawWs.ifBlank { defaultWs },
-            apiKey = "",
-            accessToken = resolvedToken,
-            clientId = resolvedClientId,
-            backendRestUrl = effectiveBackendRest,
-            backendWsUrl = effectiveBackendWs
+            providerId = selectedProviderEnum.id,
+            restBaseUrl = if (selectedProviderEnum == IndependentMarketProvider.TRUEDATA_FUTURE) {
+                IndependentMarketProvider.TRUEDATA_FUTURE.defaultRestBaseUrl
+            } else {
+                ""
+            }
         )
     }
 
@@ -923,25 +827,25 @@ class SignaloraViewModel(
                 netFlow.collect { online ->
                     _isNetworkOnline.value = online
                     rebuildFeedConnectionDashboardState()
-                    if (!wasOnline && online && _isLiveServiceRunning.value) {
+                    if (!wasOnline && online) {
                         appendFeedHealthLog(
-                            status = FeedConnectionStatus.RECONNECTING,
+                            status = FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED,
                             providerName = IndependentMarketProvider.fromId(localPreferences.value.selectedMarketProvider).displayName,
-                            message = "Internet connectivity restored — automatically reconnecting live market feed."
+                            message = "Internet connectivity restored — refreshing market datasets."
                         )
-                        reconnectMarketFeed()
+                        refreshMarketData()
                     } else if (wasOnline && !online) {
                         appendFeedHealthLog(
                             status = FeedConnectionStatus.OFFLINE,
                             providerName = IndependentMarketProvider.fromId(localPreferences.value.selectedMarketProvider).displayName,
-                            message = "Network connectivity lost — live feed switched to OFFLINE."
+                            message = "Network connectivity lost — offline."
                         )
                     }
                     wasOnline = online
                 }
             }
         }
-        // Observe live provider configuration changes
+        // Observe operating mode & provider configuration changes
         viewModelScope.launch {
             combine(systemConfig, localPreferences) { cfg, prefs -> cfg to prefs }
                 .collect { (_, prefs) ->
@@ -955,137 +859,19 @@ class SignaloraViewModel(
                     _providerTelemetry.value = marketDataProvider.getTelemetry()
                     _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(
                         providerSelected = providerCfg.providerId,
-                        liveStreamEnabled = _isLiveServiceRunning.value,
-                        restEndpointStatus = if (providerCfg.provider == IndependentMarketProvider.FREE_MODE) {
-                            "Free Mode (No REST key required)"
-                        } else if (providerCfg.hasValidRestEndpoint) "Configured (HTTPS)" else "Not configured",
-                        webSocketEndpointStatus = if (providerCfg.provider == IndependentMarketProvider.FREE_MODE) {
-                            "Free Mode (Widgets + CSV/Manual)"
-                        } else if (providerCfg.hasValidWebSocketEndpoint) "Configured (WSS)" else "Not configured",
-                        credentialsStatus = if (providerCfg.provider == IndependentMarketProvider.FREE_MODE) {
-                            "No broker API credentials required in Free Mode"
-                        } else if (providerCfg.hasCredentials) "Credentials saved locally (masked)" else "API credentials not configured yet"
+                        liveStreamEnabled = false,
+                        restEndpointStatus = "Free Mode (No broker API key required)",
+                        webSocketEndpointStatus = "Disabled (Free Mode)",
+                        credentialsStatus = "Zero broker API credentials required in Free Mode"
                     )
                     rebuildFeedConnectionDashboardState(effModeOverride = providerCfg.providerId)
                 }
         }
-        // Observe live WebSocket metrics changes
-        viewModelScope.launch {
-            marketDataProvider.webSocketMetrics.collect {
-                rebuildFeedConnectionDashboardState()
-            }
-        }
-        // Process genuine incoming live WebSocket ticks in real time
-        viewModelScope.launch {
-            marketDataProvider.liveTickFlow.collect { tick ->
-                handleIncomingLiveTick(tick)
-            }
-        }
-        // Automatic Live Startup Pipeline (8 steps)
-        startLiveFeed(isAutoStartup = true)
+        // Initial Free-First startup refresh
+        refreshMarketData()
         loadInstrumentDetail("NIFTY50", Timeframe.DAILY)
         loadDerivatives("NIFTY50")
         startAutomaticEngineScheduler()
-    }
-
-    private fun handleIncomingLiveTick(tick: LiveMarketTick) {
-        val currentQuotes = _marketQuotes.value
-        val updatedQuotes = if (tick.optionType == OptionContractType.NONE) {
-            currentQuotes.map { q ->
-                if (q.instrument.symbol.equals(tick.symbol, ignoreCase = true)) {
-                    HybridIndianMarketDataProvider.applyLiveTickToQuote(q, tick)
-                } else q
-            }
-        } else currentQuotes
-
-        if (updatedQuotes !== currentQuotes) {
-            _marketQuotes.value = updatedQuotes
-            if (_selectedSymbol.value.equals(tick.symbol, ignoreCase = true)) {
-                updatedQuotes.firstOrNull { it.instrument.symbol.equals(tick.symbol, ignoreCase = true) }?.let {
-                    _detailQuote.value = it
-                }
-            }
-        }
-
-        val currentChains = _allOptionChains.value
-        val targetUnderlying = tick.underlyingSymbol ?: tick.symbol
-        val existingChain = currentChains[targetUnderlying]
-        if (existingChain != null) {
-            val updatedChain = HybridIndianMarketDataProvider.applyLiveTickToOptionChain(existingChain, tick)
-            if (updatedChain !== existingChain) {
-                val nextMap = currentChains.toMutableMap().apply { put(targetUnderlying, updatedChain) }
-                _allOptionChains.value = nextMap
-                if (_selectedDerivativesSymbol.value.equals(targetUnderlying, ignoreCase = true)) {
-                    _optionChain.value = updatedChain
-                }
-            }
-        }
-
-        rebuildFeedConnectionDashboardState()
-
-        val now = System.currentTimeMillis()
-        if (now - lastTickAiEvalMs >= 2_500L && !systemConfig.value.signalEnginePaused) {
-            lastTickAiEvalMs = now
-            viewModelScope.launch {
-                runAutomaticEngines(_marketQuotes.value, _allOptionChains.value, _allFuturesContracts.value)
-            }
-        }
-    }
-
-    /**
-     * 8-Step Automatic Live Startup Pipeline:
-     * 1. Start market-data service
-     * 2. Check internet connectivity
-     * 3. Configure & authenticate provider
-     * 4. Establish WebSocket (when authorized provider + wss:// configured)
-     * 5. Subscribe to selected NSE/BSE instruments
-     * 6. Receive genuine market ticks
-     * 7. Update live dashboard
-     * 8. Activate AI analysis
-     */
-    fun startLiveFeed(isAutoStartup: Boolean = false) {
-        _isLiveServiceRunning.value = true
-        val online = isNetworkOnlineProvider()
-        _isNetworkOnline.value = online
-        val prefs = localPreferences.value
-        val providerCfg = buildProviderConfig(prefs)
-        marketDataProvider.updateProviderConfig(providerCfg)
-
-        if (!online) {
-            rebuildFeedConnectionDashboardState()
-            if (!isAutoStartup) {
-                _feedbackMessage.value = "OFFLINE: Internet connection required to start live market stream."
-            }
-            return
-        }
-
-        if (providerCfg.provider.supportsLiveWebSocket && providerCfg.hasValidWebSocketEndpoint && providerCfg.hasCredentials) {
-            marketDataProvider.startLiveStream(buildSubscribedSymbols())
-        } else {
-            marketDataProvider.stopLiveStream()
-        }
-
-        rebuildFeedConnectionDashboardState()
-        if (!isAutoStartup) {
-            _feedbackMessage.value = if (providerCfg.isReadyForLiveStreaming) {
-                "Starting ${providerCfg.provider.displayName} live stream & initial snapshots..."
-            } else {
-                "Live service started on ${providerCfg.provider.displayName}."
-            }
-        }
-        refreshMarketData()
-    }
-
-    fun stopLiveFeed() {
-        _isLiveServiceRunning.value = false
-        marketDataProvider.stopLiveStream()
-        rebuildFeedConnectionDashboardState()
-        appendFeedHealthLog(
-            status = FeedConnectionStatus.OFFLINE,
-            providerName = IndependentMarketProvider.fromId(localPreferences.value.selectedMarketProvider).displayName,
-            message = "Owner stopped live market streaming service."
-        )
-        _feedbackMessage.value = "Live market stream stopped."
     }
 
     private fun startIstClockLoop() {
@@ -1130,9 +916,8 @@ class SignaloraViewModel(
                 _marketQuotes.value = quotes
                 _providerTelemetry.value = marketDataProvider.getTelemetry()
 
-                // Fetch option chains & futures contracts for all supported Indian indices (+ top NSE F&O stocks when authorized live provider is configured)
-                val providerCfgNow = buildProviderConfig(localPreferences.value)
-                val liveFnoAuthorized = providerCfgNow.isReadyForLiveStreaming
+                // Fetch option chains & futures contracts for all supported Indian indices
+                val liveFnoAuthorized = marketDataProvider.isConnectionConfigured()
                 val topFnoStocks = if (liveFnoAuthorized) {
                     listOf("RELIANCE", "HDFCBANK", "ICICIBANK", "SBIN", "TCS", "INFY")
                 } else emptyList()
@@ -1182,11 +967,8 @@ class SignaloraViewModel(
 
     fun reconnectMarketFeed() {
         viewModelScope.launch {
-            _isRefreshingMarket.value = true
-            marketDataProvider.reconnectFeed()
             _providerTelemetry.value = marketDataProvider.getTelemetry()
-            _feedbackMessage.value = "Reconnection attempt #${marketDataProvider.getReconnectAttemptCount()} completed."
-            _isRefreshingMarket.value = false
+            _feedbackMessage.value = "Refreshing validated market datasets..."
             refreshMarketData()
         }
     }
@@ -1245,7 +1027,7 @@ class SignaloraViewModel(
 
         val isOwner = isCurrentUserOwner()
         val blockedByPrivateTesting = cfg.privateOwnerTestingMode && !isOwner
-        val isAuthorizedLiveFeed = providerCfg.isReadyForLiveStreaming
+        val isAuthorizedLiveFeed = marketDataProvider.isConnectionConfigured()
         val releaseGateReady = cfg.legalComplianceVerified &&
             cfg.sebiApprovalActive &&
             cfg.privacyPolicyReviewed &&
@@ -1399,19 +1181,19 @@ class SignaloraViewModel(
         val latestTelemetry = marketDataProvider.getTelemetry()
         val feedState = LiveDataValidationEngine.buildConnectionDashboardState(
             providerMode = latestProviderCfg.providerId,
-            endpointConfigured = latestProviderCfg.hasValidRestEndpoint || latestProviderCfg.hasValidWebSocketEndpoint || latestTelemetry.endpointConfigured,
+            endpointConfigured = marketDataProvider.isConnectionConfigured() || latestTelemetry.endpointConfigured,
             telemetry = latestTelemetry,
             quotes = quotes,
             optionChains = chainsMap,
             futuresMap = futuresMap,
-            reconnectAttempts = marketDataProvider.getReconnectAttemptCount(),
+            reconnectAttempts = 0,
             nowEpochMillis = now,
             isNetworkOnline = _isNetworkOnline.value,
-            isLiveServiceRunning = _isLiveServiceRunning.value,
-            webSocketMetrics = marketDataProvider.webSocketMetrics.value,
+            isLiveServiceRunning = false,
             instrumentMasterCount = _instrumentMasterCount.value,
             instrumentBreakdown = marketDataProvider.getInstrumentMasterBreakdown(),
-            diagnosticsState = _liveProviderDiagnostics.value
+            diagnosticsState = _liveProviderDiagnostics.value,
+            configuredEnvironmentProvider = com.example.BuildConfig.MARKET_DATA_PROVIDER
         )
         _feedConnectionState.value = feedState
         recordFeedAndSessionTransitions(feedState, prefs, nowIst, todayPrefix)
@@ -1479,15 +1261,13 @@ class SignaloraViewModel(
             )
         }
 
-        // 6. Strict DhanHQ MarketDataValidator + FeedHealthMonitor + BestSignalSelector (Single Best Opportunity)
+        // 6. Strict MarketDataValidator + FeedHealthMonitor + BestSignalSelector (Single Best Opportunity)
         val hybridProvider = marketDataProvider as? HybridIndianMarketDataProvider
         val masterRepo = hybridProvider?.instrumentMasterRepository ?: fallbackInstrumentMasterRepo
         val validationReport = MarketDataValidator.runFullValidation(
             isNetworkOnline = _isNetworkOnline.value,
-            isConnectionConfigured = latestProviderCfg.isReadyForLiveStreaming || latestTelemetry.endpointConfigured,
-            profileVerification = marketDataProvider.getLastProfileVerification(),
+            isConnectionConfigured = marketDataProvider.isConnectionConfigured() || latestTelemetry.endpointConfigured,
             telemetry = latestTelemetry,
-            webSocketMetrics = marketDataProvider.webSocketMetrics.value,
             quotes = quotes,
             optionChains = chainsMap,
             instrumentMasterRepository = masterRepo,
@@ -1496,10 +1276,8 @@ class SignaloraViewModel(
         _dataValidationReport.value = validationReport
         _feedHealthReport.value = FeedHealthMonitor.buildReport(
             isNetworkOnline = _isNetworkOnline.value,
-            isConnectionConfigured = latestProviderCfg.isReadyForLiveStreaming || latestTelemetry.endpointConfigured,
-            profileVerification = marketDataProvider.getLastProfileVerification(),
+            isConnectionConfigured = marketDataProvider.isConnectionConfigured() || latestTelemetry.endpointConfigured,
             telemetry = latestTelemetry,
-            webSocketMetrics = marketDataProvider.webSocketMetrics.value,
             instrumentSyncReport = masterRepo.getLastSyncReport(),
             quotes = quotes,
             nowEpochMillis = now
@@ -1923,11 +1701,11 @@ class SignaloraViewModel(
         recordSignalManually(tradingSignal)
     }
 
-    // --- INDEPENDENT LIVE MARKET DATA PROVIDER CONTROLS (OWNER CONTROL CENTRE) ---
+    // --- MARKET DATA DIAGNOSTICS & VALIDATION CONTROLS ---
 
     fun setSelectedMarketProvider(providerId: String) {
         if (!rbacTier.value.canOperateDiagnostics) {
-            _feedbackMessage.value = "Restricted: Admin or Owner access required to switch market data provider."
+            _feedbackMessage.value = "Restricted: Admin or Owner access required to switch market data mode."
             return
         }
         val provider = IndependentMarketProvider.fromId(providerId)
@@ -1936,132 +1714,16 @@ class SignaloraViewModel(
             val nextPrefs = localPreferences.value.copy(selectedMarketProvider = provider.id)
             val providerCfg = buildProviderConfig(nextPrefs)
             marketDataProvider.updateProviderConfig(providerCfg)
-            if (provider.supportsLiveWebSocket && providerCfg.hasValidWebSocketEndpoint && providerCfg.hasCredentials && _isLiveServiceRunning.value) {
-                marketDataProvider.startLiveStream(buildSubscribedSymbols())
-            } else {
-                marketDataProvider.stopLiveStream()
-            }
             _providerTelemetry.value = marketDataProvider.getTelemetry()
             rebuildFeedConnectionDashboardState(effModeOverride = provider.id)
-            recordConfigHistory("Market Data Provider", "Switched provider to ${provider.displayName}")
+            recordConfigHistory("Market Data Mode", "Switched mode to ${provider.displayName}")
             appendFeedHealthLog(
                 status = _feedConnectionState.value.connectionStatus,
                 providerName = provider.displayName,
-                message = "Owner selected market data provider: ${provider.displayName}"
+                message = "Owner selected market data mode: ${provider.displayName}"
             )
-            _feedbackMessage.value = "Market provider switched to ${provider.displayName}."
+            _feedbackMessage.value = "Market mode switched to ${provider.displayName}."
             if (!_isRefreshingMarket.value) refreshMarketData()
-        }
-    }
-
-    fun saveProviderCredentialsAsOwner(
-        restBaseUrl: String,
-        webSocketUrl: String,
-        apiKey: String,
-        accessToken: String,
-        clientId: String
-    ) {
-        if (!rbacTier.value.canManageAdminsAndSystemConfig) {
-            _feedbackMessage.value = "Restricted: Verified Owner access required to configure DhanHQ credentials."
-            return
-        }
-        val restCheck = SettingsSecurityValidators.validateProviderRestUrl(restBaseUrl, allowBlank = true)
-        if (!restCheck.isValid) {
-            _feedbackMessage.value = restCheck.errorMessage ?: "Invalid REST URL (must use https://)."
-            return
-        }
-        val wsCheck = SettingsSecurityValidators.validateProviderWebSocketUrl(webSocketUrl, allowBlank = true)
-        if (!wsCheck.isValid) {
-            _feedbackMessage.value = wsCheck.errorMessage ?: "Invalid WebSocket URL (must use wss://)."
-            return
-        }
-        viewModelScope.launch {
-            val isTrueDataEndpoint = restCheck.normalizedUrl.contains("truedata.in", ignoreCase = true) ||
-                wsCheck.normalizedUrl.contains("truedata.in", ignoreCase = true)
-            val isBackendRest = restCheck.normalizedUrl.isNotBlank() &&
-                !restCheck.normalizedUrl.contains("api.dhan.co", ignoreCase = true) &&
-                !isTrueDataEndpoint
-            val isBackendWs = wsCheck.normalizedUrl.isNotBlank() &&
-                !wsCheck.normalizedUrl.contains("api-feed.dhan.co", ignoreCase = true) &&
-                !isTrueDataEndpoint
-            val targetProviderId = when {
-                isTrueDataEndpoint -> IndependentMarketProvider.TRUEDATA_FUTURE.id
-                isBackendRest || isBackendWs -> IndependentMarketProvider.DHAN_SECURE_BACKEND.id
-                else -> IndependentMarketProvider.DHAN_HQ_LIVE.id
-            }
-
-            // Persist secrets encrypted at rest via Android Keystore AES-256-GCM vault
-            ownerDataConfig?.saveOwnerConfiguration(
-                providerId = targetProviderId,
-                restBaseUrl = if (isBackendRest) IndependentMarketProvider.DHAN_HQ_LIVE.defaultRestBaseUrl else restCheck.normalizedUrl,
-                webSocketUrl = if (isBackendWs) IndependentMarketProvider.DHAN_HQ_LIVE.defaultWebSocketUrl else wsCheck.normalizedUrl,
-                backendRestUrl = if (isBackendRest) restCheck.normalizedUrl else "",
-                backendWsUrl = if (isBackendWs) wsCheck.normalizedUrl else "",
-                clientId = clientId.trim().ifBlank { null },
-                accessToken = accessToken.trim().ifBlank { null }
-            )
-
-            // Store non-secret endpoint metadata in preferences (do NOT duplicate raw token when vault is active)
-            prefsRepository.setSelectedMarketProvider(targetProviderId)
-            prefsRepository.saveProviderCredentials(
-                restBaseUrl = restCheck.normalizedUrl,
-                webSocketUrl = wsCheck.normalizedUrl,
-                apiKey = "",
-                accessToken = if (ownerDataConfig != null) "" else accessToken.trim(),
-                clientId = if (ownerDataConfig != null) "" else clientId.trim()
-            )
-            val nextPrefs = localPreferences.value.copy(
-                selectedMarketProvider = targetProviderId,
-                providerRestBaseUrl = restCheck.normalizedUrl,
-                providerWebSocketUrl = wsCheck.normalizedUrl,
-                providerApiKey = "",
-                providerAccessToken = if (ownerDataConfig != null) "" else accessToken.trim(),
-                providerClientId = if (ownerDataConfig != null) "" else clientId.trim()
-            )
-            val cfg = buildProviderConfig(nextPrefs)
-            marketDataProvider.updateProviderConfig(cfg)
-            recordConfigHistory(
-                "DhanHQ Configuration",
-                "Saved ${cfg.provider.displayName} (Encrypted at rest • REST=${if (cfg.hasValidRestEndpoint) "HTTPS" else "Default"}, WS=${if (cfg.hasValidWebSocketEndpoint) "WSS" else "Default"})"
-            )
-            _feedbackMessage.value = "DhanHQ configuration encrypted & saved. Raw token hidden after save."
-            testProviderConnection()
-            if (_isLiveServiceRunning.value && cfg.isReadyForLiveStreaming) {
-                marketDataProvider.startLiveStream(buildSubscribedSymbols())
-            }
-        }
-    }
-
-    fun refreshDhanTokenAsOwner(newAccessToken: String) {
-        if (!rbacTier.value.canManageAdminsAndSystemConfig) {
-            _feedbackMessage.value = "Restricted: Verified Owner access required to refresh DhanHQ token."
-            return
-        }
-        val cleaned = newAccessToken.trim()
-        if (cleaned.length < 10) {
-            _feedbackMessage.value = "Enter a valid DhanHQ Access Token (minimum 10 characters)."
-            return
-        }
-        viewModelScope.launch {
-            ownerDataConfig?.updateAccessTokenOnly(cleaned)
-            if (ownerDataConfig == null) {
-                val p = localPreferences.value
-                prefsRepository.saveProviderCredentials(
-                    restBaseUrl = p.providerRestBaseUrl,
-                    webSocketUrl = p.providerWebSocketUrl,
-                    apiKey = "",
-                    accessToken = cleaned,
-                    clientId = p.providerClientId
-                )
-            }
-            val cfg = buildProviderConfig(localPreferences.value)
-            marketDataProvider.updateProviderConfig(cfg)
-            recordConfigHistory("DhanHQ Token", "Owner rotated encrypted DhanHQ Access Token")
-            _feedbackMessage.value = "DhanHQ Access Token refreshed & encrypted. Verifying connection..."
-            testProviderConnection()
-            if (_isLiveServiceRunning.value && cfg.isReadyForLiveStreaming) {
-                marketDataProvider.reconnectFeed()
-            }
         }
     }
 
@@ -2072,17 +1734,13 @@ class SignaloraViewModel(
         }
         viewModelScope.launch {
             val now = System.currentTimeMillis()
-            val prefs = localPreferences.value
-            val cfg = buildProviderConfig(prefs)
             val tel = marketDataProvider.getTelemetry()
             val hybrid = marketDataProvider as? HybridIndianMarketDataProvider
             val masterRepo = hybrid?.instrumentMasterRepository ?: fallbackInstrumentMasterRepo
             val report = MarketDataValidator.runFullValidation(
                 isNetworkOnline = isNetworkOnlineProvider(),
-                isConnectionConfigured = cfg.isReadyForLiveStreaming || tel.endpointConfigured,
-                profileVerification = marketDataProvider.getLastProfileVerification(),
+                isConnectionConfigured = marketDataProvider.isConnectionConfigured() || tel.endpointConfigured,
                 telemetry = tel,
-                webSocketMetrics = marketDataProvider.webSocketMetrics.value,
                 quotes = _marketQuotes.value,
                 optionChains = _allOptionChains.value,
                 instrumentMasterRepository = masterRepo,
@@ -2091,10 +1749,8 @@ class SignaloraViewModel(
             _dataValidationReport.value = report
             _feedHealthReport.value = FeedHealthMonitor.buildReport(
                 isNetworkOnline = isNetworkOnlineProvider(),
-                isConnectionConfigured = cfg.isReadyForLiveStreaming || tel.endpointConfigured,
-                profileVerification = marketDataProvider.getLastProfileVerification(),
+                isConnectionConfigured = marketDataProvider.isConnectionConfigured() || tel.endpointConfigured,
                 telemetry = tel,
-                webSocketMetrics = marketDataProvider.webSocketMetrics.value,
                 instrumentSyncReport = masterRepo.getLastSyncReport(),
                 quotes = _marketQuotes.value,
                 nowEpochMillis = now
@@ -2114,26 +1770,10 @@ class SignaloraViewModel(
             )
             appendFeedHealthLog(
                 status = _feedConnectionState.value.connectionStatus,
-                providerName = "DhanHQ Data Validator",
+                providerName = "Market Data Validator",
                 message = report.summary
             )
             _feedbackMessage.value = report.summary
-        }
-    }
-
-    fun clearProviderCredentialsAsOwner() {
-        if (!rbacTier.value.canManageAdminsAndSystemConfig) {
-            _feedbackMessage.value = "Restricted: Verified Owner access required."
-            return
-        }
-        viewModelScope.launch {
-            marketDataProvider.stopLiveStream()
-            ownerDataConfig?.clearSecrets()
-            prefsRepository.clearProviderCredentials()
-            prefsRepository.setSelectedMarketProvider(IndependentMarketProvider.DEFAULT_PRIMARY.id)
-            recordConfigHistory("DhanHQ Configuration", "Cleared encrypted DhanHQ credentials & stopped stream")
-            rebuildFeedConnectionDashboardState(effModeOverride = IndependentMarketProvider.DEFAULT_PRIMARY.id)
-            _feedbackMessage.value = "DhanHQ credentials cleared. Configure Dhan Data API credentials or secure backend to resume."
         }
     }
 
@@ -2142,29 +1782,28 @@ class SignaloraViewModel(
     ) {
         val prefs = localPreferences.value
         val effMode = effModeOverride ?: effectiveProviderMode(prefs)
-        val providerCfg = buildProviderConfig(prefs.copy(selectedMarketProvider = effMode))
         val telemetry = marketDataProvider.getTelemetry()
         _providerTelemetry.value = telemetry
         _feedConnectionState.value = LiveDataValidationEngine.buildConnectionDashboardState(
             providerMode = effMode,
-            endpointConfigured = providerCfg.isReadyForLiveStreaming || telemetry.endpointConfigured,
+            endpointConfigured = marketDataProvider.isConnectionConfigured() || telemetry.endpointConfigured,
             telemetry = telemetry,
             quotes = _marketQuotes.value,
             optionChains = _allOptionChains.value,
             futuresMap = _allFuturesContracts.value,
-            reconnectAttempts = marketDataProvider.getReconnectAttemptCount(),
+            reconnectAttempts = 0,
             isNetworkOnline = _isNetworkOnline.value,
-            isLiveServiceRunning = _isLiveServiceRunning.value,
-            webSocketMetrics = marketDataProvider.webSocketMetrics.value,
+            isLiveServiceRunning = false,
             instrumentMasterCount = _instrumentMasterCount.value,
             instrumentBreakdown = marketDataProvider.getInstrumentMasterBreakdown(),
-            diagnosticsState = _liveProviderDiagnostics.value
+            diagnosticsState = _liveProviderDiagnostics.value,
+            configuredEnvironmentProvider = com.example.BuildConfig.MARKET_DATA_PROVIDER
         )
     }
 
     fun testProviderConnection() {
         if (!rbacTier.value.canOperateDiagnostics) {
-            _feedbackMessage.value = "Restricted: Admin or Owner access required to test connection."
+            _feedbackMessage.value = "Restricted: Admin or Owner access required to run diagnostics."
             return
         }
         viewModelScope.launch {
@@ -2176,29 +1815,15 @@ class SignaloraViewModel(
             _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(isRunningCheck = true)
             val result = marketDataProvider.testProviderConnection(isNetworkOnline = online)
             val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
-            ownerDataConfig?.updateVerificationMetadata(
-                tokenExpiryIst = result.tokenValidityStatus,
-                dataApiSubscriptionStatus = result.subscriptionPermissions
-            )
             _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(
                 providerSelected = providerCfg.providerId,
-                liveStreamEnabled = _isLiveServiceRunning.value,
-                credentialsStatus = if (providerCfg.usesSecureBackend) {
-                    "Secure Server-Side Dhan Backend Configured"
-                } else if (providerCfg.hasCredentials) {
-                    "Owner Dhan Credentials Encrypted & Hidden"
-                } else {
-                    "CONNECTION NOT CONFIGURED"
-                },
-                authStatus = when {
-                    result.ok -> "Authenticated + Data API Active (${result.latencyMs}ms)"
-                    result.authenticated -> "Authenticated — Data API Inactive"
-                    else -> result.code
-                },
+                liveStreamEnabled = false,
+                credentialsStatus = "Zero broker API credentials required in Free Mode",
+                authStatus = if (result.ok) "Free Mode Active (${result.latencyMs}ms)" else result.code,
                 subscriptionPermissionStatus = result.subscriptionPermissions,
                 tokenExpirationStatus = result.tokenValidityStatus,
-                restEndpointStatus = if (providerCfg.hasValidRestEndpoint) providerCfg.effectiveRestBaseUrl else "Not configured",
-                webSocketEndpointStatus = if (providerCfg.hasValidWebSocketEndpoint || result.webSocketConfigured) providerCfg.effectiveWebSocketUrl else "Not configured",
+                restEndpointStatus = "Free Mode (TradingView Widgets + Manual/CSV)",
+                webSocketEndpointStatus = "Disabled (Free Mode)",
                 instrumentMasterCount = maxOf(_instrumentMasterCount.value, result.instrumentCount),
                 lastDiagnosticMessage = result.message,
                 lastCheckedIst = nowIst,
@@ -2211,45 +1836,6 @@ class SignaloraViewModel(
                 message = "${result.code}: ${result.message}"
             )
             _feedbackMessage.value = "${result.code}: ${result.message}"
-        }
-    }
-
-    fun syncExchangeInstrumentMaster() {
-        if (!rbacTier.value.canOperateDiagnostics) {
-            _feedbackMessage.value = "Restricted: Admin or Owner access required to sync instruments."
-            return
-        }
-        viewModelScope.launch {
-            _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(isRunningCheck = true)
-            val res = marketDataProvider.syncExchangeInstrumentMaster()
-            val nowIst = IndianMarketClock.formatIstShort(System.currentTimeMillis())
-            res.onSuccess { list ->
-                val breakdown = marketDataProvider.getInstrumentMasterBreakdown()
-                val totalCount = maxOf(list.size, breakdown.total)
-                _instrumentMasterCount.value = totalCount
-                _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(
-                    instrumentMasterCount = totalCount,
-                    instrumentBreakdown = breakdown,
-                    lastDiagnosticMessage = "Synced $totalCount NSE/BSE contracts (NSE ${breakdown.nseCount} / BSE ${breakdown.bseCount} • Cash ${breakdown.cashCount} / F&O ${breakdown.fnoCount}).",
-                    lastCheckedIst = nowIst,
-                    isRunningCheck = false
-                )
-                rebuildFeedConnectionDashboardState()
-                appendFeedHealthLog(
-                    status = _feedConnectionState.value.connectionStatus,
-                    providerName = "Exchange Instrument Master",
-                    message = "Synced $totalCount NSE/BSE contracts."
-                )
-                _feedbackMessage.value = "Synced $totalCount exchange contracts."
-            }.onFailure { err ->
-                _liveProviderDiagnostics.value = _liveProviderDiagnostics.value.copy(
-                    lastDiagnosticMessage = "Instrument sync failed: ${err.localizedMessage}",
-                    lastCheckedIst = nowIst,
-                    isRunningCheck = false
-                )
-                rebuildFeedConnectionDashboardState()
-                _feedbackMessage.value = "Instrument sync failed: ${err.localizedMessage}"
-            }
         }
     }
 
@@ -2757,9 +2343,7 @@ class SignaloraViewModel(
             privateOwnerTestingMode = true
         )
         viewModelScope.launch {
-            marketDataProvider.stopLiveStream()
             prefsRepository.setSelectedMarketProvider(IndependentMarketProvider.DEFAULT_PRIMARY.id)
-            prefsRepository.clearProviderCredentials()
             recordConfigHistory("Owner Control Centre", "System config reset to safe defaults (Private Mode ON)")
         }
         saveSystemConfigAsSuperAdmin(defaults)
@@ -2937,7 +2521,7 @@ class SignaloraViewModel(
         }
         val cfg = systemConfig.value
         val prefs = localPreferences.value
-        val hasAuthorizedLiveFeed = buildProviderConfig(prefs).isReadyForLiveStreaming
+        val hasAuthorizedLiveFeed = marketDataProvider.isConnectionConfigured()
         if (cfg.privateOwnerTestingMode) {
             _feedbackMessage.value = "Blocked by Private Owner Testing Mode: disable Private Owner Testing Mode in Owner Control Centre before public publishing."
             return
@@ -2954,7 +2538,6 @@ class SignaloraViewModel(
     }
 
     override fun onCleared() {
-        marketDataProvider.stopLiveStream()
         authStateListener?.let { listener ->
             runCatching { Firebase.auth.removeAuthStateListener(listener) }
         }
@@ -3107,14 +2690,12 @@ class SignaloraViewModel(
     }
 
     fun prepareForLocalLogout() {
-        marketDataProvider.stopLiveStream()
         viewModelScope.launch {
             runCatching { prefsRepository.clearLocalSessionOnLogout(preserveRememberedEmail = true) }
         }
     }
 
     fun logoutAllDevices(onComplete: () -> Unit) {
-        marketDataProvider.stopLiveStream()
         viewModelScope.launch {
             val nowMs = System.currentTimeMillis()
             val revokeRes = repository.revokeAllDeviceSessions(currentUserId, nowMs)
@@ -3151,7 +2732,7 @@ class SignaloraViewModel(
     fun selectOperatingMode(mode: com.example.domain.model.SignaloraOperatingMode): String {
         if (mode == com.example.domain.model.SignaloraOperatingMode.FUTURE_REAL_TIME_MODE && !marketDataProvider.isConnectionConfigured()) {
             _operatingMode.value = com.example.domain.model.SignaloraOperatingMode.FREE_MODE
-            return "Cannot activate Future Real-Time Mode yet: Owner must configure & verify authorized TrueData or DhanHQ credentials + active Data API subscription first."
+            return "Cannot activate Future Real-Time Mode yet: an authorized NSE/BSE market-data feed subscription is not active. Continuing in Free Mode."
         }
         _operatingMode.value = mode
         return if (mode == com.example.domain.model.SignaloraOperatingMode.FREE_MODE) {

@@ -49,7 +49,7 @@ data class MultiFactorAnalysisResult(
 /**
  * Multi-Factor AI Market Analysis Engine (Research Only).
  *
- * Implements 5 transparent analytical modules strictly from verified DhanHQ data:
+ * Implements 5 transparent analytical modules strictly from verified market data:
  * A. Price Action (trend structure, HH/LL, S/R levels, breakout/breakdown, VWAP relation)
  * B. Options Intelligence (PCR, strike-wise OI concentration, OI change, IV movement, ATM option strength)
  * C. Volume Intelligence (RVOL, volume expansion, price-volume confirmation, unusual activity)
@@ -72,7 +72,7 @@ object SignalAnalysisEngine {
         val missing = mutableListOf<String>()
         val ltp = quote.lastPrice
         if (quote.freshness != DataFreshness.REAL_TIME || ltp == null || ltp <= 0.0) {
-            missing.add("Real-time DhanHQ quote unavailable for ${quote.instrument.symbol}")
+            missing.add("Verified real-time quote unavailable for ${quote.instrument.symbol}")
         }
         val candles = quote.candles
         if (candles.size < 15) {
@@ -81,7 +81,7 @@ object SignalAnalysisEngine {
 
         if (missing.isNotEmpty() || ltp == null) {
             val emptyFactor = { name: String, max: Int ->
-                FactorContribution(name, 0, max, SignalDirectionBias.NEUTRAL, "Unavailable — awaiting verified DhanHQ data", false)
+                FactorContribution(name, 0, max, SignalDirectionBias.NEUTRAL, "Unavailable — awaiting verified market data", false)
             }
             return MultiFactorAnalysisResult(
                 symbol = quote.instrument.symbol,
@@ -97,7 +97,7 @@ object SignalAnalysisEngine {
                 trendStrengthLabel = "Unavailable",
                 vwapRelationLabel = "Unavailable",
                 breakoutStateLabel = "Unavailable",
-                invalidationConditions = listOf("Verified real-time DhanHQ market data required before signal evaluation."),
+                invalidationConditions = listOf("Verified market data required before signal evaluation."),
                 missingDataReasons = missing
             )
         }
@@ -244,7 +244,7 @@ object SignalAnalysisEngine {
             } else {
                 add("Conflicting multi-factor structure — wait for directional alignment")
             }
-            add("Any DhanHQ feed disconnection, token expiration, or stale timestamp (>180s)")
+            add("Any market-data interruption or stale timestamp (>180s)")
         }
 
         return MultiFactorAnalysisResult(

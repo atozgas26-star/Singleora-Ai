@@ -63,7 +63,7 @@ enum class SignaloraOperatingMode(val label: String, val description: String) {
     ),
     FUTURE_REAL_TIME_MODE(
         label = "FUTURE REAL-TIME MODE",
-        description = "Authorized real-time NSE/BSE provider (TrueData Future Adapter or DhanHQ API v2) active ONLY after Owner credential, subscription, and permission verification."
+        description = "Optional future authorized NSE/BSE real-time market-data adapter (standby until configured by Owner)."
     )
 }
 
@@ -107,57 +107,34 @@ data class ValidatedMarketRecord<T>(
 
 /**
  * Provider-independent Market Data modes.
- * FREE_MODE is the default Phase A mode (zero mandatory API keys).
- * TRUEDATA_FUTURE, DHAN_HQ_LIVE, and DHAN_SECURE_BACKEND are Phase B real-time adapters (Owner-verified credentials only).
- * Groww and Upstox are permanently removed. Order execution APIs are strictly prohibited.
+ * FREE_MODE is the default primary mode (zero broker API credentials or WebSockets required).
+ * TRUEDATA_FUTURE is an optional future real-time adapter (standby).
+ * Groww, Upstox, and DhanHQ are permanently removed. Order execution APIs are strictly prohibited.
  */
 enum class IndependentMarketProvider(
     val id: String,
     val displayName: String,
-    val supportsLiveWebSocket: Boolean,
+    val supportsLiveFeed: Boolean,
     val supportsOptionChain: Boolean,
     val defaultRestBaseUrl: String = "",
-    val defaultWebSocketUrl: String = "",
     val isSecondaryFallback: Boolean = false,
-    val requiresCredentials: Boolean = true
+    val requiresCredentials: Boolean = false
 ) {
     FREE_MODE(
         id = "FREE_MODE",
         displayName = "Free Mode (TradingView Widgets + Manual/CSV/Historical)",
-        supportsLiveWebSocket = false,
+        supportsLiveFeed = false,
         supportsOptionChain = true,
         defaultRestBaseUrl = "",
-        defaultWebSocketUrl = "",
         isSecondaryFallback = false,
         requiresCredentials = false
     ),
     TRUEDATA_FUTURE(
         id = "TRUEDATA_FUTURE",
-        displayName = "TrueData Market Data API (Future Real-Time Adapter)",
-        supportsLiveWebSocket = true,
+        displayName = "TrueData Market Data API (Future Adapter)",
+        supportsLiveFeed = true,
         supportsOptionChain = true,
         defaultRestBaseUrl = "https://history.truedata.in",
-        defaultWebSocketUrl = "wss://push.truedata.in",
-        isSecondaryFallback = false,
-        requiresCredentials = true
-    ),
-    DHAN_HQ_LIVE(
-        id = "DHAN",
-        displayName = "DhanHQ API v2 (NSE/BSE)",
-        supportsLiveWebSocket = true,
-        supportsOptionChain = true,
-        defaultRestBaseUrl = "https://api.dhan.co/v2",
-        defaultWebSocketUrl = "wss://api-feed.dhan.co",
-        isSecondaryFallback = false,
-        requiresCredentials = true
-    ),
-    DHAN_SECURE_BACKEND(
-        id = "DHAN_SECURE_BACKEND",
-        displayName = "DhanHQ via Secure Backend",
-        supportsLiveWebSocket = true,
-        supportsOptionChain = true,
-        defaultRestBaseUrl = "",
-        defaultWebSocketUrl = "",
         isSecondaryFallback = false,
         requiresCredentials = true
     );
@@ -166,23 +143,61 @@ enum class IndependentMarketProvider(
         val DEFAULT_PRIMARY: IndependentMarketProvider = FREE_MODE
 
         val primaryRealTimeProviders: List<IndependentMarketProvider>
-            get() = listOf(TRUEDATA_FUTURE, DHAN_HQ_LIVE, DHAN_SECURE_BACKEND)
+            get() = listOf(FREE_MODE, TRUEDATA_FUTURE)
 
         fun fromId(raw: String?): IndependentMarketProvider {
             val cleaned = raw?.trim().orEmpty()
             return when {
-                cleaned.equals("FREE_MODE", ignoreCase = true) || cleaned.equals("FREE", ignoreCase = true) -> FREE_MODE
                 cleaned.equals("TRUEDATA_FUTURE", ignoreCase = true) || cleaned.equals("TRUEDATA", ignoreCase = true) -> TRUEDATA_FUTURE
-                cleaned.equals("DHAN_SECURE_BACKEND", ignoreCase = true) -> DHAN_SECURE_BACKEND
-                cleaned.equals("DHAN", ignoreCase = true) || cleaned.equals("DHAN_HQ_LIVE", ignoreCase = true) -> DHAN_HQ_LIVE
                 else -> DEFAULT_PRIMARY
             }
         }
 
         fun isAuthorizedLiveProvider(raw: String?): Boolean =
-            fromId(raw).supportsLiveWebSocket
+            fromId(raw).supportsLiveFeed
+
+        /**
+         * Validates the configured `MARKET_DATA_PROVIDER` environment value without inventing
+         * providers or allowing removed broker integrations (Groww, DhanHQ, Upstox).
+         */
+        fun inspectEnvironmentConfig(rawValue: String?): EnvironmentProviderConfigStatus {
+            val cleaned = rawValue?.trim().orEmpty()
+            return when {
+                cleaned.isEmpty() -> EnvironmentProviderConfigStatus(
+                    configuredRawValue = "",
+                    resolvedProvider = FREE_MODE,
+                    isExplicitlyConfigured = false,
+                    configurationWarning = "MARKET_DATA_PROVIDER is not configured. Set MARKET_DATA_PROVIDER=FREE_MODE in Secrets / .env to use official TradingView widgets and Manual/CSV analysis. Live automated market data remains disabled."
+                )
+                cleaned.equals(FREE_MODE.id, ignoreCase = true) -> EnvironmentProviderConfigStatus(
+                    configuredRawValue = FREE_MODE.id,
+                    resolvedProvider = FREE_MODE,
+                    isExplicitlyConfigured = true,
+                    configurationWarning = null
+                )
+                cleaned.equals(TRUEDATA_FUTURE.id, ignoreCase = true) || cleaned.equals("TRUEDATA", ignoreCase = true) -> EnvironmentProviderConfigStatus(
+                    configuredRawValue = cleaned.uppercase(),
+                    resolvedProvider = TRUEDATA_FUTURE,
+                    isExplicitlyConfigured = true,
+                    configurationWarning = "MARKET_DATA_PROVIDER=$cleaned is a standby placeholder adapter with no active live feed transport. Live signals remain blocked; set MARKET_DATA_PROVIDER=FREE_MODE for Free Mode."
+                )
+                else -> EnvironmentProviderConfigStatus(
+                    configuredRawValue = cleaned,
+                    resolvedProvider = FREE_MODE,
+                    isExplicitlyConfigured = false,
+                    configurationWarning = "Unsupported MARKET_DATA_PROVIDER value '$cleaned'. Supported value: FREE_MODE (or standby TRUEDATA_FUTURE). Live automated market data remains disabled."
+                )
+            }
+        }
     }
 }
+
+data class EnvironmentProviderConfigStatus(
+    val configuredRawValue: String,
+    val resolvedProvider: IndependentMarketProvider,
+    val isExplicitlyConfigured: Boolean,
+    val configurationWarning: String?
+)
 
 data class FeedHealthLogEntry(
     val id: String,
@@ -195,15 +210,15 @@ data class FeedHealthLogEntry(
 data class LiveProviderDiagnosticsState(
     val providerSelected: String = IndependentMarketProvider.DEFAULT_PRIMARY.id,
     val liveStreamEnabled: Boolean = false,
-    val credentialsStatus: String = "Dhan credentials / secure backend not configured",
-    val authStatus: String = "Not authenticated",
-    val subscriptionPermissionStatus: String = "Dhan Data API subscription not verified",
-    val tokenExpirationStatus: String = "Unknown (Run Test Connection)",
-    val restEndpointStatus: String = "https://api.dhan.co/v2 (Awaiting credentials / backend)",
-    val webSocketEndpointStatus: String = "wss://api-feed.dhan.co (Event-based ~1s feed)",
+    val credentialsStatus: String = "No broker API credentials required (Free Mode)",
+    val authStatus: String = "Free Mode Ready",
+    val subscriptionPermissionStatus: String = "Free Mode: TradingView Widgets + Manual/CSV/Historical",
+    val tokenExpirationStatus: String = "Not required in Free Mode",
+    val restEndpointStatus: String = "Free Mode (Local CSV & Manual Snapshots)",
+    val webSocketEndpointStatus: String = "Disabled (Free Mode)",
     val instrumentMasterCount: Int = 0,
     val instrumentBreakdown: InstrumentMasterBreakdown = InstrumentMasterBreakdown(),
-    val lastDiagnosticMessage: String = "Configure your DhanHQ secure backend or Owner Dhan Data API credentials in Owner Control Centre",
+    val lastDiagnosticMessage: String = "FREE MODE ACTIVE: Official TradingView widgets, Manual Snapshot, OHLCV CSV, and Option Chain CSV ready.",
     val lastCheckedIst: String = "Not checked yet",
     val isRunningCheck: Boolean = false
 )
@@ -297,28 +312,29 @@ data class FeedConnectionDashboardState(
     val instrumentMasterCount: Int = 0,
     val unavailableSymbolsCount: Int = 0,
     val validQuotesCount: Int = 0,
-    val lastMarketDataIst: String = "No market data received yet",
-    val lastReceivedTickIst: String = "No live ticks received yet",
+    val lastMarketDataIst: String = "Free Mode (Manual/CSV/Widgets)",
+    val lastReceivedTickIst: String = "Free Mode (TradingView Widgets + Manual/CSV)",
     val lastDiagnosticIst: String = "Not checked yet",
-    val providerHealthStatus: String = "Not checked",
-    val providerAuthStatus: String = "Not verified",
-    val websocketStatus: String = "OFFLINE — Configure Authorized Provider",
+    val providerHealthStatus: String = "FREE MODE ACTIVE",
+    val providerAuthStatus: String = "Not Required (Free Mode)",
+    val websocketStatus: String = "Disabled (Free Mode)",
     val ticksReceivedCount: Long = 0L,
     val duplicateTicksBlockedCount: Long = 0L,
     val staleTicksBlockedCount: Long = 0L,
     val missingTickAlertsCount: Long = 0L,
     val instrumentBreakdown: InstrumentMasterBreakdown = InstrumentMasterBreakdown(),
-    val dataFreshnessLabel: String = "UNAVAILABLE",
-    val subscriptionPermissionsLabel: String = "Dhan Data API not verified",
-    val exchangeTimestampIst: String = "No exchange timestamp",
-    val isAuthorizedRealTimeProvider: Boolean = true,
+    val dataFreshnessLabel: String = "FREE MODE — WIDGETS / MANUAL / CSV",
+    val subscriptionPermissionsLabel: String = "Free Mode: TradingView Widgets + Manual/CSV/Historical",
+    val exchangeTimestampIst: String = "Free Mode (No live broker feed)",
+    val isAuthorizedRealTimeProvider: Boolean = false,
     val isPrimaryFeedConfigured: Boolean = false,
-    val tokenExpirationStatus: String = "Not verified",
-    val restHealthStatus: String = "Not checked",
-    val webSocketHealthStatus: String = "OFFLINE",
+    val tokenExpirationStatus: String = "Not Required (Free Mode)",
+    val restHealthStatus: String = "FREE MODE READY",
+    val webSocketHealthStatus: String = "Disabled (Free Mode)",
     val lastUpdateAgeSec: Long? = null,
     val reconnectionHistory: List<String> = emptyList(),
-    val deliveryNote: String = "DhanHQ event-based feed (~1s updates, not tick-by-tick)"
+    val deliveryNote: String = "Free Mode: Official TradingView widgets + user-validated Manual/CSV data",
+    val configurationWarning: String? = null
 )
 
 data class CapitalProtectionConfig(

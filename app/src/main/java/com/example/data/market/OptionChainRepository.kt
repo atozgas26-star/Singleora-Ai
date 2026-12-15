@@ -1,10 +1,7 @@
 package com.example.data.market
 
-import com.example.domain.model.BuildupType
 import com.example.domain.model.DataFreshness
-import com.example.domain.model.GreeksSource
 import com.example.domain.model.OptionChainSnapshot
-import com.example.domain.model.OptionChainStrike
 import com.example.domain.model.OptionContractType
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
@@ -30,49 +27,28 @@ data class OptionChainAnalyticsSummary(
 )
 
 /**
- * DhanHQ Option Chain Repository & Option-Chain Indicator Engine.
+ * Option Chain Repository & Option-Chain Indicator Engine.
  *
  * Strictly computes PCR, Max Pain, Highest Call/Put OI, OI buildup/unwinding,
- * Volume buildup, and IV expansion/contraction ONLY from complete, timestamped Dhan data.
+ * Volume buildup, and IV expansion/contraction ONLY from validated, timestamped option-chain data.
  * Never fabricates missing Greeks, OI changes, or strikes.
  */
-class OptionChainRepository(
-    private val dhanMarketDataService: DhanMarketDataService,
-    private val instrumentMasterRepository: InstrumentMasterRepository
-) {
+class OptionChainRepository {
     private val previousAvgIvBySymbol = ConcurrentHashMap<String, Double>()
     private val latestChains = ConcurrentHashMap<String, OptionChainSnapshot>()
 
-    fun fetchOptionChain(
-        restBaseUrl: String,
-        clientId: String,
-        accessToken: String,
-        symbol: String,
-        expiryDate: String?,
-        fallbackSpot: Double?,
-        nowIst: String
-    ): Pair<OptionChainSnapshot?, String?> {
-        val (snapshot, err) = dhanMarketDataService.fetchOptionChain(
-            restBaseUrl = restBaseUrl,
-            clientId = clientId,
-            accessToken = accessToken,
-            symbol = symbol,
-            expiryDate = expiryDate,
-            fallbackSpot = fallbackSpot,
-            nowIst = nowIst
-        )
-        if (snapshot != null && snapshot.strikes.isNotEmpty()) {
-            latestChains[symbol.uppercase()] = snapshot
+    fun storeSnapshot(snapshot: OptionChainSnapshot) {
+        if (snapshot.strikes.isNotEmpty()) {
+            latestChains[snapshot.underlyingSymbol.uppercase()] = snapshot
         }
-        return snapshot to err
     }
 
     fun getLatestSnapshot(symbol: String): OptionChainSnapshot? = latestChains[symbol.uppercase()]
 
     fun computeAnalyticsSummary(snapshot: OptionChainSnapshot): OptionChainAnalyticsSummary {
         val missing = mutableListOf<String>()
-        if (snapshot.freshness != DataFreshness.REAL_TIME) {
-            missing.add("Option chain is not real-time (${snapshot.freshness.label})")
+        if (snapshot.freshness == DataFreshness.UNAVAILABLE) {
+            missing.add("Option chain data is unavailable")
         }
         if (snapshot.spotPrice == null || snapshot.spotPrice <= 0.0) {
             missing.add("Underlying spot price unavailable")
@@ -81,7 +57,7 @@ class OptionChainRepository(
             missing.add("No option chain strikes available")
         }
         if (snapshot.exchangeTimestampEpochSec == null || snapshot.exchangeTimestampEpochSec <= 0L) {
-            missing.add("Exchange timestamp unavailable")
+            missing.add("Timestamp unavailable")
         }
 
         if (missing.isNotEmpty()) {
@@ -147,7 +123,7 @@ class OptionChainRepository(
                 else -> "IV Stable (${avgAtmIv}%)"
             }
         } else {
-            "IV Unavailable from Dhan Feed"
+            "IV Unavailable in Dataset"
         }
 
         return OptionChainAnalyticsSummary(

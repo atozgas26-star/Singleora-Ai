@@ -422,8 +422,8 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // 4. Prominent SIGNALORA AI BEST OPPORTUNITY (DhanHQ Multi-Factor Research Engine)
-            item(key = "dhan_best_opportunity") {
+            // 4. Prominent SIGNALORA AI BEST OPPORTUNITY (Multi-Factor Research Engine)
+            item(key = "best_opportunity") {
                 SignaloraBestOpportunityCard(
                     signal = bestOpportunitySignal,
                     onViewFullAnalysis = {},
@@ -2186,6 +2186,24 @@ private fun HomeLiveStatusStrip(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.testTag("home_feed_provider_name")
             )
+
+            feedState.configurationWarning?.let { warningText ->
+                Surface(
+                    color = ext.warningContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_provider_configuration_warning")
+                ) {
+                    Text(
+                        text = warningText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.warning,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+            }
 
             // Structured 2x2 Live Telemetry Grid: Last Tick Time, Data Freshness, Market Session, Permissions
             Row(

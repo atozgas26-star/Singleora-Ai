@@ -34,10 +34,8 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
@@ -89,17 +87,15 @@ enum class SettingsSectionId(
     val ownerRestricted: Boolean = false
 ) {
     ACCOUNT_OWNER(1, "Account & Owner Access", "Password security, session expiry, RBAC tier & logout", "account profile owner password reset change remember me logout devices role uid rbac sign out", Icons.Default.AdminPanelSettings),
-    MARKET_DATA_PROVIDER(2, "DhanHQ Live Data Provider", "Configure DhanHQ V2 feed, Start/Stop & Reconnect", "dhan dhanhq market data provider live feed websocket rest option chain start stop", Icons.Default.Router, ownerRestricted = true),
-    API_CREDENTIALS(3, "API Credentials & WebSocket", "Authorized REST/WSS endpoints, API key & connection test", "api credentials key token rest websocket url tls", Icons.Default.Lock, ownerRestricted = true),
-    AI_PREFERENCES(4, "AI Signal Preferences", "Confidence filter, horizon & CE/PE/Equity/Futures scope", "ai signal confidence horizon ce pe options", Icons.Default.AutoAwesome),
-    RISK_MANAGEMENT(5, "Risk Management", "Capital baseline, daily loss cap, slippage & emergency stop", "risk capital protection stop loss emergency slippage", Icons.Default.Shield),
-    TRADING_INSTRUMENTS(6, "Trading Instruments (NSE/BSE)", "Exchange scope (NSE/BSE) & enabled market segments", "nse bse instruments nifty banknifty sensex equity options futures", Icons.Default.CandlestickChart),
-    NOTIFICATIONS_ALERTS(7, "Notifications & Alerts", "BUY/SELL/CE/PE/SL/Target/EXIT & market session alerts", "notifications alerts bell sl target exit", Icons.Default.Notifications),
-    APPEARANCE(8, "Appearance (Light/Dark)", "Royal Indigo Dark, Bright Light or System theme", "appearance theme dark light system royal indigo", Icons.Default.DarkMode),
-    LANGUAGE(9, "Language", "Display language & regional formatting", "language english hindi regional ist", Icons.Default.Language),
-    SECURITY_PRIVACY(10, "Security & Privacy", "Secret masking, confirmation prompts & auto-execution lock", "security privacy masking confirmation auto trade lock", Icons.Default.Security),
-    SYSTEM_HEALTH_LOGS(11, "System Health & Feed Logs", "Feed status, staleness logs & configuration history", "system health feed logs staleness history audit", Icons.Default.HealthAndSafety),
-    ABOUT_SIGNALORA(12, "About SIGNALORA AI", "Version info, legal compliance gate & zero-guarantee policy", "about version legal sebi compliance disclosures", Icons.Default.Info)
+    AI_PREFERENCES(2, "AI Signal Preferences", "Confidence filter, horizon & CE/PE/Equity/Futures scope", "ai signal confidence horizon ce pe options", Icons.Default.AutoAwesome),
+    RISK_MANAGEMENT(3, "Risk Management", "Capital baseline, daily loss cap, slippage & emergency stop", "risk capital protection stop loss emergency slippage", Icons.Default.Shield),
+    TRADING_INSTRUMENTS(4, "Trading Instruments (NSE/BSE)", "Exchange scope (NSE/BSE) & enabled market segments", "nse bse instruments nifty banknifty sensex equity options futures", Icons.Default.CandlestickChart),
+    NOTIFICATIONS_ALERTS(5, "Notifications & Alerts", "BUY/SELL/CE/PE/SL/Target/EXIT & market session alerts", "notifications alerts bell sl target exit", Icons.Default.Notifications),
+    APPEARANCE(6, "Appearance (Light/Dark)", "Royal Indigo Dark, Bright Light or System theme", "appearance theme dark light system royal indigo", Icons.Default.DarkMode),
+    LANGUAGE(7, "Language", "Display language & regional formatting", "language english hindi regional ist", Icons.Default.Language),
+    SECURITY_PRIVACY(8, "Security & Privacy", "Secret masking, confirmation prompts & auto-execution lock", "security privacy masking confirmation auto trade lock", Icons.Default.Security),
+    SYSTEM_HEALTH_LOGS(9, "System Health & Data Logs", "Data quality status, staleness logs & configuration history", "system health data logs staleness history audit", Icons.Default.HealthAndSafety),
+    ABOUT_SIGNALORA(10, "About SIGNALORA AI", "Version info, legal compliance gate & zero-guarantee policy", "about version legal sebi compliance disclosures", Icons.Default.Info)
 }
 
 @Composable
@@ -137,9 +133,6 @@ fun SettingsHubScreen(
         }
     }
 
-    val restCheck = SettingsSecurityValidators.validateProviderRestUrl(prefs.providerRestBaseUrl, allowBlank = false)
-    val wsCheck = SettingsSecurityValidators.validateProviderWebSocketUrl(prefs.providerWebSocketUrl, allowBlank = false)
-    val hasCredentials = prefs.providerApiKey.isNotBlank() || prefs.providerAccessToken.isNotBlank()
     val profile = (profileState as? UiState.Success)?.data
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -178,7 +171,7 @@ fun SettingsHubScreen(
                                     Column {
                                         Text("SETTINGS HUB", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                                         Text(
-                                            text = "12 Organized Controls • ${rbacTier.label}",
+                                            text = "10 Organized Controls • ${rbacTier.label}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = ext.electricBlue
                                         )
@@ -200,7 +193,7 @@ fun SettingsHubScreen(
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = { Text("Search settings (Provider, API, WebSocket, Risk, Theme, NSE)...") },
+                            placeholder = { Text("Search settings (Account, AI, Risk, Instruments, Alerts, Theme, NSE)...") },
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search Settings") },
                             trailingIcon = {
                                 if (searchQuery.isNotEmpty()) {
@@ -245,7 +238,7 @@ fun SettingsHubScreen(
                             ) {
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("No matching settings found", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Text("Try searching for Provider, API, WebSocket, Theme, Risk, or Alerts.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("Try searching for Account, AI, Risk, Instruments, Theme, or Alerts.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -254,16 +247,6 @@ fun SettingsHubScreen(
                             val (statusKind, statusLabel) = when (sec) {
                                 SettingsSectionId.ACCOUNT_OWNER ->
                                     (if (rbacTier == RbacTier.OWNER) InstitutionalFeedBadgeKind.LIVE else InstitutionalFeedBadgeKind.INFO) to rbacTier.name
-                                SettingsSectionId.MARKET_DATA_PROVIDER ->
-                                    SettingsSecurityValidators.mapFeedStatusToInstitutionalBadge(feedState.connectionStatus) to feedState.connectionStatus.label
-                                SettingsSectionId.API_CREDENTIALS -> when {
-                                    !hasCredentials && prefs.providerRestBaseUrl.isBlank() && prefs.providerWebSocketUrl.isBlank() ->
-                                        InstitutionalFeedBadgeKind.NOT_CONFIGURED to "NOT CONFIGURED"
-                                    hasCredentials && (restCheck.isValid || wsCheck.isValid) ->
-                                        InstitutionalFeedBadgeKind.LIVE to "CONFIGURED"
-                                    else ->
-                                        InstitutionalFeedBadgeKind.ERROR to "INCOMPLETE"
-                                }
                                 SettingsSectionId.AI_PREFERENCES ->
                                     InstitutionalFeedBadgeKind.LIVE to "${prefs.aiSignalMinConfidence}% MIN"
                                 SettingsSectionId.RISK_MANAGEMENT ->
@@ -325,9 +308,6 @@ fun SettingsHubScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false)
                                             )
-                                            if (sec.ownerRestricted && rbacTier != RbacTier.OWNER) {
-                                                Icon(Icons.Default.Lock, contentDescription = "Owner Protected", tint = ext.warning, modifier = Modifier.size(14.dp))
-                                            }
                                         }
                                         Text(
                                             text = sec.subtitle,

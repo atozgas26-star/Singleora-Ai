@@ -101,7 +101,7 @@ fun SignaloraBestOpportunityCard(
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "DhanHQ API v2 Multi-Factor Research • No Order Execution",
+                        text = "Multi-Factor Indian Market Research • Signals Only",
                         style = MaterialTheme.typography.labelSmall,
                         color = PureWhite.copy(alpha = 0.82f)
                     )
@@ -357,7 +357,7 @@ fun MarketBreadthSummaryStrip(
     val decliners = validEquities.count { (it.changePercent ?: 0.0) < 0.0 }
     val unchanged = validEquities.size - advancers - decliners
     val trendLabel = when {
-        validEquities.isEmpty() -> "AWAITING VERIFIED DHAN FEED"
+        validEquities.isEmpty() -> "AWAITING VALIDATED MARKET DATA"
         advancers >= decliners * 1.4 -> "BROAD BULLISH BREADTH"
         decliners >= advancers * 1.4 -> "BROAD BEARISH BREADTH"
         else -> "MIXED / RANGE-BOUND BREADTH"

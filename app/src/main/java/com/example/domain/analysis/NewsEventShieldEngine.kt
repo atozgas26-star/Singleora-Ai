@@ -26,7 +26,7 @@ object NewsEventShieldEngine {
         authorizedEvents: List<NewsEventItem> = emptyList(),
         eventShieldEnabled: Boolean = true,
         forcePauseByOwner: Boolean = false,
-        providerMode: String = "DHAN",
+        providerMode: String = "FREE_MODE",
         nowEpochMillis: Long = System.currentTimeMillis()
     ): EventShieldStatus {
         val nowIst = IndianMarketClock.formatIstShort(nowEpochMillis)

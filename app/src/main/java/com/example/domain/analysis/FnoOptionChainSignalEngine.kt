@@ -460,21 +460,21 @@ object FnoOptionChainSignalEngine {
         if (feedBlockedStatus || liveChains.isEmpty()) {
             val permissionReason = when (feedState.connectionStatus) {
                 FeedConnectionStatus.OFFLINE ->
-                    "FEED NOT CONNECTED — Device is offline. Live DhanHQ F&O option chain will resume automatically once internet returns."
+                    "FEED NOT CONNECTED — Device is offline. Restore internet connectivity or import Option Chain CSV in Free Mode."
                 FeedConnectionStatus.CONNECTING, FeedConnectionStatus.RECONNECTING ->
-                    "FEED NOT CONNECTED — ${feedState.connectionStatus.label} to DhanHQ live stream. Waiting for fresh updates before evaluating signals."
+                    "FEED NOT CONNECTED — ${feedState.connectionStatus.label}. Waiting for verified option-chain snapshots before evaluating signals."
                 FeedConnectionStatus.STALE_OPTION_CHAIN ->
                     "STALE DATA BLOCK — Option chain timestamps exceeded freshness limits. Signals are automatically blocked to protect capital."
                 FeedConnectionStatus.TOKEN_EXPIRED ->
-                    "TOKEN EXPIRED — DhanHQ access token expired. Refresh token in Owner Control Centre to resume live analysis."
+                    "AUTH REQUIRED — Market data session expired. Use Free Mode Option Chain CSV or verify provider access."
                 FeedConnectionStatus.AUTHENTICATION_FAILED ->
-                    "FEED NOT CONNECTED — DhanHQ authentication failed or Data API subscription is inactive. Verify credentials in Owner Control Centre."
+                    "FEED NOT CONNECTED — Market data authorization unavailable. Use Free Mode Option Chain CSV in Data & CSV."
                 FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED ->
-                    "CONNECTION NOT CONFIGURED — Configure DhanHQ Data API credentials or your secure Dhan backend relay in Owner Control Centre."
+                    "FREE MODE ACTIVE — Import a validated Option Chain CSV in Data & CSV to analyze live CE/PE strikes and OI."
                 FeedConnectionStatus.MARKET_CLOSED ->
                     "MARKET CLOSED — Indian F&O markets are closed. Live signals wait until the next NSE/BSE session (09:15–15:30 IST)."
                 else ->
-                    "FEED NOT CONNECTED — Live DhanHQ NSE/BSE F&O option-chain feed is unavailable. Signalora AI never fabricates live prices."
+                    "FEED NOT CONNECTED — Live NSE/BSE F&O option-chain snapshot is unavailable. Signalora AI never fabricates live prices."
             }
             return SingleBestFnoSignal(
                 action = FnoSignalAction.FEED_NOT_CONNECTED,
@@ -1016,17 +1016,17 @@ object FnoOptionChainSignalEngine {
                 FeedConnectionStatus.OFFLINE ->
                     "OFFLINE — No active internet connection. Waiting for network recovery to reconnect live feed."
                 FeedConnectionStatus.CONNECTING, FeedConnectionStatus.RECONNECTING ->
-                    "${feedState.connectionStatus.label} — Establishing authorized real-time NSE/BSE WebSocket stream."
+                    "${feedState.connectionStatus.label} — Awaiting verified market-data snapshot."
                 FeedConnectionStatus.STALE_OPTION_CHAIN ->
-                    "STALE DATA PROTECTION — Signals automatically blocked until fresh real-time option ticks arrive."
+                    "STALE DATA PROTECTION — Signals automatically blocked until fresh option-chain snapshots arrive."
                 FeedConnectionStatus.TOKEN_EXPIRED ->
-                    "TOKEN EXPIRED — DhanHQ access token expired. Refresh token in Owner Control Centre."
+                    "AUTH REQUIRED — Market data session expired. Import Option Chain CSV in Free Mode."
                 FeedConnectionStatus.AUTHENTICATION_FAILED ->
-                    "AUTH FAILED — DhanHQ rejected credentials or Data API subscription is inactive. Verify in Owner Control Centre."
+                    "AUTH FAILED — Authorized data plan required for live option chain; Free Mode CSV import remains available."
                 FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED ->
-                    "CONNECTION NOT CONFIGURED — Configure DhanHQ Data API credentials or secure Dhan backend in Owner Control Centre."
+                    "FREE MODE ACTIVE — Import Option Chain CSV in Data & CSV to analyze CE/PE strikes without broker credentials."
                 else ->
-                    "FEED NOT CONNECTED — Live DhanHQ option-chain feed is unavailable. Showing verified status without fabricated quotes."
+                    "FEED NOT CONNECTED — Live option-chain snapshot unavailable. Showing verified status without fabricated quotes."
             }
             selectedChain == null || selectedChain.strikes.isEmpty() ->
                 "Selected instrument option chain is unavailable or delayed from feed."

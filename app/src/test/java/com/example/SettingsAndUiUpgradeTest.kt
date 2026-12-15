@@ -18,17 +18,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.firebase.SignaloraAiRepository
 import com.example.data.firebase.SignaloraRepository
 import com.example.data.local.PreferencesRepository
-import com.example.data.market.ExchangeInstrumentRecord
 import com.example.data.market.IndependentProviderConfig
-import com.example.data.market.LiveMarketTick
 import com.example.data.market.MarketDataProvider
 import com.example.data.market.ProviderConnectionTestResult
-import com.example.data.market.WebSocketFeedMetrics
 import com.example.domain.analysis.AutomaticExitUpdate
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.StateFlow
 import com.example.domain.model.AutomaticScanOutcome
 import com.example.domain.model.AutomaticScanStatus
 import com.example.domain.model.BuildupType
@@ -97,11 +90,6 @@ class SettingsAndUiUpgradeTest {
     }
 
     private fun dummyProvider(): MarketDataProvider = object : MarketDataProvider {
-        private val _ticks = MutableSharedFlow<LiveMarketTick>()
-        private val _ws = MutableStateFlow(WebSocketFeedMetrics())
-        override val liveTickFlow: SharedFlow<LiveMarketTick> = _ticks
-        override val webSocketMetrics: StateFlow<WebSocketFeedMetrics> = _ws
-
         override suspend fun fetchQuote(instrument: Instrument, timeframe: Timeframe) = MarketQuote(
             instrument = instrument,
             lastPrice = null,
@@ -147,23 +135,22 @@ class SettingsAndUiUpgradeTest {
         )
         override suspend fun fetchMarketEvents(): List<NewsEventItem> = emptyList()
         override fun getTelemetry() = ProviderTelemetry(
-            providerMode = "DHAN",
+            providerMode = "FREE_MODE",
             endpointConfigured = false,
             totalRequests = 0,
             failedRequests = 0,
             lastLatencyMs = 0L,
-            rateLimitRemaining = "N/A",
-            lastUpdatedIst = "No market data received yet",
-            connectionStatus = "NOT CONFIGURED",
+            rateLimitRemaining = "FREE",
+            lastUpdatedIst = "Free Mode Ready",
+            connectionStatus = "FREE MODE",
             lastError = null
         )
         override fun updateProviderConfig(config: IndependentProviderConfig) {}
         override suspend fun testProviderConnection(isNetworkOnline: Boolean) = ProviderConnectionTestResult(
-            ok = false,
-            code = "NOT_CONFIGURED",
-            message = "Authorized provider not configured"
+            ok = true,
+            code = "FREE_MODE_READY",
+            message = "Free Mode ready"
         )
-        override suspend fun syncExchangeInstrumentMaster(): Result<List<ExchangeInstrumentRecord>> = Result.success(emptyList())
     }
 
     @Test
@@ -221,17 +208,17 @@ class SettingsAndUiUpgradeTest {
         )
 
         val unconfiguredState = com.example.domain.analysis.LiveDataValidationEngine.buildConnectionDashboardState(
-            providerMode = "DHAN",
+            providerMode = "FREE_MODE",
             endpointConfigured = false,
             telemetry = ProviderTelemetry(
-                providerMode = "DHAN",
+                providerMode = "FREE_MODE",
                 endpointConfigured = false,
                 totalRequests = 0,
                 failedRequests = 0,
                 lastLatencyMs = 0L,
-                rateLimitRemaining = "N/A",
-                lastUpdatedIst = "No market data received yet",
-                connectionStatus = "NOT CONFIGURED",
+                rateLimitRemaining = "FREE",
+                lastUpdatedIst = "Free Mode Ready",
+                connectionStatus = "FREE MODE",
                 lastError = null
             ),
             quotes = emptyList(),
@@ -244,7 +231,13 @@ class SettingsAndUiUpgradeTest {
     }
 
     @Test
-    fun `SettingsHubScreen renders 12 sections, search filters dynamically, and non-owner sees lock banner on API Credentials subpage`() {
+    fun `SettingsHubScreen renders 10 sections with DhanHQ and API Credentials removed and search filters dynamically`() {
+        val sections = com.example.ui.screens.SettingsSectionId.entries
+        assertEquals(10, sections.size)
+        assertTrue(sections.none { it.title.contains("Dhan", ignoreCase = true) })
+        assertTrue(sections.none { it.title.contains("Credentials", ignoreCase = true) })
+        assertTrue(sections.none { it.title.contains("WebSocket", ignoreCase = true) })
+
         val context = ApplicationProvider.getApplicationContext<Context>()
         val nonOwnerVm = SignaloraViewModel(
             currentUserId = "regular-trader-uid",
@@ -270,20 +263,19 @@ class SettingsAndUiUpgradeTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("settings_section_account_owner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_section_api_credentials").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("settings_section_market_data_provider").assertDoesNotExist()
         composeTestRule.onNodeWithTag("settings_hub_list")
             .performScrollToNode(hasTestTag("settings_section_about_signalora"))
         composeTestRule.onNodeWithTag("settings_section_about_signalora").assertIsDisplayed()
 
-        // Search filters down to API Credentials & WebSocket and opens it
+        // Search filters down to Security & Privacy and opens it cleanly
         composeTestRule.onNodeWithTag("settings_hub_list")
             .performScrollToNode(hasTestTag("settings_search_input"))
-        composeTestRule.onNodeWithTag("settings_search_input").performTextInput("Credentials")
+        composeTestRule.onNodeWithTag("settings_search_input").performTextInput("Privacy")
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("settings_section_api_credentials").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("settings_section_security_privacy").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("settings_owner_locked_banner").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("settings_rest_url_input").assertIsDisplayed()
     }
 
     @Test
@@ -416,17 +408,17 @@ class SettingsAndUiUpgradeTest {
     }
 
     @Test
-    fun `provider resolution normalizes all legacy IDs to DhanHQ V2 and removes demo labels`() {
+    fun `provider resolution normalizes all removed DhanHQ and legacy IDs to FREE_MODE and removes demo labels`() {
         assertEquals(
-            "DHAN",
+            "FREE_MODE",
             SignaloraViewModel.resolveEffectiveProviderMode("DHAN")
         )
         assertEquals(
-            "DHAN",
+            "FREE_MODE",
             SignaloraViewModel.resolveEffectiveProviderMode("DHAN_HQ_LIVE")
         )
         assertEquals(
-            "DHAN_SECURE_BACKEND",
+            "FREE_MODE",
             SignaloraViewModel.resolveEffectiveProviderMode("DHAN_SECURE_BACKEND")
         )
         assertEquals(
@@ -440,6 +432,11 @@ class SettingsAndUiUpgradeTest {
         assertEquals(
             "FREE_MODE",
             SignaloraViewModel.resolveEffectiveProviderMode("UNKNOWN_LEGACY_MODE")
+        )
+        assertTrue(
+            com.example.domain.model.IndependentMarketProvider.entries.none {
+                it.id.contains("DHAN", ignoreCase = true) || it.displayName.contains("Dhan", ignoreCase = true)
+            }
         )
         assertFalse(DataFreshness.UNAVAILABLE.label.contains("demo", ignoreCase = true))
         assertFalse(DataFreshness.UNAVAILABLE.badgeText.contains("demo", ignoreCase = true))

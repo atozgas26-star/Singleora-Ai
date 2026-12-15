@@ -384,26 +384,17 @@ fun ConnectionDashboardScreen(
     onOpenAdminPanel: () -> Unit
 ) {
     val state by viewModel.feedConnectionState.collectAsStateWithLifecycle()
-    val prefs by viewModel.localPreferences.collectAsStateWithLifecycle()
-    val isLiveRunning by viewModel.isLiveServiceRunning.collectAsStateWithLifecycle()
     val isOnline by viewModel.isNetworkOnline.collectAsStateWithLifecycle()
-    val maskedCredentials by viewModel.maskedCredentialSummary.collectAsStateWithLifecycle()
     val rbacTier by viewModel.rbacTier.collectAsStateWithLifecycle()
     val feedHealthLogs by viewModel.feedHealthLogs.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshingMarket.collectAsStateWithLifecycle()
     val ext = LocalSignaloraColors.current
 
-    val restCheck = SettingsSecurityValidators.validateProviderRestUrl(prefs.providerRestBaseUrl, allowBlank = false)
-    val wsCheck = SettingsSecurityValidators.validateProviderWebSocketUrl(prefs.providerWebSocketUrl, allowBlank = false)
-
     val (badgeBg, badgeFg) = when (state.connectionStatus) {
         FeedConnectionStatus.LIVE -> ext.buyContainer to ext.buy
-        FeedConnectionStatus.CONNECTING -> ext.electricBlue.copy(alpha = 0.16f) to ext.electricBlue
-        FeedConnectionStatus.RECONNECTING,
-        FeedConnectionStatus.DELAYED,
-        FeedConnectionStatus.STALE_OPTION_CHAIN -> ext.warningContainer to ext.warning
         FeedConnectionStatus.MARKET_CLOSED -> ext.electricBlue.copy(alpha = 0.16f) to ext.electricBlue
-        else -> ext.sellContainer to ext.sell
+        FeedConnectionStatus.OFFLINE -> ext.sellContainer to ext.sell
+        else -> ext.electricBlue.copy(alpha = 0.16f) to ext.electricBlue
     }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -423,15 +414,14 @@ fun ConnectionDashboardScreen(
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                         Column {
-                            Text("LIVE FEED HEALTH & TELEMETRY", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("NSE • BSE • Real-Time WebSocket & Feed Protection", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue)
+                            Text("DATA HEALTH & TELEMETRY", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("NSE • BSE • Free Mode & Data Integrity Protection", style = MaterialTheme.typography.labelSmall, color = ext.electricBlue)
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        InstitutionalStatusBadge(feedStatus = state.connectionStatus)
                         Surface(color = badgeBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.testTag("connection_status_badge")) {
                             Text(
-                                text = state.connectionStatus.label,
+                                text = if (!isOnline) "OFFLINE" else "FREE MODE",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = badgeFg,
                                 fontWeight = FontWeight.Bold,
@@ -442,137 +432,65 @@ fun ConnectionDashboardScreen(
                 }
             }
 
-            if (isRefreshing || state.connectionStatus == FeedConnectionStatus.CONNECTING || state.connectionStatus == FeedConnectionStatus.RECONNECTING) {
+            if (isRefreshing) {
                 item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
             }
 
-            if (state.connectionStatus != FeedConnectionStatus.LIVE) {
-                item {
-                    val calloutBg = when (state.connectionStatus) {
-                        FeedConnectionStatus.MARKET_CLOSED,
-                        FeedConnectionStatus.CONNECTING -> ext.electricBlue.copy(alpha = 0.12f)
-                        FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED,
-                        FeedConnectionStatus.DELAYED,
-                        FeedConnectionStatus.RECONNECTING -> ext.warningContainer
-                        else -> ext.sellContainer
-                    }
-                    val calloutFg = when (state.connectionStatus) {
-                        FeedConnectionStatus.MARKET_CLOSED,
-                        FeedConnectionStatus.CONNECTING -> ext.electricBlue
-                        FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED,
-                        FeedConnectionStatus.DELAYED,
-                        FeedConnectionStatus.RECONNECTING -> ext.warning
-                        else -> ext.sell
-                    }
-                    val calloutBody = when (state.connectionStatus) {
-                        FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED ->
-                            "CONNECTION NOT CONFIGURED: Configure your DhanHQ API v2 Client ID & Access Token (or secure Dhan HTTPS/WSS backend) in Owner Control Centre to activate live NSE/BSE feeds & Option Chain."
-                        FeedConnectionStatus.TOKEN_EXPIRED ->
-                            "TOKEN EXPIRED: Your DhanHQ access token expired or was rejected (HTTP 401 / DH-901). Use Refresh Token in Owner Control Centre."
-                        FeedConnectionStatus.AUTHENTICATION_FAILED ->
-                            "AUTHENTICATION / DATA API REQUIRED: DhanHQ rejected credentials or your Data API subscription is inactive. Trading API alone does not include Dhan Market Data API."
-                        FeedConnectionStatus.MARKET_CLOSED ->
-                            "MARKET CLOSED: Indian exchanges (NSE/BSE) are closed right now. Live AI trade signals wait until the next trading session (09:15–15:30 IST)."
-                        FeedConnectionStatus.OFFLINE,
-                        FeedConnectionStatus.FEED_DISCONNECTED ->
-                            "OFFLINE: Network or DhanHQ live market feed is disconnected. Automatic exponential backoff will reconnect when connectivity returns."
-                        FeedConnectionStatus.CONNECTING ->
-                            "CONNECTING: Authenticating DhanHQ API v2 and awaiting verified real-time exchange updates..."
-                        FeedConnectionStatus.RECONNECTING ->
-                            "RECONNECTING: Recovering DhanHQ WebSocket stream with automatic exponential backoff (attempt #${state.reconnectAttemptCount})."
-                        FeedConnectionStatus.STALE_OPTION_CHAIN ->
-                            "STALE DATA PROTECTION ACTIVE: Incoming DhanHQ updates or option-chain exchange timestamps exceeded freshness thresholds. Signals are automatically blocked."
-                        FeedConnectionStatus.DELAYED ->
-                            "DELAYED DATA BLOCKED: Delayed feeds are never labeled LIVE and cannot generate actionable trading signals."
-                        FeedConnectionStatus.LIVE -> ""
-                    }
-                    Surface(color = calloutBg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = calloutBody,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = calloutFg,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            if ((state.connectionStatus == FeedConnectionStatus.DATA_PROVIDER_NOT_CONFIGURED ||
-                                    state.connectionStatus == FeedConnectionStatus.DELAYED) &&
-                                rbacTier.canOperateDiagnostics
-                            ) {
-                                Button(
-                                    onClick = onOpenAdminPanel,
-                                    colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
-                                    modifier = Modifier.fillMaxWidth().testTag("feed_configure_authorized_provider_button")
-                                ) {
-                                    Text("Configure Authorized Real-Time Provider")
-                                }
-                            }
-                        }
-                    }
+            item {
+                val configWarn = state.configurationWarning
+                val calloutBg = when {
+                    !isOnline -> ext.sellContainer
+                    configWarn != null -> ext.warningContainer
+                    else -> ext.electricBlue.copy(alpha = 0.12f)
+                }
+                val calloutFg = when {
+                    !isOnline -> ext.sell
+                    configWarn != null -> ext.warning
+                    else -> ext.electricBlue
+                }
+                val calloutBody = when {
+                    !isOnline -> "OFFLINE: Restore internet connectivity to load official TradingView widgets and sync Firebase data."
+                    configWarn != null -> "CONFIGURATION WARNING: $configWarn"
+                    else -> "FREE MODE ACTIVE: Official TradingView widgets render live charts while Manual Market Snapshots, OHLCV CSV, and Option Chain CSV power deterministic 5-minute signals with zero broker API keys."
+                }
+                Surface(
+                    color = calloutBg,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("connection_provider_configuration_warning")
+                ) {
+                    Text(
+                        text = calloutBody,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = calloutFg,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             }
 
-            // Section 1: Live Status Summary
+            // Section 1: Operating Mode & Data Status Summary
             item {
                 InstitutionalSectionCard(
-                    title = "1. LIVE CONNECTION & PROVIDER STATUS",
-                    badge = { InstitutionalStatusBadge(feedStatus = state.connectionStatus) }
+                    title = "1. OPERATING MODE & DATA STATUS",
+                    badge = {
+                        InstitutionalStatusBadge(
+                            kind = if (isOnline) InstitutionalFeedBadgeKind.INFO else InstitutionalFeedBadgeKind.ERROR,
+                            customLabel = if (isOnline) "FREE MODE" else "OFFLINE"
+                        )
+                    }
                 ) {
-                    TelemetryRow("Actual Feed Status", state.connectionStatus.label)
                     TelemetryRow("Data Source", state.providerName)
-                    TelemetryRow("Feed Cadence", state.deliveryNote)
+                    TelemetryRow("Mode Summary", state.deliveryNote)
                     TelemetryRow("Data Freshness", state.dataFreshnessLabel)
-                    TelemetryRow("Dhan Data API Status", state.subscriptionPermissionsLabel)
-                    TelemetryRow("Token Expiration", state.tokenExpirationStatus)
-                    TelemetryRow("REST API Health", state.restHealthStatus)
-                    TelemetryRow("WebSocket Health", state.webSocketHealthStatus)
-                    TelemetryRow("Exchange Timestamp", state.exchangeTimestampIst)
-                    TelemetryRow("Last Update Time", state.lastReceivedTickIst)
-                    TelemetryRow("Last Update Age", state.lastUpdateAgeSec?.let { "${it}s ago" } ?: "--")
-                    TelemetryRow("Feed Latency", if (state.lastLatencyMs > 0L) "${state.lastLatencyMs} ms" else "-- ms")
                     TelemetryRow("Market Session", state.marketStatus.label)
                     TelemetryRow("Device Network", if (isOnline) "ONLINE" else "OFFLINE")
-                    TelemetryRow("Live Service", if (isLiveRunning) "ACTIVE (Auto-Start Ready)" else "STOPPED BY OWNER")
                     TelemetryRow("Last Synchronization", state.lastMarketDataIst)
                 }
             }
 
-            // Section 2: Authorized Endpoints & Authentication
-            item {
-                InstitutionalSectionCard(
-                    title = "2. DHANHQ V2 ENDPOINTS & AUTHENTICATION",
-                    badge = {
-                        InstitutionalStatusBadge(
-                            kind = when {
-                                restCheck.isValid || wsCheck.isValid -> InstitutionalFeedBadgeKind.LIVE
-                                prefs.providerRestBaseUrl.isBlank() && prefs.providerWebSocketUrl.isBlank() -> InstitutionalFeedBadgeKind.NOT_CONFIGURED
-                                else -> InstitutionalFeedBadgeKind.ERROR
-                            },
-                            customLabel = when {
-                                restCheck.isValid && wsCheck.isValid -> "REST + WSS"
-                                restCheck.isValid -> "REST ONLY"
-                                wsCheck.isValid -> "WSS ONLY"
-                                else -> "DEFAULT DHAN"
-                            }
-                        )
-                    }
-                ) {
-                    TelemetryRow("Credentials (Encrypted)", maskedCredentials)
-                    TelemetryRow("Dhan Auth Status", state.providerAuthStatus)
-                    TelemetryRow("Provider Health", "${state.providerHealthStatus} • Diag: ${state.lastDiagnosticIst}")
-                    TelemetryRow("REST Endpoint", prefs.providerRestBaseUrl.ifBlank { "https://api.dhan.co/v2" })
-                    TelemetryRow("WebSocket Endpoint", prefs.providerWebSocketUrl.ifBlank { "wss://api-feed.dhan.co" })
-                    TelemetryRow("WebSocket Stream", state.websocketStatus)
-                    if (state.reconnectionHistory.isNotEmpty()) {
-                        HorizontalDivider(color = ext.cardBorder)
-                        Text("Recent Reconnection History:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                        state.reconnectionHistory.take(4).forEach { entry ->
-                            Text("• $entry", style = SignaloraMonoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
-
-            // Section 3: Instrument Master, Option Chain & Automatic Feed Protection
+            // Section 2: Instrument Master & Data Integrity
             item {
                 val bd = state.instrumentBreakdown
                 val instrumentSummary = if (bd.total > 0) {
@@ -581,37 +499,25 @@ fun ConnectionDashboardScreen(
                     "${state.instrumentMasterCount} contracts"
                 }
                 InstitutionalSectionCard(
-                    title = "3. AUTOMATIC FEED PROTECTION & COVERAGE",
+                    title = "2. DATA PROTECTION & COVERAGE",
                     badge = {
                         InstitutionalStatusBadge(
-                            kind = if (state.staleTicksBlockedCount > 0 || state.missingTickAlertsCount > 0) {
-                                InstitutionalFeedBadgeKind.ERROR
-                            } else if (state.ticksReceivedCount > 0 || state.validQuotesCount > 0) {
-                                InstitutionalFeedBadgeKind.LIVE
-                            } else {
-                                InstitutionalFeedBadgeKind.OFFLINE
-                            },
-                            customLabel = "${state.ticksReceivedCount} TICKS"
+                            kind = if (state.validQuotesCount > 0) InstitutionalFeedBadgeKind.LIVE else InstitutionalFeedBadgeKind.INFO,
+                            customLabel = "${state.validQuotesCount} DATASETS"
                         )
                     }
                 ) {
                     TelemetryRow("Instrument Master", instrumentSummary)
-                    TelemetryRow("Option-Chain Status", "${state.optionChainStatus} (${state.activeContractsCount} contracts)")
-                    TelemetryRow("Futures Feeds Ready", "${state.futuresFeedsReadyCount}")
-                    TelemetryRow("Quotes Integrity", "${state.validQuotesCount} valid • ${state.staleSymbolsCount} stale • ${state.unavailableSymbolsCount} unavailable")
-                    TelemetryRow("Live Ticks Accepted", "${state.ticksReceivedCount}")
-                    TelemetryRow("Duplicate Ticks Blocked", "${state.duplicateTicksBlockedCount}")
-                    TelemetryRow("Stale Ticks Blocked", "${state.staleTicksBlockedCount}")
-                    TelemetryRow("Missing-Tick Alerts", "${state.missingTickAlertsCount}")
-                    TelemetryRow("Reconnect Attempts", "${state.reconnectAttemptCount}")
+                    TelemetryRow("Option-Chain Status", state.optionChainStatus)
+                    TelemetryRow("Quotes Integrity", "${state.validQuotesCount} valid • ${state.staleSymbolsCount} stale • ${state.unavailableSymbolsCount} awaiting import")
                 }
             }
 
-            // Section 4: Feed Errors & Live Controls
+            // Section 3: Validation Actions
             item {
                 val hasFeedIssues = state.feedErrors.isNotEmpty() || state.staleSymbolsCount > 0
                 InstitutionalSectionCard(
-                    title = "4. FEED ERRORS & STREAM CONTROLS",
+                    title = "3. DATA VALIDATION & DIAGNOSTICS",
                     badge = {
                         InstitutionalStatusBadge(
                             kind = if (hasFeedIssues) InstitutionalFeedBadgeKind.ERROR else InstitutionalFeedBadgeKind.LIVE,
@@ -621,7 +527,7 @@ fun ConnectionDashboardScreen(
                 ) {
                     if (state.feedErrors.isEmpty()) {
                         Text(
-                            text = "Zero active feed or staleness errors reported.",
+                            text = "Zero active data integrity errors reported.",
                             style = MaterialTheme.typography.bodySmall,
                             color = ext.buy
                         )
@@ -633,41 +539,18 @@ fun ConnectionDashboardScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
-                            onClick = { viewModel.startLiveFeed(isAutoStartup = false) },
-                            colors = ButtonDefaults.buttonColors(containerColor = ext.buy, contentColor = PureWhite),
-                            modifier = Modifier.weight(1f).testTag("feed_start_live_button")
-                        ) { Text("Start Live") }
-                        OutlinedButton(
-                            onClick = { viewModel.stopLiveFeed() },
-                            modifier = Modifier.weight(1f).testTag("feed_stop_live_button")
-                        ) { Text("Stop Live", color = ext.sell) }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = { viewModel.reconnectMarketFeed() },
+                            onClick = { viewModel.runFullDataValidation() },
                             colors = ButtonDefaults.buttonColors(containerColor = ext.royalIndigo, contentColor = PureWhite),
-                            modifier = Modifier.weight(1f).testTag("reconnect_feed_button")
+                            modifier = Modifier.weight(1f).testTag("feed_test_connection_button")
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Reconnect")
+                            Text("Validate Data")
                         }
                         if (rbacTier.canOperateDiagnostics) {
-                            OutlinedButton(
-                                onClick = { viewModel.testProviderConnection() },
-                                modifier = Modifier.weight(1f).testTag("feed_test_connection_button")
-                            ) {
-                                Text("Test Connection")
-                            }
-                        } else {
                             OutlinedButton(onClick = onOpenAdminPanel, modifier = Modifier.weight(1f)) {
                                 Text("Owner Controls")
                             }
-                        }
-                    }
-                    if (rbacTier.canOperateDiagnostics) {
-                        OutlinedButton(onClick = onOpenAdminPanel, modifier = Modifier.fillMaxWidth()) {
-                            Text("Open Owner Control Centre")
                         }
                     }
                 }
@@ -683,9 +566,9 @@ fun ConnectionDashboardScreen(
                         .testTag("feed_health_logs_card")
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("FEED HEALTH TRANSITION LOGS (${feedHealthLogs.size})", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue, fontWeight = FontWeight.Bold)
+                        Text("DATA HEALTH LOGS (${feedHealthLogs.size})", style = MaterialTheme.typography.labelMedium, color = ext.electricBlue, fontWeight = FontWeight.Bold)
                         if (feedHealthLogs.isEmpty()) {
-                            Text("No feed transitions logged in this session yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("No status transitions logged in this session yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
                             feedHealthLogs.take(12).forEach { entry ->
                                 Text(
